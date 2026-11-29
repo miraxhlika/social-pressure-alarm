@@ -1,8 +1,8 @@
 import { PropsWithChildren } from 'react';
-import { StyleProp, StyleSheet, View, ViewStyle } from 'react-native';
+import { StyleProp, StyleSheet, ViewStyle } from 'react-native';
 
-import { SurfaceTone, getAppColors, getTonePalette, Radius, Shadows, Spacing } from '@/constants/theme';
-import { useColorScheme } from '@/hooks/use-color-scheme';
+import { SurfaceTone, Radius, Shadows, Spacing } from '@/constants/theme';
+import { GlassSurface } from '@/components/ui/glass-surface';
 
 type AppCardVariant = 'default' | 'hero' | 'inline';
 
@@ -15,34 +15,28 @@ type AppCardProps = PropsWithChildren<{
 }>;
 
 export function AppCard({ children, tone = 'default', variant = 'default', style, padded = true, elevated = false }: AppCardProps) {
-  const colors = getAppColors(useColorScheme());
-  const toneStyles = getTonePalette(tone, colors);
-
   return (
-    <View
+    <GlassSurface tone={tone}
       style={[
         styles.card,
         variant === 'hero' && styles.hero,
         variant === 'inline' && styles.inline,
         padded && styles.padded,
         padded && variant === 'inline' && styles.paddedInline,
-        toneStyles,
         elevated && variant === 'hero' ? Shadows.hero : elevated ? Shadows.card : null,
         style,
       ]}>
       {children}
-    </View>
+    </GlassSurface>
   );
 }
 
 const styles = StyleSheet.create({
   card: {
     borderRadius: Radius.lg,
-    borderWidth: 1,
     gap: Spacing.lg,
     margin: 0,
     minWidth: 0,
-    overflow: 'hidden',
   },
   hero: {
     borderRadius: Radius.xl,

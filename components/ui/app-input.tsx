@@ -33,8 +33,8 @@ export const AppInput = forwardRef<TextInput, AppInputProps>(function AppInput(
   const colors = getAppColors(useColorScheme());
   const [isFocused, setIsFocused] = useState(false);
   const hasError = tone === 'danger' || Boolean(error);
-  const borderColor = hasError ? colors.danger : isFocused ? colors.primary : colors.line;
-  const backgroundColor = hasError ? colors.dangerSurface : isFocused ? colors.panel : colors.elevated;
+  const borderColor = hasError ? colors.danger : isFocused ? colors.primary : colors.borderStrong;
+  const backgroundColor = hasError ? colors.dangerSurface : isFocused ? colors.elevated : colors.panelMuted;
   const helperColor = hasError ? colors.danger : colors.muted;
   const supportingText = error ?? helper;
 
@@ -53,6 +53,7 @@ export const AppInput = forwardRef<TextInput, AppInputProps>(function AppInput(
           setIsFocused(true);
           onFocus?.(event);
         }}
+        selectionColor={colors.primary}
         placeholderTextColor={colors.muted}
         ref={ref}
         style={[
@@ -84,7 +85,7 @@ const styles = StyleSheet.create({
     flexShrink: 1,
   },
   input: {
-    borderRadius: Radius.lg,
+    borderRadius: Radius.md,
     borderWidth: 1,
     fontFamily: Fonts.sans,
     fontSize: 16,
@@ -94,10 +95,7 @@ const styles = StyleSheet.create({
     paddingVertical: 15,
   },
   inputFocused: {
-    shadowColor: '#000000',
-    shadowOpacity: 0.04,
-    shadowRadius: 12,
-    shadowOffset: { width: 0, height: 3 },
+    borderWidth: 2,
   },
   multiline: {
     minHeight: 112,

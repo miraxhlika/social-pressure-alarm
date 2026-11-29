@@ -1,3 +1,4 @@
+import { GlassMaterial, GlassSurface } from '@/components/ui/glass-surface';
 import { Ionicons } from '@expo/vector-icons';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import { Platform, Pressable, StyleSheet, Text, View } from 'react-native';
@@ -6,6 +7,7 @@ import { AppScreen } from '@/components/ui/app-screen';
 import { Fonts, Radius, Spacing, TextPresets, getAppColors } from '@/constants/theme';
 import { useColorScheme } from '@/hooks/use-color-scheme';
 import { hydrateAlarmRuntimeForCurrentUser } from '@/lib/alarms';
+import { haptics } from '@/lib/haptics';
 import { writeScopedStorageValue } from '@/lib/storage';
 import { useAppDialog } from '@/providers/app-dialog-provider';
 import { useSocialSession } from '@/providers/social-session-provider';
@@ -79,61 +81,45 @@ export default function SyncScreen() {
       </View>
 
       <View style={styles.artWrap}>
-        <View style={[styles.landscape, { backgroundColor: colors.panelMuted }]}>
-          <View style={[styles.cloud, styles.cloudBack, { borderColor: colors.border }]} />
-          <View style={[styles.cloud, { borderColor: colors.border }]}>
-            <Ionicons color={colors.text} name="sync-outline" size={34} />
-          </View>
-          <View style={[styles.dashArc, { borderColor: colors.muted }]} />
-          <View style={[styles.pedestal, { backgroundColor: colors.elevated, borderColor: colors.line }]}>
-            <View style={[styles.shield, { backgroundColor: colors.accent }]}>
-              <Ionicons color="#FFFFFF" name="checkmark" size={44} />
+        <GlassSurface tone="primary" style={styles.landscape}>
+          <View style={styles.landscapeStage}>
+            <View style={[styles.cloud, styles.cloudBack, { borderColor: colors.border }]} />
+            <View style={[styles.cloud, { borderColor: colors.border }]}>
+              <Ionicons color={colors.text} name="sync-outline" size={34} />
+            </View>
+            <View style={[styles.dashArc, { borderColor: colors.muted }]} />
+            <View style={[styles.pedestal, { backgroundColor: colors.elevated, borderColor: colors.line }]}>
+              <View style={[styles.shield, { backgroundColor: colors.accent }]}>
+                <Ionicons color="#FFFFFF" name="checkmark" size={44} />
+              </View>
             </View>
           </View>
-        </View>
+        </GlassSurface>
       </View>
 
-      <View style={[styles.card, { backgroundColor: colors.elevated, borderColor: colors.line }]}>
+      <GlassSurface material="sheet" style={styles.card}>
         <Text style={[styles.cardTitle, { color: colors.text }]}>Benefits of Sync</Text>
         <BenefitRow icon="shield-checkmark-outline" text="Secure backup of your data" />
         <BenefitRow icon="cloud-outline" text="Access your data on other devices" />
         <BenefitRow icon="swap-horizontal-outline" text="Seamless experience when you switch" />
-      </View>
+      </GlassSurface>
 
       <View style={styles.actions}>
-        <Pressable
-          accessibilityRole="button"
-          disabled={isSyncing}
-          onPress={() => {
-            void handleEnableSync('google');
-          }}
-          style={({ pressed }) => [
-            styles.providerButton,
-            { backgroundColor: colors.elevated, borderColor: colors.borderStrong },
-            isSyncing ? styles.disabled : null,
-            pressed ? styles.pressed : null,
-          ]}>
-          <View style={styles.providerIconSlot}>
-            <Ionicons color={colors.text} name="logo-google" size={20} />
-          </View>
-          <Text style={[styles.providerButtonText, { color: colors.text }]}>
-            {authProviderInFlight === 'google' ? 'Signing in with Google...' : 'Continue with Google'}
-          </Text>
-          <Ionicons color={colors.text} name="chevron-forward" size={18} />
-        </Pressable>
         {supportsAppleSignIn ? (
           <Pressable
             accessibilityRole="button"
             disabled={isSyncing}
             onPress={() => {
+              haptics.tap();
               void handleEnableSync('apple');
             }}
             style={({ pressed }) => [
               styles.providerButton,
-              { backgroundColor: colors.elevated, borderColor: colors.borderStrong },
+              { borderColor: colors.border },
               isSyncing ? styles.disabled : null,
               pressed ? styles.pressed : null,
             ]}>
+            <GlassMaterial material="control" radius={Radius.md} />
             <View style={styles.providerIconSlot}>
               <Ionicons color={colors.text} name="logo-apple" size={21} />
             </View>
@@ -146,13 +132,39 @@ export default function SyncScreen() {
         <Pressable
           accessibilityRole="button"
           disabled={isSyncing}
-          onPress={handleKeepLocalOnly}
+          onPress={() => {
+            haptics.tap();
+            void handleEnableSync('google');
+          }}
           style={({ pressed }) => [
-            styles.localOnlyButton,
-            { backgroundColor: colors.elevated, borderColor: colors.borderStrong },
+            styles.providerButton,
+            { borderColor: colors.border },
             isSyncing ? styles.disabled : null,
             pressed ? styles.pressed : null,
           ]}>
+          <GlassMaterial material="control" radius={Radius.md} />
+          <View style={styles.providerIconSlot}>
+            <Ionicons color={colors.text} name="logo-google" size={20} />
+          </View>
+          <Text style={[styles.providerButtonText, { color: colors.text }]}>
+            {authProviderInFlight === 'google' ? 'Signing in with Google...' : 'Continue with Google'}
+          </Text>
+          <Ionicons color={colors.text} name="chevron-forward" size={18} />
+        </Pressable>
+        <Pressable
+          accessibilityRole="button"
+          disabled={isSyncing}
+          onPress={() => {
+            haptics.selection();
+            void handleKeepLocalOnly();
+          }}
+          style={({ pressed }) => [
+            styles.localOnlyButton,
+            { borderColor: colors.border },
+            isSyncing ? styles.disabled : null,
+            pressed ? styles.pressed : null,
+          ]}>
+          <GlassMaterial material="control" radius={Radius.md} />
           <Text style={[styles.secondaryButtonText, { color: colors.text }]}>Keep Local Only</Text>
         </Pressable>
       </View>
@@ -215,6 +227,12 @@ const styles = StyleSheet.create({
     overflow: 'hidden',
     width: '100%',
   },
+  landscapeStage: {
+    height: 174,
+    maxWidth: '100%',
+    position: 'relative',
+    width: 300,
+  },
   cloud: {
     alignItems: 'center',
     borderRadius: Radius.xl,
@@ -222,13 +240,13 @@ const styles = StyleSheet.create({
     height: 68,
     justifyContent: 'center',
     position: 'absolute',
-    right: 34,
+    right: 26,
     top: 48,
     width: 92,
   },
   cloudBack: {
     opacity: 0.35,
-    right: 20,
+    right: 12,
     top: 38,
   },
   dashArc: {
@@ -236,7 +254,7 @@ const styles = StyleSheet.create({
     borderStyle: 'dashed',
     borderTopWidth: 2,
     height: 52,
-    left: 118,
+    left: 104,
     position: 'absolute',
     top: 34,
     transform: [{ rotate: '15deg' }],
@@ -249,7 +267,7 @@ const styles = StyleSheet.create({
     bottom: 18,
     height: 54,
     justifyContent: 'center',
-    left: 44,
+    left: 26,
     position: 'absolute',
     width: 112,
   },

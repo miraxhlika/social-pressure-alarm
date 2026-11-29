@@ -1,3 +1,4 @@
+import { useMaterialPreferences } from '@/providers/material-preferences';
 import { createContext, ReactNode, useContext, useEffect, useRef } from 'react';
 import { Animated, DimensionValue, Easing, StyleProp, StyleSheet, View, ViewStyle } from 'react-native';
 
@@ -17,11 +18,12 @@ type SkeletonBlockProps = {
 const SkeletonPulseContext = createContext<Animated.Value | null>(null);
 
 export function SkeletonGroup({ children }: { children: ReactNode }) {
+  const { reduceMotion } = useMaterialPreferences();
   const parentPulse = useContext(SkeletonPulseContext);
   const pulse = useRef(new Animated.Value(0)).current;
 
   useEffect(() => {
-    if (parentPulse) {
+    if (parentPulse || reduceMotion) {
       return;
     }
 
@@ -44,7 +46,7 @@ export function SkeletonGroup({ children }: { children: ReactNode }) {
 
     animation.start();
     return () => animation.stop();
-  }, [parentPulse, pulse]);
+  }, [parentPulse, pulse, reduceMotion]);
 
   return <SkeletonPulseContext.Provider value={parentPulse ?? pulse}>{children}</SkeletonPulseContext.Provider>;
 }

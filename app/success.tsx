@@ -1,14 +1,34 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
-import { Animated, DimensionValue, Easing, StyleSheet, Text, View } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
-import * as Haptics from 'expo-haptics';
 import { LinearGradient } from 'expo-linear-gradient';
 import { useLocalSearchParams, useRouter } from 'expo-router';
+import { ReactNode, useEffect, useMemo, useRef, useState } from 'react';
+import { I18nManager, StyleProp, StyleSheet, Text, View, ViewStyle } from 'react-native';
+import Animated, {
+  Easing,
+  cancelAnimation,
+  interpolate,
+  useAnimatedStyle,
+  useSharedValue,
+  withDelay,
+  withSpring,
+  withTiming,
+} from 'react-native-reanimated';
 
 import { AppButton } from '@/components/ui/app-button';
 import { AppScreen } from '@/components/ui/app-screen';
+import { EmptyState } from '@/components/ui/empty-state';
+import { GlassSurface } from '@/components/ui/glass-surface';
 import { LoadingBlock } from '@/components/ui/loading-block';
-import { Fonts, Radius, Shadows, Spacing, TextPresets, getAppColors, withAlpha } from '@/constants/theme';
+import { checklistSpring, revealTiming, sealSpring } from '@/constants/motion';
+import {
+  ClockType,
+  Fonts,
+  Radius,
+  Spacing,
+  TextPresets,
+  getAppColors,
+  withAlpha,
+} from '@/constants/theme';
 import { useColorScheme } from '@/hooks/use-color-scheme';
 import {
   getFailureOccurrenceTimestamp,
@@ -16,19 +36,21 @@ import {
 } from '@/lib/alarm-history';
 import { formatAlarmRuntimeTime, readAlarmStore } from '@/lib/alarms';
 import { getPrimaryAlarm } from '@/lib/dashboard';
-import { ProgressSummary, getProgressSummary } from '@/lib/progress';
+import { haptics } from '@/lib/haptics';
+import { ProgressBadge, getProgressSummary } from '@/lib/progress';
 import { listMySocialCircles } from '@/lib/social/circles';
 import { findCircleName, getOutcomeShareConfirmation } from '@/lib/social/settings';
+import { useMaterialPreferences } from '@/providers/material-preferences';
 import { Alarm, FailureHistoryEntry, SuccessHistoryEntry } from '@/types/alarm';
 
 type SuccessState = {
   alarm: Alarm | null;
+  activeBadges: ProgressBadge[];
   completedToday: number;
   currentStreak: number;
   failuresToday: number;
   isFirstClear: boolean;
   nextAlarm: Alarm | null;
-  summary: ProgressSummary;
   successEntry: SuccessHistoryEntry | null;
   shareConfirmation: string;
   totalToday: number;
@@ -59,9 +81,15 @@ function getScheduledDateForToday(alarm: Alarm, day = new Date()) {
 }
 
 function getLatestSuccessForAlarm(successHistory: SuccessHistoryEntry[], alarmId?: string) {
-  const entries = alarmId ? successHistory.filter((entry) => entry.alarmId === alarmId) : successHistory;
+  const entries = alarmId
+    ? successHistory.filter((entry) => entry.alarmId === alarmId)
+    : successHistory;
 
-  return [...entries].sort((left, right) => new Date(right.confirmedAt).getTime() - new Date(left.confirmedAt).getTime())[0] ?? null;
+  return (
+    [...entries].sort(
+      (left, right) => new Date(right.confirmedAt).getTime() - new Date(left.confirmedAt).getTime()
+    )[0] ?? null
+  );
 }
 
 function getTodayProgress(
@@ -69,8 +97,12 @@ function getTodayProgress(
   successHistory: SuccessHistoryEntry[],
   failureHistory: FailureHistoryEntry[]
 ) {
-  const successesToday = successHistory.filter((entry) => isSameLocalDay(getSuccessOccurrenceTimestamp(entry)));
-  const failuresToday = failureHistory.filter((entry) => isSameLocalDay(getFailureOccurrenceTimestamp(entry)));
+  const successesToday = successHistory.filter((entry) =>
+    isSameLocalDay(getSuccessOccurrenceTimestamp(entry))
+  );
+  const failuresToday = failureHistory.filter((entry) =>
+    isSameLocalDay(getFailureOccurrenceTimestamp(entry))
+  );
   const resolvedAlarmIds = new Set([
     ...successesToday.map((entry) => entry.alarmId),
     ...failuresToday.map((entry) => entry.alarmId),
@@ -137,18 +169,157 @@ function getPracticeDeferredCopy(timestamp: string) {
   return `First reminder ${dayLabel} at ${timeLabel}. Today was skipped because you just completed practice.`;
 }
 
-async function triggerSuccessArrival() {
-  try {
-    await Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
-  } catch {
-    // Haptics are best-effort only.
-  }
+function useAnimatedCountUp({
+  delayMs,
+  durationMs,
+  enabled,
+  minStart = 0,
+  target,
+}: {
+  delayMs: number;
+  durationMs: number;
+  enabled: boolean;
+  minStart?: number;
+  target: number | null;
+}) {
+  const [displayValue, setDisplayValue] = useState<number | null>(target);
+
+  useEffect(() => {
+    if (target === null) {
+      setDisplayValue(null);
+      return;
+    }
+
+    if (!enabled || target <= minStart) {
+      setDisplayValue(target);
+      return;
+    }
+
+    const startValue = Math.max(minStart, target - 18);
+    setDisplayValue(startValue);
+
+    let rafId: number | null = null;
+    const timeoutId = setTimeout(() => {
+      const startedAt = Date.now();
+      const tick = () => {
+        const elapsed = Date.now() - startedAt;
+        const t = Math.min(1, elapsed / durationMs);
+        const eased = 1 - Math.pow(1 - t, 3);
+        const current = Math.round(startValue + (target - startValue) * eased);
+        setDisplayValue(current);
+
+        if (t < 1) {
+          rafId = requestAnimationFrame(tick);
+        }
+      };
+
+      rafId = requestAnimationFrame(tick);
+    }, delayMs);
+
+    return () => {
+      clearTimeout(timeoutId);
+      if (rafId !== null) {
+        cancelAnimationFrame(rafId);
+      }
+    };
+  }, [delayMs, durationMs, enabled, minStart, target]);
+
+  return displayValue;
+}
+
+function StaggeredReveal({
+  children,
+  delayMs,
+  distance = 12,
+  scaleFrom = 1,
+  style,
+}: {
+  children: ReactNode;
+  delayMs: number;
+  distance?: number;
+  scaleFrom?: number;
+  style?: StyleProp<ViewStyle>;
+}) {
+  const { reduceMotion } = useMaterialPreferences();
+  const progress = useSharedValue(reduceMotion ? 1 : 0);
+
+  useEffect(() => {
+    cancelAnimation(progress);
+    if (reduceMotion) {
+      progress.set(1);
+      return;
+    }
+
+    progress.set(0);
+    progress.set(withDelay(delayMs, withTiming(1, revealTiming)));
+    return () => cancelAnimation(progress);
+  }, [delayMs, progress, reduceMotion]);
+
+  const animatedStyle = useAnimatedStyle(() => {
+    const p = progress.get();
+    return {
+      opacity: p,
+      transform: [
+        { translateY: interpolate(p, [0, 1], [distance, 0]) },
+        { scale: interpolate(p, [0, 1], [scaleFrom, 1]) },
+      ],
+    };
+  });
+
+  return <Animated.View style={[style, animatedStyle]}>{children}</Animated.View>;
+}
+
+function AnimatedBadgePill({
+  borderColor,
+  backgroundColor,
+  delayMs,
+  label,
+  textColor,
+}: {
+  backgroundColor: string;
+  borderColor: string;
+  delayMs: number;
+  label: string;
+  textColor: string;
+}) {
+  const { reduceMotion } = useMaterialPreferences();
+  const progress = useSharedValue(reduceMotion ? 1 : 0);
+
+  useEffect(() => {
+    cancelAnimation(progress);
+    if (reduceMotion) {
+      progress.set(1);
+      return;
+    }
+
+    progress.set(0);
+    progress.set(withDelay(delayMs, withSpring(1, checklistSpring)));
+    return () => cancelAnimation(progress);
+  }, [delayMs, progress, reduceMotion]);
+
+  const pillStyle = useAnimatedStyle(() => {
+    const p = progress.get();
+    return {
+      opacity: interpolate(p, [0, 0.45, 1], [0, 1, 1]),
+      transform: [
+        { translateY: interpolate(p, [0, 1], [8, 0]) },
+        { scale: interpolate(p, [0, 1], [0.86, 1]) },
+      ],
+    };
+  });
+
+  return (
+    <Animated.View style={[styles.badgePill, { backgroundColor, borderColor }, pillStyle]}>
+      <Text style={[styles.badgePillLabel, { color: textColor }]}>{label}</Text>
+    </Animated.View>
+  );
 }
 
 export default function SuccessScreen() {
   const router = useRouter();
   const params = useLocalSearchParams<{
     alarmId?: string;
+    confirmedAt?: string;
     label?: string;
     mode?: string;
     practiceDeferredUntil?: string;
@@ -156,141 +327,128 @@ export default function SuccessScreen() {
   }>();
   const colorScheme = useColorScheme();
   const colors = getAppColors(colorScheme);
-  const isDark = colorScheme === 'dark';
+  const { reduceMotion } = useMaterialPreferences();
   const [isLoading, setIsLoading] = useState(true);
   const [successState, setSuccessState] = useState<SuccessState | null>(null);
-  const arrivalOpacity = useRef(new Animated.Value(0)).current;
-  const arrivalTranslateY = useRef(new Animated.Value(20)).current;
-  const confettiBurst = useRef(new Animated.Value(0)).current;
-  const medalScale = useRef(new Animated.Value(0.86)).current;
-  const didCelebrateRef = useRef(false);
   const isSetupComplete = params.mode === 'setup_complete';
   const shouldPromptSecondCheckpoint = params.promptSecondCheckpoint === '1';
 
   useEffect(() => {
+    let active = true;
     const loadProgress = async () => {
       setIsLoading(true);
 
       try {
         const store = await readAlarmStore();
-        const summary = getProgressSummary(store);
         const alarm = store.alarms.find((entry) => entry.id === params.alarmId) ?? null;
         const successEntry = isSetupComplete
           ? null
-          : getLatestSuccessForAlarm(store.successHistory, params.alarmId) ?? summary.latestSuccess;
-        const todayProgress = getTodayProgress(store.alarms, store.successHistory, store.failureHistory);
-        const circles = alarm?.socialSettings?.circleId ? await listMySocialCircles().catch(() => []) : [];
-        const circleName = findCircleName(circles, alarm?.socialSettings?.circleId);
+          : params.confirmedAt
+            ? store.successHistory.find(
+                (entry) =>
+                  entry.alarmId === params.alarmId && entry.confirmedAt === params.confirmedAt
+              ) ?? null
+            : getLatestSuccessForAlarm(store.successHistory, params.alarmId);
+        const todayProgress = getTodayProgress(
+          store.alarms,
+          store.successHistory,
+          store.failureHistory
+        );
+        const progressSummary = getProgressSummary(store);
+        if (!active) return;
 
         setSuccessState({
           alarm,
+          activeBadges: isSetupComplete ? [] : progressSummary.activeBadges,
           completedToday: todayProgress.completedToday,
           currentStreak: store.currentStreak,
           failuresToday: todayProgress.failuresToday,
           isFirstClear: !isSetupComplete && store.successHistory.length === 1,
           nextAlarm: getPrimaryAlarm(store.alarms),
-          summary,
           successEntry,
-          shareConfirmation: getOutcomeShareConfirmation(alarm?.socialSettings, 'confirmed', circleName),
+          shareConfirmation: getOutcomeShareConfirmation(alarm?.socialSettings, 'confirmed'),
           totalToday: todayProgress.totalToday,
         });
-      } finally {
         setIsLoading(false);
+        const circleId = alarm?.socialSettings?.circleId;
+        if (circleId) {
+          const circles = await listMySocialCircles().catch(() => []);
+          const shareConfirmation = getOutcomeShareConfirmation(
+            alarm.socialSettings,
+            'confirmed',
+            findCircleName(circles, circleId)
+          );
+          if (active) setSuccessState((current) => current && { ...current, shareConfirmation });
+        }
+      } catch {
+        if (active) {
+          setSuccessState(null);
+          setIsLoading(false);
+        }
       }
     };
 
     void loadProgress();
-  }, [isSetupComplete, params.alarmId]);
+    return () => {
+      active = false;
+    };
+  }, [isSetupComplete, params.alarmId, params.confirmedAt]);
 
-  useEffect(() => {
-    if (isLoading || !successState || didCelebrateRef.current) {
-      return;
-    }
-
-    didCelebrateRef.current = true;
-    confettiBurst.setValue(0);
-    void triggerSuccessArrival();
-
-    Animated.parallel([
-      Animated.timing(arrivalOpacity, {
-        toValue: 1,
-        duration: 320,
-        easing: Easing.out(Easing.quad),
-        useNativeDriver: true,
-      }),
-      Animated.timing(arrivalTranslateY, {
-        toValue: 0,
-        duration: 320,
-        easing: Easing.out(Easing.quad),
-        useNativeDriver: true,
-      }),
-      Animated.spring(medalScale, {
-        toValue: 1,
-        friction: 7,
-        tension: 90,
-        useNativeDriver: true,
-      }),
-      Animated.sequence([
-        Animated.delay(80),
-        Animated.timing(confettiBurst, {
-          toValue: 1,
-          duration: 950,
-          easing: Easing.out(Easing.cubic),
-          useNativeDriver: true,
-        }),
-      ]),
-    ]).start();
-  }, [arrivalOpacity, arrivalTranslateY, confettiBurst, isLoading, medalScale, successState]);
-
-  const progressWidth = useMemo(() => {
+  const progressRatio = useMemo(() => {
     if (!successState) {
-      return '8%' as DimensionValue;
+      return 0.08;
     }
 
-    return `${Math.max(8, Math.round((successState.completedToday / successState.totalToday) * 100))}%` as DimensionValue;
+    return Math.max(0.08, Math.min(1, successState.completedToday / successState.totalToday));
   }, [successState]);
-  const confettiOpacity = confettiBurst.interpolate({
-    inputRange: [0, 0.12, 0.72, 1],
-    outputRange: [0, 1, 1, 0.55],
-  });
-  const getConfettiMotion = (x: number, y: number, rotation: number) => ({
-    opacity: confettiOpacity,
-    transform: [
-      {
-        translateX: confettiBurst.interpolate({
-          inputRange: [0, 1],
-          outputRange: [0, x],
-        }),
-      },
-      {
-        translateY: confettiBurst.interpolate({
-          inputRange: [0, 0.45, 1],
-          outputRange: [8, y - 8, y],
-        }),
-      },
-      {
-        rotate: confettiBurst.interpolate({
-          inputRange: [0, 1],
-          outputRange: ['0deg', `${rotation}deg`],
-        }),
-      },
-      {
-        scale: confettiBurst.interpolate({
-          inputRange: [0, 0.16, 1],
-          outputRange: [0.35, 1.15, 1],
-        }),
-      },
-    ],
+
+  const rawClearSpeedSeconds =
+    !isSetupComplete && typeof successState?.successEntry?.timeToScanSeconds === 'number'
+      ? successState.successEntry.timeToScanSeconds
+      : null;
+  const animatedClearSpeed = useAnimatedCountUp({
+    delayMs: 260,
+    durationMs: 420,
+    enabled: !reduceMotion && !isLoading && Boolean(successState),
+    target: rawClearSpeedSeconds,
   });
 
-  if (isLoading || !successState) {
+  const rawStreak = !isSetupComplete && successState ? successState.currentStreak : null;
+  const animatedStreak = useAnimatedCountUp({
+    delayMs: 320,
+    durationMs: 460,
+    enabled: !reduceMotion && !isLoading && Boolean(successState),
+    minStart: 1,
+    target: rawStreak,
+  });
+
+  if (isLoading) {
     return (
-      <AppScreen backgroundColor={colors.canvas}>
+      <AppScreen>
         <LoadingBlock
-          description={isSetupComplete ? 'Preparing your first real checkpoint.' : 'Saving this clear to your progress.'}
+          description={
+            isSetupComplete
+              ? 'Preparing your first real checkpoint.'
+              : 'Loading your checkpoint progress.'
+          }
           layout="hero"
-          title={isSetupComplete ? 'Finishing setup' : 'Saving the win'}
+          title={isSetupComplete ? 'Finishing setup' : 'Loading check-in'}
           tone={isSetupComplete ? 'primary' : 'success'}
+        />
+      </AppScreen>
+    );
+  }
+
+  if (!successState || (isSetupComplete ? !successState.alarm : !successState.successEntry)) {
+    return (
+      <AppScreen contentStyle={styles.content}>
+        <EmptyState
+          actionLabel="Go to Today"
+          description="This check-in receipt is no longer available, but your saved checkpoints are ready on Today."
+          icon="checkmark-circle-outline"
+          onAction={() => router.replace('/')}
+          title="Check-in unavailable"
+          tone="primary"
         />
       </AppScreen>
     );
@@ -302,8 +460,10 @@ export default function SuccessScreen() {
     : isFirstClear
       ? 'That’s your first clear.'
       : 'Checkpoint cleared.';
-  const wasScanned = successState.alarm?.completionMethod === 'scan';
-  const checkpointName = successState.alarm?.label ?? 'this checkpoint';
+  const wasScanned =
+    (successState.successEntry?.completionMethod ?? successState.alarm?.completionMethod) === 'scan';
+  const checkpointName =
+    successState.successEntry?.label ?? successState.alarm?.label ?? 'this checkpoint';
   const subtitle = isSetupComplete
     ? wasScanned
       ? 'The reminder and proof code are set.'
@@ -320,7 +480,10 @@ export default function SuccessScreen() {
       ? `Scheduled ${formatTimestampLabel(successState.alarm.scheduledFor)}`
       : 'Saved just now'
     : formatCompletedAt(successState.successEntry);
-  const streakValue = successState.currentStreak === 1 ? '1 clear' : `${successState.currentStreak} clears`;
+  const displayedStreak = animatedStreak ?? successState.currentStreak;
+  const streakValue = displayedStreak === 1 ? '1 clear' : `${displayedStreak} clears`;
+  const clearSpeedValue =
+    animatedClearSpeed !== null ? `${animatedClearSpeed}s` : null;
   const progressCopy = `${successState.completedToday} of ${successState.totalToday} checkpoints`;
   const nextTitle = shouldPromptSecondCheckpoint
     ? 'Add another checkpoint'
@@ -334,145 +497,375 @@ export default function SuccessScreen() {
   const primaryLabel = shouldPromptSecondCheckpoint ? 'Add another checkpoint' : 'Go to Today';
   const primaryTarget = shouldPromptSecondCheckpoint ? '/create' : '/';
   const showAccountabilityAction = isFirstClear && !shouldPromptSecondCheckpoint;
-  const heroGradient = isDark
-    ? (['#211B17', '#17191C', '#121518'] as const)
-    : (['#FFF7ED', '#FBF5EE', '#F4F1ED'] as const);
+  const hasBadges = !isSetupComplete && successState.activeBadges.length > 0;
+  const nextRevealDelay = hasBadges ? 545 : 465;
 
   return (
     <AppScreen
-      backgroundColor={colors.canvas}
       contentStyle={styles.content}
       scrollProps={{ contentInsetAdjustmentBehavior: 'never' }}>
-      <Animated.View
-        style={[
-          styles.shell,
-          {
-            opacity: arrivalOpacity,
-            transform: [{ translateY: arrivalTranslateY }],
-          },
-        ]}>
-        <LinearGradient
-          colors={heroGradient}
-          end={{ x: 1, y: 1 }}
-          start={{ x: 0, y: 0 }}
-          style={[styles.hero, Shadows.hero, { borderColor: colors.line }]}>
-          <View style={[styles.heroEyebrow, { backgroundColor: colors.successSurface }]}>
-            <Ionicons color={colors.success} name="shield-checkmark" size={13} />
-            <Text style={[styles.heroEyebrowText, { color: colors.success }]}>
-              {isFirstClear ? 'FIRST CHECKPOINT CLEARED' : isSetupComplete ? 'SETUP COMPLETE' : 'PROOF VERIFIED'}
-            </Text>
-          </View>
+      <View style={styles.shell}>
+        <GlassSurface tone="primary" style={styles.hero}>
+          <OutcomeMedal
+            celebrate={!isSetupComplete && Boolean(successState.successEntry)}
+            colors={colors}
+            isSetupComplete={isSetupComplete}
+          />
 
-          <View style={styles.celebrationWrap}>
-            <Animated.View style={[styles.confettiDot, styles.confettiAnchor, { backgroundColor: colors.primary }, getConfettiMotion(-72, -30, -22)]} />
-            <Animated.View style={[styles.confettiDot, styles.confettiAnchor, { backgroundColor: colors.warning }, getConfettiMotion(68, -26, 18)]} />
-            <Animated.View style={[styles.confettiDot, styles.confettiAnchor, { backgroundColor: colors.success }, getConfettiMotion(-78, 20, 30)]} />
-            <Animated.View style={[styles.confettiDot, styles.confettiAnchor, { backgroundColor: colors.primary }, getConfettiMotion(76, 16, -28)]} />
-            <Animated.View style={[styles.confettiDash, styles.confettiAnchor, { backgroundColor: colors.primary }, getConfettiMotion(-90, -2, -48)]} />
-            <Animated.View style={[styles.confettiDash, styles.confettiAnchor, { backgroundColor: colors.warning }, getConfettiMotion(88, 0, 44)]} />
-
-            <Animated.View
+          <StaggeredReveal delayMs={100} distance={10} style={styles.heroCopyReveal}>
+            <View
               style={[
-                styles.medalOuter,
-                {
-                  backgroundColor: colors.primarySurface,
-                  borderColor: withAlpha(colors.primary, '42'),
-                  shadowColor: colors.primary,
-                  transform: [{ scale: medalScale }],
-                },
+                styles.heroEyebrow,
+                { backgroundColor: isSetupComplete ? colors.primarySurface : colors.successSurface },
               ]}>
-              <View style={[styles.medalInner, { backgroundColor: colors.primary }]}>
-                <Ionicons color={colors.primaryText} name="checkmark" size={42} />
-              </View>
-            </Animated.View>
-          </View>
+              <Text
+                style={[
+                  styles.heroEyebrowText,
+                  { color: isSetupComplete ? colors.primary : colors.success },
+                ]}>
+                {isSetupComplete
+                  ? 'SETUP COMPLETE'
+                  : isFirstClear
+                    ? 'FIRST CHECKPOINT CLEARED'
+                    : 'CHECKED IN'}
+              </Text>
+            </View>
 
-          <View style={styles.titleBlock}>
-            <Text style={[styles.title, { color: colors.text }]}>{title}</Text>
-            <Text style={[styles.subtitle, { color: colors.textSoft }]}>{subtitle}</Text>
-          </View>
-        </LinearGradient>
+            <View style={styles.titleBlock}>
+              <Text style={[styles.title, { color: colors.text }]}>{title}</Text>
+              <Text style={[styles.subtitle, { color: colors.textSoft }]}>{subtitle}</Text>
+            </View>
+          </StaggeredReveal>
+        </GlassSurface>
 
         <View style={styles.metricGrid}>
-          <SummaryMetric
-            colors={colors}
-            icon="checkmark-circle-outline"
-            label={isSetupComplete ? 'Scheduled' : 'Completed'}
-            value={completionLabel}
-          />
-          <SummaryMetric
-            colors={colors}
-            icon="calendar-outline"
-            label="Streak"
-            value={isSetupComplete ? 'Starts after first clear' : streakValue}
-          />
-        </View>
-
-        <View style={[styles.progressCard, Shadows.card, { backgroundColor: colors.elevated, borderColor: colors.line }]}>
-          <View style={styles.progressHeader}>
-            <View>
-              <Text style={[styles.progressEyebrow, { color: colors.textSoft }]}>TODAY</Text>
-              <Text style={[styles.progressTitle, { color: colors.text }]}>Your progress</Text>
-            </View>
-            <Text style={[styles.progressValue, { color: colors.primary }]}>{progressCopy}</Text>
-          </View>
-          <View style={[styles.progressTrack, { backgroundColor: colors.panelMuted }]}>
-            <View style={[styles.progressFill, { backgroundColor: colors.primary, width: progressWidth }]} />
-          </View>
-          {successState.failuresToday > 0 ? (
-            <Text style={[styles.progressNote, { color: colors.warning }]}>
-              {successState.failuresToday} missed checkpoint still needs a reset.
-            </Text>
-          ) : null}
-        </View>
-
-        <View style={[styles.nextCard, { backgroundColor: colors.panelMuted, borderColor: colors.line }]}>
-          <View style={[styles.nextIcon, { backgroundColor: colors.primarySurface }]}>
-            <Ionicons
-              color={colors.primary}
-              name={shouldPromptSecondCheckpoint ? 'add' : successState.nextAlarm ? 'notifications-outline' : 'checkmark-done'}
-              size={21}
+          <StaggeredReveal delayMs={190} distance={14} scaleFrom={0.96} style={styles.metricReveal}>
+            <SummaryMetric
+              colors={colors}
+              icon="checkmark-circle-outline"
+              label={isSetupComplete ? 'Scheduled' : 'Completed'}
+              value={completionLabel}
             />
-          </View>
-          <View style={styles.nextCopy}>
-            <Text style={[styles.nextEyebrow, { color: colors.textSoft }]}>
-              {shouldPromptSecondCheckpoint ? 'NEXT STEP' : successState.nextAlarm ? 'NEXT REMINDER' : 'TODAY'}
-            </Text>
-            <Text style={[styles.nextTitle, { color: colors.text }]}>{nextTitle}</Text>
-            <Text style={[styles.nextSubtitle, { color: colors.textSoft }]}>{nextSubtitle}</Text>
-          </View>
+          </StaggeredReveal>
+          {!isSetupComplete && clearSpeedValue ? (
+            <StaggeredReveal
+              delayMs={255}
+              distance={14}
+              scaleFrom={0.96}
+              style={styles.metricReveal}>
+              <SummaryMetric
+                colors={colors}
+                icon="flash-outline"
+                label="Clear speed"
+                value={clearSpeedValue}
+              />
+            </StaggeredReveal>
+          ) : null}
+          <StaggeredReveal
+            delayMs={!isSetupComplete && clearSpeedValue ? 320 : 255}
+            distance={14}
+            scaleFrom={0.96}
+            style={styles.metricReveal}>
+            <SummaryMetric
+              colors={colors}
+              icon="flame-outline"
+              label="Streak"
+              value={isSetupComplete ? 'Starts after first clear' : streakValue}
+            />
+          </StaggeredReveal>
         </View>
 
-        {!isSetupComplete ? (
-          <View style={styles.privacyRow}>
-            <Ionicons color={colors.muted} name="lock-closed-outline" size={14} />
-            <Text style={[styles.privacyText, { color: colors.textSoft }]}>{successState.shareConfirmation}</Text>
-          </View>
+        <StaggeredReveal delayMs={385} distance={12}>
+          <GlassSurface style={styles.progressCard}>
+            <View style={styles.progressHeader}>
+              <View>
+                <Text style={[styles.progressEyebrow, { color: colors.textSoft }]}>TODAY</Text>
+                <Text style={[styles.progressTitle, { color: colors.text }]}>Your progress</Text>
+              </View>
+              <Text style={[styles.progressValue, { color: colors.primary }]}>{progressCopy}</Text>
+            </View>
+            <AnimatedProgressFill
+              colors={colors}
+              delayMs={450}
+              progress={progressRatio}
+              trackColor={colors.panelMuted}
+            />
+            {successState.failuresToday > 0 ? (
+              <Text style={[styles.progressNote, { color: colors.warning }]}>
+                {successState.failuresToday} missed checkpoint still needs a reset.
+              </Text>
+            ) : null}
+          </GlassSurface>
+        </StaggeredReveal>
+
+        {hasBadges ? (
+          <StaggeredReveal delayMs={465} distance={12}>
+            <GlassSurface tone="primary" style={styles.badgesCard}>
+              <View style={styles.badgesHeader}>
+                <Ionicons color={colors.primary} name="ribbon-outline" size={16} />
+                <Text style={[styles.badgesEyebrow, { color: colors.primary }]}>MOMENTUM EARNED</Text>
+              </View>
+              <View style={styles.badgesRow}>
+                {successState.activeBadges.slice(0, 3).map((badge, index) => (
+                  <AnimatedBadgePill
+                    backgroundColor={colors.elevated}
+                    borderColor={colors.ring}
+                    delayMs={510 + index * 55}
+                    key={badge.id}
+                    label={badge.label}
+                    textColor={colors.text}
+                  />
+                ))}
+              </View>
+            </GlassSurface>
+          </StaggeredReveal>
         ) : null}
 
-        <View style={styles.actions}>
-          <AppButton
-            icon={shouldPromptSecondCheckpoint ? 'add' : 'arrow-forward'}
-            label={primaryLabel}
-            onPress={() => {
-              router.replace(primaryTarget);
-            }}
-            style={styles.primaryButton}
-          />
-          {showAccountabilityAction ? (
-            <AppButton
-              icon="people-outline"
-              label="Add accountability (optional)"
-              onPress={() => {
-                router.replace('/circles');
-              }}
-              style={styles.secondaryButton}
-              variant="secondary"
-            />
+        <StaggeredReveal delayMs={nextRevealDelay} distance={10} style={styles.footerGroup}>
+          <GlassSurface style={styles.nextCard}>
+            <View style={[styles.nextIcon, { backgroundColor: colors.primarySurface }]}>
+              <Ionicons
+                color={colors.primary}
+                name={
+                  shouldPromptSecondCheckpoint
+                    ? 'add'
+                    : successState.nextAlarm
+                      ? 'notifications-outline'
+                      : 'checkmark-done'
+                }
+                size={21}
+              />
+            </View>
+            <View style={styles.nextCopy}>
+              <Text style={[styles.nextEyebrow, { color: colors.textSoft }]}>
+                {shouldPromptSecondCheckpoint
+                  ? 'NEXT STEP'
+                  : successState.nextAlarm
+                    ? 'NEXT REMINDER'
+                    : 'TODAY'}
+              </Text>
+              <Text style={[styles.nextTitle, { color: colors.text }]}>{nextTitle}</Text>
+              <Text style={[styles.nextSubtitle, { color: colors.textSoft }]}>{nextSubtitle}</Text>
+            </View>
+          </GlassSurface>
+
+          {!isSetupComplete ? (
+            <View style={styles.privacyRow}>
+              <Ionicons color={colors.muted} name="lock-closed-outline" size={14} />
+              <Text style={[styles.privacyText, { color: colors.textSoft }]}>
+                {successState.shareConfirmation}
+              </Text>
+            </View>
           ) : null}
-        </View>
-      </Animated.View>
+
+          <View style={styles.actions}>
+            <AppButton
+              icon={shouldPromptSecondCheckpoint ? 'add' : 'arrow-forward'}
+              label={primaryLabel}
+              onPress={() => {
+                router.replace(primaryTarget);
+              }}
+              style={styles.primaryButton}
+            />
+            {showAccountabilityAction ? (
+              <AppButton
+                icon="people-outline"
+                label="Add accountability (optional)"
+                onPress={() => {
+                  router.replace('/circles');
+                }}
+                style={styles.secondaryButton}
+                variant="secondary"
+              />
+            ) : null}
+          </View>
+        </StaggeredReveal>
+      </View>
     </AppScreen>
+  );
+}
+
+function OutcomeMedal({
+  celebrate,
+  colors,
+  isSetupComplete,
+}: {
+  celebrate: boolean;
+  colors: ReturnType<typeof getAppColors>;
+  isSetupComplete: boolean;
+}) {
+  const { reduceMotion } = useMaterialPreferences();
+  const hasFiredHapticRef = useRef(false);
+  const sealProgress = useSharedValue(reduceMotion ? 1 : 0);
+  const rippleProgress = useSharedValue(0);
+
+  useEffect(() => {
+    if (celebrate && !hasFiredHapticRef.current) {
+      hasFiredHapticRef.current = true;
+      haptics.success();
+    }
+  }, [celebrate]);
+
+  useEffect(() => {
+    cancelAnimation(sealProgress);
+    cancelAnimation(rippleProgress);
+
+    if (reduceMotion) {
+      sealProgress.set(1);
+      rippleProgress.set(0);
+      return;
+    }
+
+    sealProgress.set(0);
+    sealProgress.set(withSpring(1, sealSpring));
+    rippleProgress.set(0);
+    rippleProgress.set(
+      withDelay(60, withTiming(1, { duration: 680, easing: Easing.out(Easing.cubic) }))
+    );
+
+    return () => {
+      cancelAnimation(sealProgress);
+      cancelAnimation(rippleProgress);
+    };
+  }, [reduceMotion, rippleProgress, sealProgress]);
+
+  const sealStyle = useAnimatedStyle(() => {
+    const p = sealProgress.get();
+    return {
+      opacity: interpolate(p, [0, 0.35, 1], [0, 1, 1]),
+      transform: [
+        { translateY: interpolate(p, [0, 1], [12, 0]) },
+        { scale: interpolate(p, [0, 1], [0.54, 1]) },
+      ],
+    };
+  });
+
+  const outerRippleStyle = useAnimatedStyle(() => {
+    const p = rippleProgress.get();
+    return {
+      opacity: !reduceMotion ? interpolate(p, [0, 0.22, 1], [0, 0.5, 0]) : 0,
+      transform: [{ scale: interpolate(p, [0, 1], [0.88, 1.72]) }],
+    };
+  });
+
+  const innerRippleStyle = useAnimatedStyle(() => {
+    const p = rippleProgress.get();
+    return {
+      opacity: !reduceMotion ? interpolate(p, [0, 0.28, 1], [0, 0.35, 0]) : 0,
+      transform: [{ scale: interpolate(p, [0, 1], [0.84, 1.38]) }],
+    };
+  });
+
+  return (
+    <View
+      accessibilityElementsHidden
+      importantForAccessibility="no-hide-descendants"
+      style={styles.medalStage}>
+      <View
+        pointerEvents="none"
+        style={[styles.medalAmbientGlow, { backgroundColor: withAlpha(colors.primary, '1C') }]}
+      />
+      {!reduceMotion ? (
+        <>
+          <Animated.View
+            pointerEvents="none"
+            style={[styles.medalRipple, { borderColor: colors.primary }, outerRippleStyle]}
+          />
+          <Animated.View
+            pointerEvents="none"
+            style={[
+              styles.medalRipple,
+              { borderColor: withAlpha(colors.glow, 'CC') },
+              innerRippleStyle,
+            ]}
+          />
+        </>
+      ) : null}
+      <Animated.View
+        style={[
+          styles.medalOuter,
+          {
+            borderColor: withAlpha(colors.primaryText, '45'),
+            shadowColor: colors.primaryStrong,
+          },
+          sealStyle,
+        ]}>
+        <LinearGradient
+          colors={[colors.primary, colors.primaryStrong]}
+          end={{ x: 0.9, y: 1 }}
+          start={{ x: 0.1, y: 0 }}
+          style={styles.medalGradient}>
+          <View
+            style={[
+              styles.medalInnerRing,
+              { borderColor: withAlpha(colors.primaryText, '30') },
+            ]}>
+            <Ionicons
+              color={colors.primaryText}
+              name={isSetupComplete ? 'alarm-outline' : 'checkmark'}
+              size={40}
+            />
+          </View>
+        </LinearGradient>
+      </Animated.View>
+    </View>
+  );
+}
+
+function AnimatedProgressFill({
+  colors,
+  delayMs = 0,
+  progress,
+  trackColor,
+}: {
+  colors: ReturnType<typeof getAppColors>;
+  delayMs?: number;
+  progress: number;
+  trackColor: string;
+}) {
+  const { reduceMotion } = useMaterialPreferences();
+  const clampedTarget = Math.max(0.08, Math.min(1, progress));
+  const fill = useSharedValue(reduceMotion ? clampedTarget : 0.04);
+
+  useEffect(() => {
+    cancelAnimation(fill);
+    if (reduceMotion) {
+      fill.set(clampedTarget);
+      return;
+    }
+
+    fill.set(0.04);
+    fill.set(
+      withDelay(
+        delayMs,
+        withTiming(clampedTarget, { duration: 560, easing: Easing.out(Easing.cubic) })
+      )
+    );
+    return () => cancelAnimation(fill);
+  }, [clampedTarget, delayMs, fill, reduceMotion]);
+
+  const fillStyle = useAnimatedStyle(() => ({
+    transform: [{ scaleX: Math.max(0.04, Math.min(1, fill.get())) }],
+  }));
+
+  return (
+    <View style={[styles.progressTrack, { backgroundColor: trackColor }]}>
+      <Animated.View
+        style={[
+          styles.progressFill,
+          {
+            transformOrigin: I18nManager.isRTL ? 'right center' : 'left center',
+          },
+          fillStyle,
+        ]}>
+        <LinearGradient
+          colors={[colors.primary, colors.primaryStrong]}
+          end={{ x: 1, y: 0.5 }}
+          start={{ x: 0, y: 0.5 }}
+          style={StyleSheet.absoluteFillObject}
+        />
+      </Animated.View>
+    </View>
   );
 }
 
@@ -488,13 +881,15 @@ function SummaryMetric({
   value: string;
 }) {
   return (
-    <View style={[styles.metricCard, Shadows.card, { backgroundColor: colors.elevated, borderColor: colors.line }]}>
+    <GlassSurface style={styles.metricCard}>
       <View style={[styles.metricIcon, { backgroundColor: colors.primarySurface }]}>
         <Ionicons color={colors.primary} name={icon} size={18} />
       </View>
       <Text style={[styles.metricLabel, { color: colors.textSoft }]}>{label}</Text>
-      <Text numberOfLines={2} style={[styles.metricValue, { color: colors.text }]}>{value}</Text>
-    </View>
+      <Text numberOfLines={2} style={[styles.metricValue, { color: colors.text }]}>
+        {value}
+      </Text>
+    </GlassSurface>
   );
 }
 
@@ -512,12 +907,16 @@ const styles = StyleSheet.create({
   hero: {
     alignItems: 'center',
     borderRadius: Radius.xl,
-    borderWidth: 1,
-    gap: Spacing.sm,
+    gap: Spacing.md,
     overflow: 'hidden',
     paddingBottom: Spacing.xl,
     paddingHorizontal: Spacing.lg,
-    paddingTop: Spacing.lg,
+    paddingTop: Spacing.xl,
+  },
+  heroCopyReveal: {
+    alignItems: 'center',
+    gap: Spacing.sm,
+    width: '100%',
   },
   heroEyebrow: {
     alignItems: 'center',
@@ -530,93 +929,51 @@ const styles = StyleSheet.create({
   },
   heroEyebrowText: {
     ...TextPresets.eyebrow,
-    fontSize: 9,
-    lineHeight: 12,
+    fontSize: 11,
+    lineHeight: 14,
   },
-  celebrationWrap: {
+  medalStage: {
     alignItems: 'center',
-    height: 90,
+    height: 96,
     justifyContent: 'center',
-    position: 'relative',
-    width: '100%',
+    width: 96,
+  },
+  medalAmbientGlow: {
+    borderRadius: Radius.pill,
+    height: 118,
+    position: 'absolute',
+    width: 118,
+  },
+  medalRipple: {
+    borderRadius: Radius.pill,
+    borderWidth: 2,
+    height: 86,
+    position: 'absolute',
+    width: 86,
   },
   medalOuter: {
-    alignItems: 'center',
     borderRadius: Radius.pill,
-    borderWidth: 6,
-    height: 82,
-    justifyContent: 'center',
+    borderWidth: 3,
+    height: 86,
+    overflow: 'hidden',
     shadowOffset: { width: 0, height: 10 },
-    shadowOpacity: 0.2,
+    shadowOpacity: 0.28,
     shadowRadius: 18,
-    width: 82,
+    width: 86,
   },
-  medalInner: {
+  medalGradient: {
+    alignItems: 'center',
+    flex: 1,
+    justifyContent: 'center',
+    padding: 5,
+  },
+  medalInnerRing: {
     alignItems: 'center',
     borderRadius: Radius.pill,
-    height: 58,
+    borderWidth: 1.5,
+    flex: 1,
     justifyContent: 'center',
-    width: 58,
-  },
-  confettiDot: {
-    borderRadius: Radius.pill,
-    height: 5,
-    position: 'absolute',
-    width: 5,
-  },
-  confettiAnchor: {
-    left: '50%',
-    top: 42,
-  },
-  confettiDotOne: {
-    left: '32%',
-    top: 18,
-  },
-  confettiDotTwo: {
-    right: '30%',
-    top: 28,
-  },
-  confettiDotThree: {
-    bottom: 24,
-    left: '26%',
-  },
-  confettiDotFour: {
-    right: '23%',
-    top: 70,
-  },
-  confettiDotFive: {
-    left: '20%',
-    top: 72,
-  },
-  confettiDotSix: {
-    bottom: 42,
-    right: '31%',
-  },
-  confettiDash: {
-    borderRadius: Radius.pill,
-    height: 4,
-    position: 'absolute',
-    width: 16,
-  },
-  confettiDashOne: {
-    right: '25%',
-    top: 58,
-    transform: [{ rotate: '-26deg' }],
-  },
-  confettiDashTwo: {
-    left: '24%',
-    top: 56,
-    transform: [{ rotate: '22deg' }],
-  },
-  confettiDashThree: {
-    right: '18%',
-    top: 42,
-    transform: [{ rotate: '-18deg' }],
-  },
-  confettiDashFour: {
-    bottom: 38,
-    left: '34%',
-    transform: [{ rotate: '32deg' }],
+    width: '100%',
   },
   titleBlock: {
     alignItems: 'center',
@@ -641,12 +998,17 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     gap: Spacing.sm,
   },
+  metricReveal: {
+    flex: 1,
+    minWidth: 0,
+  },
   metricCard: {
     borderRadius: Radius.md,
     borderWidth: 1,
     flex: 1,
     gap: 3,
-    minHeight: 112,
+    minHeight: 108,
+    minWidth: 0,
     padding: Spacing.md,
   },
   metricIcon: {
@@ -659,69 +1021,46 @@ const styles = StyleSheet.create({
   },
   metricLabel: {
     ...TextPresets.eyebrow,
-    fontSize: 9,
-    lineHeight: 12,
+    fontSize: 10,
+    lineHeight: 13,
   },
   metricValue: {
-    fontFamily: Fonts.rounded,
+    ...ClockType,
     fontSize: 14,
     fontWeight: '700',
     lineHeight: 18,
   },
-  summaryCard: {
-    backgroundColor: '#FFFFFF',
-    borderColor: '#EFE7DC',
-    borderRadius: 14,
-    borderWidth: 1,
-    overflow: 'hidden',
+  badgesCard: {
+    borderRadius: Radius.md,
+    gap: Spacing.sm,
+    padding: 14,
   },
-  summaryRow: {
+  badgesHeader: {
     alignItems: 'center',
     flexDirection: 'row',
+    gap: 6,
+  },
+  badgesEyebrow: {
+    ...TextPresets.eyebrow,
+    fontSize: 11,
+    lineHeight: 14,
+  },
+  badgesRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
     gap: Spacing.sm,
-    minHeight: 56,
-    paddingHorizontal: 14,
   },
-  summaryIcon: {
-    alignItems: 'center',
-    justifyContent: 'center',
-    width: 24,
-  },
-  summaryLabel: {
-    color: '#242B37',
-    flex: 1,
-    fontFamily: Fonts.rounded,
-    fontSize: 14,
-    fontWeight: '800',
-    lineHeight: 18,
-  },
-  summaryValue: {
-    color: '#6D7280',
-    flexShrink: 1,
-    fontFamily: Fonts.sans,
-    fontSize: 13,
-    fontWeight: '700',
-    lineHeight: 18,
-    maxWidth: 140,
-    textAlign: 'right',
-  },
-  summaryBadge: {
-    backgroundColor: '#E9F7E8',
+  badgePill: {
     borderRadius: Radius.pill,
-    paddingHorizontal: Spacing.sm,
-    paddingVertical: 4,
+    borderWidth: 1,
+    paddingHorizontal: 12,
+    paddingVertical: 6,
   },
-  summaryBadgeText: {
-    color: '#2B9B63',
-    fontFamily: Fonts.rounded,
+  badgePillLabel: {
+    ...TextPresets.label,
     fontSize: 12,
-    fontWeight: '900',
-    lineHeight: 15,
-  },
-  summaryDivider: {
-    backgroundColor: '#F1E9DD',
-    height: 1,
-    marginHorizontal: Spacing.md,
+    fontWeight: '700',
+    lineHeight: 16,
   },
   progressCard: {
     borderRadius: Radius.md,
@@ -736,8 +1075,8 @@ const styles = StyleSheet.create({
   },
   progressEyebrow: {
     ...TextPresets.eyebrow,
-    fontSize: 9,
-    lineHeight: 12,
+    fontSize: 11,
+    lineHeight: 14,
   },
   progressTitle: {
     fontFamily: Fonts.rounded,
@@ -746,7 +1085,7 @@ const styles = StyleSheet.create({
     lineHeight: 20,
   },
   progressValue: {
-    fontFamily: Fonts.rounded,
+    ...ClockType,
     fontSize: 12,
     fontWeight: '800',
     lineHeight: 16,
@@ -759,12 +1098,17 @@ const styles = StyleSheet.create({
   progressFill: {
     borderRadius: Radius.pill,
     height: '100%',
+    overflow: 'hidden',
+    width: '100%',
   },
   progressNote: {
     fontFamily: Fonts.sans,
     fontSize: 12,
     fontWeight: '700',
     lineHeight: 17,
+  },
+  footerGroup: {
+    gap: 14,
   },
   nextCard: {
     alignItems: 'center',

@@ -1,20 +1,34 @@
+import { useMaterialPreferences } from '@/providers/material-preferences';
+import { GlassMaterial, GlassSurface } from '@/components/ui/glass-surface';
 import { Ionicons } from '@expo/vector-icons';
-import DateTimePicker, { DateTimePickerEvent } from '@react-native-community/datetimepicker';
+import DateTimePicker, { DateTimePickerAndroid, DateTimePickerEvent } from '@react-native-community/datetimepicker';
 import { usePreventRemove } from '@react-navigation/native';
 import { BarcodeScanningResult, useCameraPermissions } from 'expo-camera';
-import { type Href, useLocalSearchParams, useRouter } from 'expo-router';
-import { type RefObject, useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Alert, AppState, ActivityIndicator, Keyboard, Linking, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { LinearGradient } from 'expo-linear-gradient';
+import { type Href, useLocalSearchParams, useNavigation, useRouter } from 'expo-router';
+import { type ReactNode, type RefObject, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import {
+  AppState,
+  I18nManager,
+  Keyboard,
+  LayoutChangeEvent,
+  Linking,
+  Platform,
+  Pressable,
+  ScrollView,
+  StyleSheet,
+  Text,
+  TextInput,
+  View,
+} from 'react-native';
 import Animated, {
-  Easing,
-  FadeInDown,
-  FadeOutUp,
-  interpolate,
-  LinearTransition,
   useAnimatedStyle,
   useSharedValue,
+  withSequence,
   withSpring,
+  withTiming,
 } from 'react-native-reanimated';
+import { scheduleOnRN } from 'react-native-worklets';
 
 import { ProofCodeCamera } from '@/components/proof-code-camera';
 import { AppButton } from '@/components/ui/app-button';
@@ -31,7 +45,13 @@ import {
   FlowTopBar,
 } from '@/components/ui/flow-primitives';
 import { SkeletonTextStack } from '@/components/ui/skeleton';
-import { Fonts, Radius, Spacing, TextPresets, getAppColors } from '@/constants/theme';
+import {
+  disclosureCloseTiming,
+  disclosureOpenTiming,
+  settleTiming,
+  swipeSpring,
+} from '@/constants/motion';
+import { ClockType, Fonts, Radius, Spacing, TextPresets, getAppColors, withAlpha } from '@/constants/theme';
 import { useColorScheme } from '@/hooks/use-color-scheme';
 import { trackAnalyticsEvent } from '@/lib/analytics';
 import {
@@ -44,6 +64,7 @@ import {
 import { getDeviceTimezone } from '@/lib/alarm-schedule';
 import { createChecklistItemId, normalizeChecklistItems } from '@/lib/checkpoint-completion';
 import { getExactAlarmAccessState } from '@/lib/exact-alarm-access';
+import { haptics } from '@/lib/haptics';
 import {
   CHECKPOINT_TEMPLATES,
   FIRST_CHECKPOINT_TEMPLATES,
@@ -89,22 +110,6 @@ import {
 } from '@/types/alarm';
 
 const SCAN_DEDUPE_WINDOW_MS = 3000;
-const DISCLOSURE_SPRING = {
-  damping: 20,
-  stiffness: 240,
-  mass: 0.72,
-} as const;
-const DISCLOSURE_LAYOUT = LinearTransition.springify().damping(22).mass(0.8).stiffness(250);
-const DISCLOSURE_ENTERING = FadeInDown.springify()
-  .damping(20)
-  .mass(0.75)
-  .stiffness(240)
-  .withInitialValues({
-    opacity: 0,
-    transform: [{ translateY: -12 }],
-  });
-const DISCLOSURE_EXITING = FadeOutUp.duration(170).easing(Easing.in(Easing.cubic));
-
 type LinkMode = 'scanQr' | 'scanBarcode' | 'saved';
 type ScannerPurpose = 'link' | 'test';
 type ExpandedField =
@@ -141,6 +146,19 @@ const GRACE_PRESET_OPTIONS = [
   { value: 600, label: '10 min', help: 'Balanced' },
   { value: 900, label: '15 min', help: 'Forgiving' },
 ] as const;
+
+type QuickTimePreset =
+  | { id: string; kind: 'fixed'; label: string; hour: number; minute: number }
+  | { id: string; kind: 'relative'; label: string; offsetMinutes: number };
+
+const QUICK_TIME_PRESETS: readonly QuickTimePreset[] = [
+  { id: '06:30', kind: 'fixed', label: '6:30', hour: 6, minute: 30 },
+  { id: '07:00', kind: 'fixed', label: '7:00', hour: 7, minute: 0 },
+  { id: '08:00', kind: 'fixed', label: '8:00', hour: 8, minute: 0 },
+  { id: '09:00', kind: 'fixed', label: '9:00', hour: 9, minute: 0 },
+  { id: '18:00', kind: 'fixed', label: '18:00', hour: 18, minute: 0 },
+  { id: 'plus-15m', kind: 'relative', label: '+15m', offsetMinutes: 15 },
+];
 
 function getFirstRunUseCaseIcon(id: UseCaseType): keyof typeof Ionicons.glyphMap {
   switch (id) {
@@ -284,7 +302,9 @@ function buildSavedCodeId(payload: string) {
 
 export default function CreateAlarmScreen() {
   const router = useRouter();
-  const { alert } = useAppDialog();
+  const navigation = useNavigation();
+  const { alert, confirm } = useAppDialog();
+  const { reduceMotion } = useMaterialPreferences();
   const params = useLocalSearchParams<{
     alarmId?: string;
     mode?: string;
@@ -381,7 +401,9 @@ export default function CreateAlarmScreen() {
         : 'Code linked. Save when you are ready.';
     }
   } else if (shouldSaveFromDetailsStep) {
-    footerButtonLabel = isSaving ? 'Saving...' : isEditMode ? 'Save Changes' : 'Save Checkpoint';
+    footerButtonLabel = isOnboardingConversion
+      ? (isSaving ? 'Starting practice…' : 'Start practice clear')
+      : (isSaving ? 'Saving…' : isEditMode ? 'Save Changes' : 'Save Checkpoint');
     footerHelperCopy =
       notificationPermissionState === 'denied'
         ? 'Notifications are blocked in Settings. Re-enable them before saving.'
@@ -448,13 +470,17 @@ export default function CreateAlarmScreen() {
     setShareMisses(mode === 'circle' ? Boolean(settings?.shareMisses) : true);
   }, []);
 
-  const handleTimeChange = (_event: DateTimePickerEvent, selectedDate?: Date) => {
-    if (!selectedDate) {
+  const handleTimeChange = (event: DateTimePickerEvent, selectedDate?: Date) => {
+    if (event.type !== 'set' || !selectedDate) {
       return;
     }
 
     setTime(selectedDate);
   };
+
+  const handleQuickTimeSelect = useCallback((nextDate: Date) => {
+    setTime(nextDate);
+  }, []);
 
   useEffect(() => {
     let isMounted = true;
@@ -619,11 +645,11 @@ export default function CreateAlarmScreen() {
 
   useEffect(() => {
     const frame = requestAnimationFrame(() => {
-      scrollViewRef.current?.scrollTo({ y: 0, animated: true });
+      scrollViewRef.current?.scrollTo({ y: 0, animated: !reduceMotion });
     });
 
     return () => cancelAnimationFrame(frame);
-  }, [activeStep]);
+  }, [activeStep, reduceMotion]);
 
   useEffect(() => {
     if (nameFocusRequest === 0 || activeStep !== 1 || expandedField !== 'name') {
@@ -876,6 +902,11 @@ export default function CreateAlarmScreen() {
       if (scannerPurpose === 'test') {
         const didMatch = data.trim() === expectedQrPayload.trim();
 
+        if (didMatch) {
+          haptics.success();
+        } else {
+          haptics.error();
+        }
         setProofCodeVerifiedAt(didMatch ? new Date().toISOString() : null);
         setScannerMessage(
           didMatch
@@ -895,6 +926,7 @@ export default function CreateAlarmScreen() {
         return;
       }
 
+      haptics.success();
       setExpectedQrPayload(data);
       setProofCodeCapturedAt(new Date().toISOString());
       setProofCodeVerifiedAt(null);
@@ -1016,6 +1048,7 @@ export default function CreateAlarmScreen() {
 
     if (Object.keys(nextErrors).length > 0) {
       saveInFlightRef.current = false;
+      haptics.warning();
       setErrors(nextErrors);
       if (nextErrors.label || nextErrors.gracePeriodSeconds) {
         setActiveStep(1);
@@ -1043,9 +1076,14 @@ export default function CreateAlarmScreen() {
 
       if (!hasNotificationPermission) {
         setNotificationPermissionState(nextNotificationPermissionState);
-        alertNotificationPermission(() => {
-          void openNotificationSettingsAsync().catch(() => null);
+        const openSettings = await confirm({
+          title: 'Turn notifications back on',
+          description: 'Enable notifications in Settings, then return here to save this checkpoint.',
+          confirmLabel: 'Open Settings',
+          cancelLabel: 'Not now',
+          icon: 'notifications-outline',
         });
+        if (openSettings) void openNotificationSettingsAsync().catch(() => null);
         return;
       }
 
@@ -1143,6 +1181,7 @@ export default function CreateAlarmScreen() {
 
       if (isOnboardingConversion && !isEditMode) {
         await markOnboardingCompleted();
+        if (!navigation.isFocused()) return;
         didNavigateAway = true;
         router.replace({
           pathname: '/ringing',
@@ -1169,8 +1208,13 @@ export default function CreateAlarmScreen() {
         });
       }
 
+      if (!navigation.isFocused()) return;
       didNavigateAway = true;
-      router.replace(returnTo);
+      if (returnTo === '/' || returnTo === '/alarms') {
+        router.replace({ pathname: returnTo, params: { savedCheckpoint: nextAlarm.id } });
+      } else {
+        router.replace(returnTo);
+      }
     } catch (error) {
       if (scheduledNotificationIds) {
         await cancelAlarmNotificationAsync(scheduledNotificationIds);
@@ -1192,6 +1236,7 @@ export default function CreateAlarmScreen() {
     }
   }, [
     alert,
+    confirm,
     checklistItems,
     completionMethod,
     expectedQrPayload,
@@ -1208,6 +1253,7 @@ export default function CreateAlarmScreen() {
     repeatSchedule,
     returnTo,
     router,
+    navigation,
     selectedCircleId,
     shareMisses,
     shareSuccesses,
@@ -1217,14 +1263,66 @@ export default function CreateAlarmScreen() {
     useCaseType,
   ]);
 
+  const hasStartStep = isOnboardingConversion || isFirstCheckpoint;
+  const totalSteps = hasStartStep ? (isScanCompletion ? 3 : 2) : isScanCompletion ? 2 : 1;
+  const currentStepNumber = hasStartStep
+    ? Math.min(activeStep + 1, totalSteps)
+    : activeStep === 2
+      ? totalSteps
+      : 1;
+  const hasCheckpointName = label.trim().length > 0;
+  const stepProgressTarget =
+    totalSteps > 1
+      ? currentStepNumber / totalSteps
+      : hasCheckpointName
+        ? 1
+        : 0.55;
+  const stepProgressLabel =
+    totalSteps > 1
+      ? `Step ${currentStepNumber} of ${totalSteps}`
+      : hasCheckpointName
+        ? 'Ready to save'
+        : 'Details';
+  const stepStageName =
+    activeStep === 0
+      ? 'Routine'
+      : activeStep === 2
+        ? 'Proof code'
+        : isScanCompletion
+          ? 'Details · Code next'
+          : 'Schedule & finish';
+
+  const previewName = label.trim() || selectedTemplate.defaultLabel || 'New checkpoint';
+  const previewMethod =
+    completionMethod === 'scan'
+      ? linkMode === 'scanBarcode'
+        ? 'Barcode'
+        : 'QR Scan'
+      : checklistItems.length > 0
+        ? `Confirm · ${checklistItems.length}`
+        : 'Confirm';
+  const previewSummary = `${previewName} · ${formattedTime} ${getRepeatLabel(repeatSchedule)} · ${previewMethod}`;
+  const previewIcon: keyof typeof Ionicons.glyphMap =
+    completionMethod === 'scan'
+      ? linkMode === 'scanBarcode'
+        ? 'barcode-outline'
+        : 'qr-code-outline'
+      : 'checkmark-done-outline';
+  const isPreviewReady = hasCheckpointName && canSaveCheckpoint;
+
   return (
-    <View style={styles.createRoot}>
+    <View style={styles.createRoot} pointerEvents={isSaving && isOnboardingConversion ? 'none' : 'auto'}>
       <AppScreen
-        backgroundColor={colors.elevated}
         contentStyle={styles.screenContent}
         footer={
           activeStep === 0 ? null : (
             <View style={styles.bottomFooter}>
+              <CheckpointPreviewPill
+                icon={previewIcon}
+                ready={isPreviewReady}
+                reduceMotion={reduceMotion}
+                summary={previewSummary}
+              />
               <FlowFooterButton
                 disabled={isSaving}
                 icon={canSaveCheckpoint ? 'checkmark' : activeStep === 2 ? 'scan' : 'qr-code-outline'}
@@ -1293,6 +1391,13 @@ export default function CreateAlarmScreen() {
         }
       />
 
+      <CreateStepProgressBar
+        label={stepProgressLabel}
+        progress={stepProgressTarget}
+        reduceMotion={reduceMotion}
+        stageName={stepStageName}
+      />
+
       {activeStep === 0 ? (
         <FirstUseCaseStep colors={colors} onSelect={(nextUseCaseType) => void handleSelectFirstUseCase(nextUseCaseType)} />
       ) : activeStep === 1 ? (
@@ -1331,6 +1436,7 @@ export default function CreateAlarmScreen() {
           onNameFocus={() => setExpandedField(null)}
           onNotesChange={setNotes}
           onPlaceObjectChange={setPlaceObject}
+          onQuickTimeSelect={handleQuickTimeSelect}
           onRepeatScheduleChange={setRepeatSchedule}
           onSelectedCircleChange={setSelectedCircleId}
           onShareMissesToggle={handleShareMissesToggle}
@@ -1398,19 +1504,6 @@ export default function CreateAlarmScreen() {
         />
       )}
       </AppScreen>
-      {isSaving && isOnboardingConversion ? (
-        <View
-          accessibilityLabel="Starting practice"
-          accessibilityRole="progressbar"
-          pointerEvents="auto"
-          style={[styles.practiceTransitionOverlay, { backgroundColor: colors.elevated }]}>
-          <ActivityIndicator color={colors.primary} size="large" />
-          <Text style={[styles.practiceTransitionTitle, { color: colors.text }]}>Starting practice</Text>
-          <Text style={[styles.practiceTransitionCopy, { color: colors.textSoft }]}>
-            Opening your live checkpoint…
-          </Text>
-        </View>
-      ) : null}
     </View>
   );
 }
@@ -1428,7 +1521,7 @@ function FirstUseCaseStep({
         Choose one routine. You will check in when it is done, then clear it once so the loop clicks. Add a
         code later if you want it stricter.
       </Text>
-      <View style={styles.firstUseCaseList}>
+      <GlassSurface material="sheet" style={styles.firstUseCaseList}>
         {FIRST_CHECKPOINT_TEMPLATES.map((template) => (
           <Pressable
             accessibilityLabel={`${template.title}. ${template.description}`}
@@ -1437,7 +1530,7 @@ function FirstUseCaseStep({
             onPress={() => onSelect(template.id)}
             style={({ pressed }) => [
               styles.firstUseCaseCard,
-              { backgroundColor: colors.panelMuted, borderColor: colors.line },
+              { borderBottomColor: colors.line },
               pressed && styles.pressed,
             ]}>
             <View style={[styles.firstUseCaseIcon, { backgroundColor: colors.primarySurface }]}>
@@ -1450,7 +1543,7 @@ function FirstUseCaseStep({
             <Ionicons color={colors.muted} name="chevron-forward" size={18} />
           </Pressable>
         ))}
-      </View>
+      </GlassSurface>
       <View style={[styles.firstUseCaseNote, { backgroundColor: colors.panel, borderColor: colors.line }]}>
         <Ionicons color={colors.primary} name="notifications-outline" size={16} />
         <Text style={[styles.firstUseCaseNoteText, { color: colors.textSoft }]}>
@@ -1489,6 +1582,7 @@ function CreateDetailsStep({
   onNameFocus,
   onNotesChange,
   onPlaceObjectChange,
+  onQuickTimeSelect,
   onRepeatScheduleChange,
   onSelectedCircleChange,
   onShareMissesToggle,
@@ -1536,6 +1630,7 @@ function CreateDetailsStep({
   onNameFocus: () => void;
   onNotesChange: (value: string) => void;
   onPlaceObjectChange: (value: string) => void;
+  onQuickTimeSelect: (date: Date) => void;
   onRepeatScheduleChange: (value: RepeatSchedule) => void;
   onSelectedCircleChange: (value: string) => void;
   onShareMissesToggle: () => void;
@@ -1562,6 +1657,7 @@ function CreateDetailsStep({
   time: Date;
 }) {
   const [showMoreOptions, setShowMoreOptions] = useState(false);
+  const colorScheme = useColorScheme();
   const selectedCircleName = findCircleName(socialCircles, selectedCircleId ?? undefined);
   const accountabilityValue =
     socialMode === 'circle' && selectedCircleId
@@ -1601,7 +1697,8 @@ function CreateDetailsStep({
         />
       </View>
 
-      <Animated.View layout={DISCLOSURE_LAYOUT} style={styles.corePanel}>
+      <View style={styles.corePanel}>
+        <GlassMaterial material="sheet" />
         <CreateFieldRow
           description={`${getRepeatLabel(repeatSchedule)} · reach window ${formatGracePeriodLabel(gracePreviewSeconds || 0)}`}
           expanded={expandedField === 'schedule'}
@@ -1613,12 +1710,93 @@ function CreateDetailsStep({
             <Text style={[TextPresets.label, { color: colors.text }]}>
               {guidedFirstRun ? 'Usual time after practice' : 'Time'}
             </Text>
-            <DateTimePicker
-              display={Platform.OS === 'ios' ? 'spinner' : 'default'}
-              mode="time"
-              onChange={onTimeChange}
-              value={time}
-            />
+            <ScrollView
+              contentContainerStyle={styles.quickTimeRow}
+              horizontal
+              keyboardShouldPersistTaps="handled"
+              showsHorizontalScrollIndicator={false}
+              style={styles.quickTimeScroll}>
+              {QUICK_TIME_PRESETS.map((preset) => {
+                const isSelected =
+                  preset.kind === 'fixed' &&
+                  time.getHours() === preset.hour &&
+                  time.getMinutes() === preset.minute;
+                const isRelative = preset.kind === 'relative';
+
+                return (
+                  <Pressable
+                    accessibilityLabel={
+                      preset.kind === 'relative'
+                        ? `Set time to ${preset.offsetMinutes} minutes from now`
+                        : `Set time to ${preset.label}`
+                    }
+                    accessibilityRole="button"
+                    accessibilityState={{ selected: isSelected }}
+                    key={preset.id}
+                    onPress={() => {
+                      Keyboard.dismiss();
+                      haptics.selection();
+                      if (preset.kind === 'relative') {
+                        const nextDate = new Date(Date.now() + preset.offsetMinutes * 60_000);
+                        nextDate.setSeconds(0, 0);
+                        onQuickTimeSelect(nextDate);
+                      } else {
+                        const nextDate = new Date(time);
+                        nextDate.setHours(preset.hour, preset.minute, 0, 0);
+                        onQuickTimeSelect(nextDate);
+                      }
+                    }}
+                    style={({ pressed }) => [
+                      styles.quickTimeChip,
+                      {
+                        backgroundColor: isSelected
+                          ? colors.primary
+                          : isRelative
+                            ? colors.primarySurface
+                            : colors.elevated,
+                        borderColor: isSelected
+                          ? colors.primaryStrong
+                          : isRelative
+                            ? colors.ring
+                            : colors.line,
+                      },
+                      pressed && styles.pressed,
+                    ]}>
+                    <Text
+                      style={[
+                        styles.quickTimeChipLabel,
+                        {
+                          color: isSelected
+                            ? colors.primaryText
+                            : isRelative
+                              ? colors.primary
+                              : colors.text,
+                        },
+                      ]}>
+                      {preset.label}
+                    </Text>
+                  </Pressable>
+                );
+              })}
+            </ScrollView>
+            {Platform.OS === 'android' ? (
+              <AppButton
+                icon="time-outline"
+                label={formattedTime}
+                onPress={() => DateTimePickerAndroid.open({ mode: 'time', value: time, onChange: onTimeChange })}
+                size="compact"
+                variant="secondary"
+              />
+            ) : (
+              <DateTimePicker
+                display={Platform.OS === 'ios' ? 'spinner' : 'default'}
+                mode="time"
+                onChange={onTimeChange}
+                style={styles.timePicker}
+                themeVariant={colorScheme === 'dark' ? 'dark' : 'light'}
+                value={time}
+              />
+            )}
           </View>
           <Text style={[styles.editorLabel, { color: colors.textSoft }]}>REPEATS</Text>
           <View style={styles.optionGrid}>
@@ -1740,7 +1918,7 @@ function CreateDetailsStep({
             suggestions={selectedTemplate.checklistSuggestions}
           />
         </CreateFieldRow>
-      </Animated.View>
+      </View>
 
       <MoreOptionsDisclosure
         expanded={showMoreOptions}
@@ -1749,7 +1927,8 @@ function CreateDetailsStep({
           setShowMoreOptions((currentValue) => !currentValue);
         }}
         subtitle={guidedFirstRun ? 'Category, location, and notes' : 'Category, sharing, location, and notes'}>
-        <Animated.View layout={DISCLOSURE_LAYOUT} style={styles.optionalPanel}>
+        <View style={styles.optionalPanel}>
+          <GlassMaterial material="sheet" />
           <CreateFieldRow
             description="Helps personalize defaults"
             expanded={expandedField === 'category'}
@@ -1827,7 +2006,7 @@ function CreateDetailsStep({
               value={notes}
             />
           </CreateFieldRow>
-        </Animated.View>
+        </View>
       </MoreOptionsDisclosure>
     </View>
   );
@@ -1927,6 +2106,7 @@ function LinkCodeStep({
 
             return (
               <FlowListRow
+                grouped
                 key={preset.id}
                 description={`${buildSavedCodeId(preset.expectedQrPayload)} · Last used ${new Date(
                   preset.lastUsedAt
@@ -2219,6 +2399,7 @@ function AccountabilityEditor({
           <View style={styles.circlePickerList}>
             {circles.map((circle) => (
               <FlowListRow
+                grouped
                 key={circle.id}
                 description={`${circle.memberCount} member${circle.memberCount === 1 ? '' : 's'}`}
                 leading={
@@ -2395,19 +2576,13 @@ function CreateFieldRow({
 }) {
   const colors = getAppColors(useColorScheme());
   const hasEditor = Boolean(children);
-  const progress = useDisclosureProgress(expanded && hasEditor);
-  const chevronStyle = useAnimatedStyle(() => ({
-    transform: [{ rotate: `${interpolate(progress.value, [0, 1], [0, 90])}deg` }],
-  }));
 
   return (
-    <Animated.View
-      layout={DISCLOSURE_LAYOUT}
+    <View
       style={[
         styles.fieldCard,
         {
-          backgroundColor: expanded && hasEditor ? colors.panel : colors.elevated,
-          borderColor: expanded && hasEditor ? colors.primary : colors.line,
+          borderBottomColor: expanded && hasEditor ? colors.primary : colors.line,
         },
       ]}>
       <Pressable
@@ -2415,9 +2590,10 @@ function CreateFieldRow({
         accessibilityState={{ expanded: hasEditor ? expanded : undefined }}
         onPress={() => {
           Keyboard.dismiss();
+          haptics.selection();
           onPress();
         }}
-        style={({ pressed }) => [styles.fieldHeader, pressed && styles.pressed]}>
+        style={({ pressed }) => [styles.fieldHeader, pressed && styles.disclosurePressed]}>
         <View
           style={[
             styles.fieldIconBadge,
@@ -2434,22 +2610,22 @@ function CreateFieldRow({
             {value}
           </Text>
         </View>
-        <Animated.View style={chevronStyle}>
+        {hasEditor ? (
+          <DisclosureChevron color={colors.muted} expanded={expanded} pointsForwardWhenClosed size={18} />
+        ) : (
           <Ionicons color={colors.muted} name="chevron-forward" size={18} />
-        </Animated.View>
+        )}
       </Pressable>
       {hasEditor ? (
-        <AnimatedDisclosure expanded={expanded}>
-          <View>
-            <View style={[styles.fieldDivider, { backgroundColor: colors.line }]} />
-            <View style={styles.fieldEditor}>
-              <Text style={[styles.fieldEditorEyebrow, { color: colors.primary }]}>{title}</Text>
-              {children}
-            </View>
+        <DisclosureContent expanded={expanded}>
+          <View style={[styles.fieldDivider, { backgroundColor: colors.line }]} />
+          <View style={styles.fieldEditor}>
+            <Text style={[styles.fieldEditorEyebrow, { color: colors.primary }]}>{title}</Text>
+            {children}
           </View>
-        </AnimatedDisclosure>
+        </DisclosureContent>
       ) : null}
-    </Animated.View>
+    </View>
   );
 }
 
@@ -2465,24 +2641,23 @@ function MoreOptionsDisclosure({
   subtitle: string;
 }) {
   const colors = getAppColors(useColorScheme());
-  const progress = useDisclosureProgress(expanded);
-  const chevronStyle = useAnimatedStyle(() => ({
-    transform: [{ rotate: `${interpolate(progress.value, [0, 1], [0, 180])}deg` }],
-  }));
 
   return (
-    <Animated.View layout={DISCLOSURE_LAYOUT} style={styles.moreOptionsBlock}>
+    <View style={styles.moreOptionsBlock}>
       <Pressable
         accessibilityRole="button"
         accessibilityState={{ expanded }}
-        onPress={onToggle}
+        onPress={() => {
+          haptics.selection();
+          onToggle();
+        }}
         style={({ pressed }) => [
           styles.moreOptionsButton,
           {
             backgroundColor: expanded ? colors.panel : colors.panelMuted,
             borderColor: expanded ? colors.primary : colors.line,
           },
-          pressed && styles.pressed,
+          pressed && styles.disclosurePressed,
         ]}>
         <View style={[styles.fieldIconBadge, { backgroundColor: expanded ? colors.primarySurface : colors.elevated }]}>
           <Ionicons color={expanded ? colors.primary : colors.textSoft} name="options-outline" size={20} />
@@ -2491,39 +2666,112 @@ function MoreOptionsDisclosure({
           <Text style={[styles.moreOptionsTitle, { color: colors.text }]}>More options</Text>
           <Text style={[styles.moreOptionsDescription, { color: colors.textSoft }]}>{subtitle}</Text>
         </View>
-        <Animated.View style={chevronStyle}>
-          <Ionicons color={colors.muted} name="chevron-down" size={20} />
-        </Animated.View>
+        <DisclosureChevron color={colors.muted} expanded={expanded} size={20} />
       </Pressable>
-      <AnimatedDisclosure expanded={expanded}>{children}</AnimatedDisclosure>
+      <DisclosureContent expanded={expanded}>{children}</DisclosureContent>
+    </View>
+  );
+}
+
+function DisclosureContent({ children, expanded }: { children: ReactNode; expanded: boolean }) {
+  const { reduceMotion } = useMaterialPreferences();
+  const [keepMounted, setKeepMounted] = useState(expanded);
+  const expandedRef = useRef(expanded);
+  const hasMeasured = useRef(false);
+  const progress = useSharedValue(expanded ? 1 : 0);
+  const contentHeight = useSharedValue(0);
+  const unmountIfClosed = useCallback(() => {
+    if (!expandedRef.current) setKeepMounted(false);
+  }, []);
+
+  useLayoutEffect(() => {
+    expandedRef.current = expanded;
+    if (expanded) setKeepMounted(true);
+    if (reduceMotion) {
+      progress.set(expanded ? 1 : 0);
+      if (!expanded) unmountIfClosed();
+      return;
+    }
+    if (expanded) {
+      if (hasMeasured.current) progress.set(withTiming(1, disclosureOpenTiming));
+      return;
+    }
+
+    progress.set(withTiming(0, disclosureCloseTiming, (finished) => {
+      if (finished) scheduleOnRN(unmountIfClosed);
+    }));
+  }, [expanded, progress, reduceMotion, unmountIfClosed]);
+
+  const revealStyle = useAnimatedStyle(() => {
+    const fraction = progress.get();
+    return {
+      // Once open, let the content reflow naturally, including nested disclosures.
+      height: reduceMotion || fraction === 1 ? 'auto' : contentHeight.get() * fraction,
+    };
+  });
+  const bodyStyle = useAnimatedStyle(() => {
+    const fraction = reduceMotion ? 1 : progress.get();
+    const fade = Math.min(1, fraction * 1.6);
+    return {
+      // Measure the full editor independently of the visible height during the transition.
+      position: fraction === 1 ? 'relative' : 'absolute',
+      opacity: fade * fade * (3 - 2 * fade),
+    };
+  });
+
+  if (!expanded && (reduceMotion || !keepMounted)) return null;
+
+  return (
+    <Animated.View
+      accessibilityElementsHidden={!expanded}
+      importantForAccessibility={expanded ? 'auto' : 'no-hide-descendants'}
+      pointerEvents={expanded ? 'auto' : 'none'}
+      style={[styles.disclosureClip, revealStyle]}>
+      <Animated.View
+        onLayout={({ nativeEvent: { layout: { height } } }) => {
+          contentHeight.set(height);
+          if (!hasMeasured.current && height > 0) {
+            // The first reveal starts after the editor has a height to animate.
+            hasMeasured.current = true;
+            if (expandedRef.current && !reduceMotion) progress.set(withTiming(1, disclosureOpenTiming));
+          }
+        }}
+        style={[styles.disclosureBody, bodyStyle]}>
+        {children}
+      </Animated.View>
     </Animated.View>
   );
 }
 
-function useDisclosureProgress(expanded: boolean) {
-  const progress = useSharedValue(expanded ? 1 : 0);
-
-  useEffect(() => {
-    progress.value = withSpring(expanded ? 1 : 0, DISCLOSURE_SPRING);
-  }, [expanded, progress]);
-
-  return progress;
-}
-
-function AnimatedDisclosure({
-  children,
+function DisclosureChevron({
+  color,
   expanded,
+  pointsForwardWhenClosed = false,
+  size,
 }: {
-  children: React.ReactNode;
+  color: string;
   expanded: boolean;
+  pointsForwardWhenClosed?: boolean;
+  size: number;
 }) {
-  if (!expanded) {
-    return null;
-  }
+  const { reduceMotion } = useMaterialPreferences();
+  const closedRotation = pointsForwardWhenClosed ? (I18nManager.isRTL ? 90 : -90) : 0;
+  const openRotation = pointsForwardWhenClosed ? 0 : 180;
+  const targetRotation = expanded ? openRotation : closedRotation;
+  const rotation = useSharedValue(targetRotation);
+
+  useLayoutEffect(() => {
+    const timing = expanded ? disclosureOpenTiming : disclosureCloseTiming;
+    rotation.set(reduceMotion ? targetRotation : withTiming(targetRotation, timing));
+  }, [expanded, reduceMotion, rotation, targetRotation]);
+
+  const chevronStyle = useAnimatedStyle(() => ({
+    transform: [{ rotate: `${rotation.get()}deg` }],
+  }));
 
   return (
-    <Animated.View entering={DISCLOSURE_ENTERING} exiting={DISCLOSURE_EXITING}>
-      {children}
+    <Animated.View style={chevronStyle}>
+      <Ionicons color={color} name="chevron-down" size={size} />
     </Animated.View>
   );
 }
@@ -2547,6 +2795,7 @@ function OptionChip({
       accessibilityState={{ selected }}
       onPress={() => {
         Keyboard.dismiss();
+        haptics.selection();
         onPress();
       }}
       style={({ pressed }) => [
@@ -2580,7 +2829,10 @@ function LinkModeTile({
     <Pressable
       accessibilityRole="button"
       accessibilityState={{ selected }}
-      onPress={onPress}
+      onPress={() => {
+        haptics.selection();
+        onPress();
+      }}
       style={({ pressed }) => [
         styles.linkModeTile,
         {
@@ -2595,47 +2847,142 @@ function LinkModeTile({
   );
 }
 
-function alertNotificationPermission(onOpenSettings: () => void) {
-  Alert.alert(
-    'Turn notifications back on',
-    'Checkpoints need notifications to go live at the right time. Enable notifications in Settings, then return here to save this checkpoint.',
-    [
-      {
-        text: 'Not now',
-        style: 'cancel',
-      },
-      {
-        text: 'Open Settings',
-        onPress: onOpenSettings,
-      },
-    ]
+function CreateStepProgressBar({
+  label,
+  progress,
+  reduceMotion,
+  stageName,
+}: {
+  label: string;
+  progress: number;
+  reduceMotion: boolean;
+  stageName: string;
+}) {
+  const colors = getAppColors(useColorScheme());
+  const clampedTarget = Math.max(0.05, Math.min(1, progress));
+  const fillProgress = useSharedValue(clampedTarget);
+  const trackWidth = useSharedValue(0);
+
+  useEffect(() => {
+    fillProgress.set(reduceMotion ? clampedTarget : withSpring(clampedTarget, swipeSpring));
+  }, [clampedTarget, fillProgress, reduceMotion]);
+
+  const handleTrackLayout = useCallback(
+    (event: LayoutChangeEvent) => {
+      trackWidth.set(event.nativeEvent.layout.width);
+    },
+    [trackWidth]
+  );
+
+  const fillStyle = useAnimatedStyle(() => {
+    const fraction = Math.max(0.02, Math.min(1, fillProgress.get()));
+    const width = trackWidth.get();
+    const direction = I18nManager.isRTL ? 1 : -1;
+    return {
+      opacity: width > 0 ? 1 : 0,
+      transform: [
+        { translateX: (direction * (1 - fraction) * width) / 2 },
+        { scaleX: fraction },
+      ],
+    };
+  });
+
+  return (
+    <View
+      accessibilityLabel={`${label}. ${stageName}`}
+      accessibilityRole="progressbar"
+      accessibilityValue={{ min: 0, max: 100, now: Math.round(clampedTarget * 100) }}
+      style={styles.stepProgressContainer}>
+      <View style={styles.stepProgressHeader}>
+        <Text style={[styles.stepProgressLabel, { color: colors.primary }]}>{label}</Text>
+        <Text numberOfLines={1} style={[styles.stepProgressStage, { color: colors.textSoft }]}>
+          {stageName}
+        </Text>
+      </View>
+      <View
+        onLayout={handleTrackLayout}
+        style={[
+          styles.stepProgressTrack,
+          { backgroundColor: colors.panelMuted, borderColor: colors.line },
+        ]}>
+        <Animated.View style={[styles.stepProgressFill, fillStyle]}>
+          <LinearGradient
+            colors={[colors.primaryStrong, colors.primary]}
+            end={{ x: 1, y: 0.5 }}
+            start={{ x: 0, y: 0.5 }}
+            style={StyleSheet.absoluteFill}
+          />
+        </Animated.View>
+      </View>
+    </View>
+  );
+}
+
+function CheckpointPreviewPill({
+  icon,
+  ready,
+  reduceMotion,
+  summary,
+}: {
+  icon: keyof typeof Ionicons.glyphMap;
+  ready: boolean;
+  reduceMotion: boolean;
+  summary: string;
+}) {
+  const colors = getAppColors(useColorScheme());
+  const pulse = useSharedValue(1);
+  const previousSummaryRef = useRef(summary);
+
+  useEffect(() => {
+    if (previousSummaryRef.current === summary) {
+      return;
+    }
+
+    previousSummaryRef.current = summary;
+
+    if (reduceMotion) {
+      pulse.set(1);
+      return;
+    }
+
+    pulse.set(
+      withSequence(
+        withTiming(1.016, { duration: 90 }),
+        withTiming(1, settleTiming)
+      )
+    );
+  }, [pulse, reduceMotion, summary]);
+
+  const pulseStyle = useAnimatedStyle(() => ({
+    transform: [{ scale: pulse.get() }],
+  }));
+
+  return (
+    <Animated.View
+      accessibilityLabel={`Checkpoint preview: ${summary}`}
+      accessibilityLiveRegion="polite"
+      style={[styles.previewPill, pulseStyle]}>
+      <GlassMaterial material="control" radius={Radius.pill} tone={ready ? 'default' : 'muted'} />
+      <View
+        style={[
+          styles.previewDot,
+          {
+            backgroundColor: ready ? colors.success : colors.primary,
+            borderColor: withAlpha(ready ? colors.success : colors.primary, '38'),
+          },
+        ]}
+      />
+      <Text numberOfLines={1} style={[styles.previewSummaryText, { color: colors.text }]}>
+        {summary}
+      </Text>
+      <Ionicons color={colors.textSoft} name={icon} size={15} />
+    </Animated.View>
   );
 }
 
 const styles = StyleSheet.create({
   createRoot: {
     flex: 1,
-  },
-  practiceTransitionOverlay: {
-    ...StyleSheet.absoluteFillObject,
-    alignItems: 'center',
-    gap: Spacing.sm,
-    justifyContent: 'center',
-    paddingHorizontal: Spacing.xl,
-    zIndex: 20,
-  },
-  practiceTransitionTitle: {
-    ...TextPresets.title,
-    fontSize: 22,
-    lineHeight: 28,
-    marginTop: Spacing.sm,
-    textAlign: 'center',
-  },
-  practiceTransitionCopy: {
-    ...TextPresets.body,
-    fontSize: 14,
-    lineHeight: 20,
-    textAlign: 'center',
   },
   screenContent: {
     gap: Spacing.md,
@@ -2656,6 +3003,17 @@ const styles = StyleSheet.create({
   detailsLayout: {
     gap: Spacing.md,
   },
+  disclosureClip: {
+    overflow: 'hidden',
+  },
+  disclosurePressed: {
+    opacity: 0.92,
+  },
+  disclosureBody: {
+    left: 0,
+    right: 0,
+    top: 0,
+  },
   nameSection: {
     gap: Spacing.sm,
     paddingHorizontal: Spacing.xs,
@@ -2673,17 +3031,14 @@ const styles = StyleSheet.create({
     lineHeight: 16,
   },
   corePanel: {
-    backgroundColor: 'transparent',
-    borderColor: 'transparent',
-    gap: 10,
-    padding: 0,
+    borderRadius: Radius.lg,
+    overflow: 'hidden',
+    paddingHorizontal: Spacing.sm,
   },
   optionalPanel: {
-    backgroundColor: 'transparent',
-    borderColor: 'transparent',
-    gap: 10,
-    padding: 0,
-    paddingTop: Spacing.sm,
+    borderRadius: Radius.lg,
+    overflow: 'hidden',
+    paddingHorizontal: Spacing.sm,
   },
   editorLabel: {
     ...TextPresets.eyebrow,
@@ -2730,12 +3085,11 @@ const styles = StyleSheet.create({
     paddingHorizontal: Spacing.xs,
   },
   firstUseCaseList: {
-    gap: Spacing.sm,
+    paddingHorizontal: Spacing.md,
   },
   firstUseCaseCard: {
     alignItems: 'center',
-    borderRadius: Radius.md,
-    borderWidth: 1,
+    borderBottomWidth: StyleSheet.hairlineWidth,
     flexDirection: 'row',
     gap: Spacing.md,
     minHeight: 88,
@@ -2795,8 +3149,7 @@ const styles = StyleSheet.create({
     lineHeight: 20,
   },
   fieldCard: {
-    borderRadius: Radius.md,
-    borderWidth: 1.5,
+    borderBottomWidth: StyleSheet.hairlineWidth,
     overflow: 'hidden',
   },
   fieldHeader: {
@@ -2839,6 +3192,7 @@ const styles = StyleSheet.create({
   },
   fieldValue: {
     ...TextPresets.label,
+    ...ClockType,
     fontSize: 13,
     lineHeight: 17,
   },
@@ -2950,7 +3304,12 @@ const styles = StyleSheet.create({
   pickerPanel: {
     borderRadius: 10,
     gap: Spacing.sm,
+    overflow: 'hidden',
     padding: Spacing.md,
+  },
+  timePicker: {
+    height: 216,
+    width: '100%',
   },
   accountabilityEditor: {
     gap: Spacing.md,
@@ -3110,6 +3469,89 @@ const styles = StyleSheet.create({
   },
   bottomFooter: {
     gap: 8,
+  },
+  stepProgressContainer: {
+    gap: 6,
+    paddingHorizontal: Spacing.xs,
+  },
+  stepProgressHeader: {
+    alignItems: 'center',
+    flexDirection: 'row',
+    gap: Spacing.sm,
+    justifyContent: 'space-between',
+  },
+  stepProgressLabel: {
+    ...TextPresets.eyebrow,
+    ...ClockType,
+    fontSize: 11,
+    letterSpacing: 0.6,
+    lineHeight: 14,
+  },
+  stepProgressStage: {
+    ...TextPresets.body,
+    flexShrink: 1,
+    fontSize: 12,
+    lineHeight: 16,
+  },
+  stepProgressTrack: {
+    borderRadius: Radius.pill,
+    borderWidth: StyleSheet.hairlineWidth,
+    height: 5,
+    overflow: 'hidden',
+    width: '100%',
+  },
+  stepProgressFill: {
+    borderRadius: Radius.pill,
+    height: '100%',
+    overflow: 'hidden',
+    width: '100%',
+  },
+  quickTimeScroll: {
+    marginHorizontal: -Spacing.xs,
+  },
+  quickTimeRow: {
+    alignItems: 'center',
+    gap: 6,
+    paddingHorizontal: Spacing.xs,
+    paddingVertical: 2,
+  },
+  quickTimeChip: {
+    alignItems: 'center',
+    borderRadius: Radius.pill,
+    borderWidth: 1,
+    justifyContent: 'center',
+    minHeight: 34,
+    paddingHorizontal: 12,
+    paddingVertical: 6,
+  },
+  quickTimeChipLabel: {
+    ...ClockType,
+    fontSize: 13,
+    fontWeight: '700',
+    lineHeight: 16,
+  },
+  previewPill: {
+    alignItems: 'center',
+    borderRadius: Radius.pill,
+    flexDirection: 'row',
+    gap: Spacing.sm,
+    minHeight: 38,
+    paddingHorizontal: 14,
+    paddingVertical: 8,
+  },
+  previewDot: {
+    borderRadius: Radius.pill,
+    borderWidth: 2,
+    height: 9,
+    width: 9,
+  },
+  previewSummaryText: {
+    ...TextPresets.label,
+    ...ClockType,
+    flex: 1,
+    fontSize: 12,
+    lineHeight: 16,
+    minWidth: 0,
   },
   footerHelper: {
     alignItems: 'center',

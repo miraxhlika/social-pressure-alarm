@@ -1,9 +1,11 @@
+import { MaterialPreferencesProvider, useMaterialPreferences } from '@/providers/material-preferences';
 import { useEffect, useState } from 'react';
 import { DarkTheme, DefaultTheme, ThemeProvider } from '@react-navigation/native';
 import { Stack, useRouter, useSegments } from 'expo-router';
 import * as SplashScreen from 'expo-splash-screen';
 import { StatusBar } from 'expo-status-bar';
 import * as SystemUI from 'expo-system-ui';
+import { GestureHandlerRootView } from 'react-native-gesture-handler';
 import 'react-native-reanimated';
 
 import { getAppColors } from '@/constants/theme';
@@ -18,6 +20,17 @@ import { SocialSessionProvider } from '@/providers/social-session-provider';
 void SplashScreen.preventAutoHideAsync().catch(() => null);
 
 export default function RootLayout() {
+  return (
+    <GestureHandlerRootView style={{ flex: 1 }}>
+      <MaterialPreferencesProvider>
+        <AppNavigation />
+      </MaterialPreferencesProvider>
+    </GestureHandlerRootView>
+  );
+}
+
+function AppNavigation() {
+  const { reduceMotion } = useMaterialPreferences();
   const router = useRouter();
   const segments = useSegments();
   const rootSegment = segments[0];
@@ -97,7 +110,7 @@ export default function RootLayout() {
         <AppDialogProvider>
           <Stack
             screenOptions={{
-              animation: 'fade_from_bottom',
+              animation: reduceMotion ? 'none' : 'fade_from_bottom',
               headerBackButtonMenuEnabled: false,
               headerShown: false,
               contentStyle: {
@@ -108,57 +121,58 @@ export default function RootLayout() {
             <Stack.Screen
               name="create"
               options={{
-                animation: 'slide_from_bottom',
+                animation: reduceMotion ? 'none' : 'slide_from_bottom',
                 presentation: 'modal',
               }}
             />
             <Stack.Screen
               name="ringing"
               options={{
-                animation: 'fade',
+                animation: reduceMotion ? 'none' : 'fade',
                 gestureEnabled: false,
               }}
             />
             <Stack.Screen
               name="success"
               options={{
-                animation: 'slide_from_right',
+                // The medal owns this transition. Overlapping two text-heavy screens obscures the receipt.
+                animation: 'none',
               }}
             />
             <Stack.Screen
               name="missed"
               options={{
-                animation: 'slide_from_right',
+                animation: reduceMotion ? 'none' : 'slide_from_right',
               }}
             />
             <Stack.Screen
               name="checkpoint/[id]"
               options={{
-                animation: 'slide_from_right',
+                animation: reduceMotion ? 'none' : 'slide_from_right',
               }}
             />
             <Stack.Screen
               name="history"
               options={{
-                animation: 'slide_from_right',
+                animation: reduceMotion ? 'none' : 'slide_from_right',
               }}
             />
             <Stack.Screen
               name="today-activity"
               options={{
-                animation: 'slide_from_right',
+                animation: reduceMotion ? 'none' : 'slide_from_right',
               }}
             />
             <Stack.Screen
               name="onboarding"
               options={{
-                animation: 'slide_from_right',
+                animation: reduceMotion ? 'none' : 'slide_from_right',
               }}
             />
             <Stack.Screen
               name="sync"
               options={{
-                animation: 'slide_from_right',
+                animation: reduceMotion ? 'none' : 'slide_from_right',
               }}
             />
           </Stack>

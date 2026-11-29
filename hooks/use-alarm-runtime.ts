@@ -4,18 +4,31 @@ import * as Notifications from 'expo-notifications';
 import { useRouter } from 'expo-router';
 
 import {
+  getAlarmDeadlineTimestamp,
   getAlarmPhase,
   getNextActionableAlarm,
   hydrateAlarmRuntimeForCurrentUser,
   updateAlarm,
 } from '@/lib/alarms';
 import { advanceRecurringOccurrence, createNextOccurrenceDate } from '@/lib/alarm-schedule';
+import { trackAnalyticsEvent } from '@/lib/analytics';
 import { getExactAlarmAccessState } from '@/lib/exact-alarm-access';
-import { configureNotificationsAsync, syncWeeklyReviewReminderAsync } from '@/lib/notifications';
-import { getSnoozedAlarmIds } from '@/lib/snooze';
+import { resolveNotificationResponseIntent } from '@/lib/notification-categories';
+import {
+  configureNotificationsAsync,
+  scheduleCheckpointSnoozeAsync,
+  syncWeeklyReviewReminderAsync,
+} from '@/lib/notifications';
+import {
+  getAvailableSnoozeMinutes,
+  getSnoozedAlarmIds,
+  recordAlarmSnooze,
+} from '@/lib/snooze';
 import { getSupabaseClient } from '@/lib/social/client';
 
-function getAlarmIdFromNotification(
+const NOTIFICATION_ACTION_GRACE_MS = 1200;
+
+function getNotificationPayload(
   notification:
     | Notifications.Notification
     | Notifications.NotificationResponse
@@ -26,13 +39,31 @@ function getAlarmIdFromNotification(
     return null;
   }
 
-  const payload =
-    'notification' in notification
-      ? notification.notification.request.content.data
-      : notification.request.content.data;
+  return 'notification' in notification
+    ? notification.notification.request.content.data
+    : notification.request.content.data;
+}
 
+function getAlarmIdFromNotification(
+  notification:
+    | Notifications.Notification
+    | Notifications.NotificationResponse
+    | null
+    | undefined
+) {
+  const payload = getNotificationPayload(notification);
   const alarmId = payload?.alarmId;
   return typeof alarmId === 'string' ? alarmId : null;
+}
+
+function getNotificationKind(
+  notification:
+    | Notifications.Notification
+    | Notifications.NotificationResponse
+    | null
+    | undefined
+) {
+  return getNotificationPayload(notification)?.kind;
 }
 
 function getScheduleRevisionFromNotification(
@@ -42,14 +73,7 @@ function getScheduleRevisionFromNotification(
     | null
     | undefined
 ) {
-  if (!notification) {
-    return null;
-  }
-
-  const payload =
-    'notification' in notification
-      ? notification.notification.request.content.data
-      : notification.request.content.data;
+  const payload = getNotificationPayload(notification);
   const revision = payload?.scheduleRevision;
   return typeof revision === 'number' ? revision : null;
 }
@@ -105,80 +129,90 @@ function getOccurrenceAtOrBeforeDelivery(
   return occurrence;
 }
 
-function isCircleNotification(
-  notification:
-    | Notifications.Notification
-    | Notifications.NotificationResponse
-    | null
-    | undefined
-) {
-  if (!notification) {
-    return false;
-  }
-
-  const payload =
-    'notification' in notification
-      ? notification.notification.request.content.data
-      : notification.request.content.data;
-  const kind = payload?.kind;
-
-  return kind === 'circle-missed-checkpoint' || kind === 'circle-checkpoint-corrected' || kind === 'circle-nudge';
-}
-
 export function useAlarmRuntime() {
   const router = useRouter();
 
   useEffect(() => {
-    const routeToAlarm = (alarmId: string) => {
+    let activeResponseHandling: Promise<boolean> | null = null;
+    let lastHandledResponseAt = 0;
+
+    const routeToAlarm = (alarmId: string, options?: { autoOpenScanner?: boolean }) => {
       router.replace({
         pathname: '/ringing',
-        params: {
-          alarmId,
-        },
+        params: options?.autoOpenScanner
+          ? {
+              alarmId,
+              autoOpenScanner: '1',
+            }
+          : {
+              alarmId,
+            },
       });
+    };
+
+    const resolveActiveRingingAlarm = async (
+      alarmId: string,
+      scheduleRevision: number | null = null,
+      deliveryContext: ReturnType<typeof getNotificationDeliveryContext> = {
+        deliveredAt: null,
+        timezone: null,
+      }
+    ) => {
+      const store = await hydrateAlarmRuntimeForCurrentUser();
+      let alarm = store.alarms.find((candidate) => candidate.id === alarmId) ?? null;
+      let acceptedTimezoneTransition = false;
+
+      if (
+        alarm &&
+        scheduleRevision !== null &&
+        alarm.scheduleRevision !== scheduleRevision &&
+        deliveryContext.timezone &&
+        deliveryContext.timezone !== alarm.timezone &&
+        deliveryContext.deliveredAt
+      ) {
+        const occurrence = getOccurrenceAtOrBeforeDelivery(alarm, deliveryContext.deliveredAt);
+        const now = Date.now();
+
+        if (
+          occurrence.getTime() <= now &&
+          now <= occurrence.getTime() + alarm.gracePeriodSeconds * 1000
+        ) {
+          alarm = await updateAlarm({ ...alarm, scheduledFor: occurrence.toISOString() });
+          acceptedTimezoneTransition = true;
+        }
+      }
+
+      if (
+        !alarm ||
+        !alarm.isActive ||
+        (scheduleRevision !== null && alarm.scheduleRevision !== scheduleRevision && !acceptedTimezoneTransition) ||
+        getAlarmPhase(alarm) !== 'ringing'
+      ) {
+        return null;
+      }
+
+      return alarm;
     };
 
     const routeToAlarmIfStillActive = async (
       alarmId: string,
       clearLastResponse = false,
       scheduleRevision: number | null = null,
-      deliveryContext: ReturnType<typeof getNotificationDeliveryContext> = { deliveredAt: null, timezone: null }
+      deliveryContext: ReturnType<typeof getNotificationDeliveryContext> = {
+        deliveredAt: null,
+        timezone: null,
+      },
+      options?: { autoOpenScanner?: boolean }
     ) => {
       try {
-        const store = await hydrateAlarmRuntimeForCurrentUser();
-        let alarm = store.alarms.find((candidate) => candidate.id === alarmId) ?? null;
-        let acceptedTimezoneTransition = false;
+        const alarm = await resolveActiveRingingAlarm(alarmId, scheduleRevision, deliveryContext);
 
-        if (
-          alarm &&
-          scheduleRevision !== null &&
-          alarm.scheduleRevision !== scheduleRevision &&
-          deliveryContext.timezone &&
-          deliveryContext.timezone !== alarm.timezone &&
-          deliveryContext.deliveredAt
-        ) {
-          const occurrence = getOccurrenceAtOrBeforeDelivery(alarm, deliveryContext.deliveredAt);
-          const now = Date.now();
-
-          if (
-            occurrence.getTime() <= now &&
-            now <= occurrence.getTime() + alarm.gracePeriodSeconds * 1000
-          ) {
-            alarm = await updateAlarm({ ...alarm, scheduledFor: occurrence.toISOString() });
-            acceptedTimezoneTransition = true;
-          }
+        if (!alarm) {
+          return false;
         }
 
-        if (
-          !alarm ||
-          !alarm.isActive ||
-          (scheduleRevision !== null && alarm.scheduleRevision !== scheduleRevision && !acceptedTimezoneTransition) ||
-          getAlarmPhase(alarm) !== 'ringing'
-        ) {
-          return;
-        }
-
-        routeToAlarm(alarmId);
+        routeToAlarm(alarm.id, options);
+        return true;
       } finally {
         if (clearLastResponse) {
           await Notifications.clearLastNotificationResponseAsync().catch(() => null);
@@ -186,7 +220,116 @@ export function useAlarmRuntime() {
       }
     };
 
+    const handleSnoozeFromNotification = async (
+      alarmId: string,
+      requestedMinutes: number,
+      scheduleRevision: number | null = null,
+      deliveryContext: ReturnType<typeof getNotificationDeliveryContext> = {
+        deliveredAt: null,
+        timezone: null,
+      }
+    ) => {
+      try {
+        const alarm = await resolveActiveRingingAlarm(alarmId, scheduleRevision, deliveryContext);
+
+        if (!alarm) {
+          return false;
+        }
+
+        const deadline = getAlarmDeadlineTimestamp(alarm);
+        const remainingSeconds =
+          deadline === null ? null : Math.max(0, Math.ceil((deadline - Date.now()) / 1000));
+        const snoozeMinutes = Math.min(
+          requestedMinutes,
+          getAvailableSnoozeMinutes(remainingSeconds)
+        );
+
+        if (deadline !== null && snoozeMinutes >= 1) {
+          try {
+            const until = await scheduleCheckpointSnoozeAsync(alarm, snoozeMinutes * 60, deadline);
+            await recordAlarmSnooze(alarm, until);
+            await trackAnalyticsEvent('checkpoint_snoozed', {
+              checkpointId: alarm.id,
+              useCaseType: alarm.useCaseType,
+              completionMethod: alarm.completionMethod,
+              snoozeMinutes,
+            });
+            router.replace('/');
+            return true;
+          } catch {
+            routeToAlarm(alarm.id);
+            return true;
+          }
+        }
+
+        // Window is too short to snooze safely; open the live checkpoint instead.
+        routeToAlarm(alarm.id);
+        return true;
+      } finally {
+        await Notifications.clearLastNotificationResponseAsync().catch(() => null);
+      }
+    };
+
+    const handleNotificationResponse = async (response: Notifications.NotificationResponse) => {
+      const intent = resolveNotificationResponseIntent({
+        actionIdentifier: response.actionIdentifier,
+        alarmId: getAlarmIdFromNotification(response),
+        kind: getNotificationKind(response),
+      });
+
+      switch (intent.type) {
+        case 'open-ringing':
+          return routeToAlarmIfStillActive(
+            intent.alarmId,
+            true,
+            getScheduleRevisionFromNotification(response),
+            getNotificationDeliveryContext(response),
+            { autoOpenScanner: intent.autoOpenScanner }
+          );
+        case 'snooze-alarm':
+          return handleSnoozeFromNotification(
+            intent.alarmId,
+            intent.requestedMinutes,
+            getScheduleRevisionFromNotification(response),
+            getNotificationDeliveryContext(response)
+          );
+        case 'open-circles':
+          router.replace('/circles');
+          await Notifications.clearLastNotificationResponseAsync().catch(() => null);
+          return true;
+        case 'open-history':
+          router.push('/history');
+          await Notifications.clearLastNotificationResponseAsync().catch(() => null);
+          return true;
+        default:
+          return false;
+      }
+    };
+
+    const trackResponseHandling = (response: Notifications.NotificationResponse) => {
+      const task = handleNotificationResponse(response)
+        .then((handled) => {
+          if (handled) {
+            lastHandledResponseAt = Date.now();
+          }
+          return handled;
+        })
+        .catch(() => false)
+        .finally(() => {
+          if (activeResponseHandling === task) {
+            activeResponseHandling = null;
+          }
+        });
+
+      activeResponseHandling = task;
+      return task;
+    };
+
     const hydrateAndCheckForDueAlarms = async () => {
+      if (activeResponseHandling) {
+        await activeResponseHandling;
+      }
+
       const [store] = await Promise.all([
         hydrateAlarmRuntimeForCurrentUser(),
         getExactAlarmAccessState().catch(() => 'unsupported' as const),
@@ -194,8 +337,15 @@ export function useAlarmRuntime() {
       await syncWeeklyReviewReminderAsync(undefined, {
         requestPermissions: false,
       }).catch(() => null);
+
+      if (Date.now() - lastHandledResponseAt < NOTIFICATION_ACTION_GRACE_MS) {
+        return;
+      }
+
       const snoozedAlarmIds = await getSnoozedAlarmIds(store.alarms).catch(() => new Set<string>());
-      const dueAlarm = getNextActionableAlarm(store.alarms.filter((alarm) => !snoozedAlarmIds.has(alarm.id)));
+      const dueAlarm = getNextActionableAlarm(
+        store.alarms.filter((alarm) => !snoozedAlarmIds.has(alarm.id))
+      );
 
       if (dueAlarm) {
         // Managed Expo cannot force a full-screen alarm takeover when the app is killed,
@@ -205,27 +355,17 @@ export function useAlarmRuntime() {
       }
     };
 
-    void configureNotificationsAsync();
-    void hydrateAndCheckForDueAlarms();
+    const initializeRuntime = async () => {
+      await configureNotificationsAsync().catch(() => null);
+      const lastResponse = await Notifications.getLastNotificationResponseAsync().catch(() => null);
+      const handledLastResponse = lastResponse ? await trackResponseHandling(lastResponse) : false;
 
-    void Notifications.getLastNotificationResponseAsync().then((response) => {
-      const alarmId = getAlarmIdFromNotification(response);
-
-      if (alarmId) {
-        void routeToAlarmIfStillActive(
-          alarmId,
-          true,
-          getScheduleRevisionFromNotification(response),
-          getNotificationDeliveryContext(response)
-        );
-        return;
+      if (!handledLastResponse) {
+        await hydrateAndCheckForDueAlarms();
       }
+    };
 
-      if (isCircleNotification(response)) {
-        router.replace('/circles');
-        void Notifications.clearLastNotificationResponseAsync().catch(() => null);
-      }
-    });
+    void initializeRuntime();
 
     const receivedSubscription = Notifications.addNotificationReceivedListener((notification) => {
       const alarmId = getAlarmIdFromNotification(notification);
@@ -241,22 +381,7 @@ export function useAlarmRuntime() {
     });
 
     const responseSubscription = Notifications.addNotificationResponseReceivedListener((response) => {
-      const alarmId = getAlarmIdFromNotification(response);
-
-      if (alarmId) {
-        void routeToAlarmIfStillActive(
-          alarmId,
-          true,
-          getScheduleRevisionFromNotification(response),
-          getNotificationDeliveryContext(response)
-        );
-        return;
-      }
-
-      if (isCircleNotification(response)) {
-        router.replace('/circles');
-        void Notifications.clearLastNotificationResponseAsync().catch(() => null);
-      }
+      void trackResponseHandling(response);
     });
 
     const appStateSubscription = AppState.addEventListener('change', (state) => {

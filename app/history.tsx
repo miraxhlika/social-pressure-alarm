@@ -1,7 +1,15 @@
 import { Ionicons } from '@expo/vector-icons';
-import { useCallback, useMemo, useRef, useState } from 'react';
-import { Pressable, StyleSheet, Text, View } from 'react-native';
 import { useFocusEffect, useRouter } from 'expo-router';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { I18nManager, Pressable, Share, StyleSheet, Text, View } from 'react-native';
+import Animated, {
+  cancelAnimation,
+  useAnimatedStyle,
+  useSharedValue,
+  withDelay,
+  withSpring,
+  withTiming,
+} from 'react-native-reanimated';
 
 import { AppScreen } from '@/components/ui/app-screen';
 import { EmptyState } from '@/components/ui/empty-state';
@@ -13,8 +21,10 @@ import {
 import {
   FlowProgressBar,
 } from '@/components/ui/flow-visuals';
+import { GlassSurface } from '@/components/ui/glass-surface';
 import { LoadingBlock } from '@/components/ui/loading-block';
-import { Fonts, Radius, Spacing, TextPresets, getAppColors } from '@/constants/theme';
+import { chartBarSpring, dockSpring, settleTiming } from '@/constants/motion';
+import { ClockType, Fonts, Radius, Spacing, TextPresets, getAppColors } from '@/constants/theme';
 import { useColorScheme } from '@/hooks/use-color-scheme';
 import {
   getFailureOccurrenceTimestamp,
@@ -22,7 +32,9 @@ import {
 } from '@/lib/alarm-history';
 import { ALARM_RUNTIME_CACHE_MAX_AGE_MS, hydrateAlarmRuntimeForCurrentUser, readAlarmStore } from '@/lib/alarms';
 import { getUseCaseLabel } from '@/lib/checkpoint-templates';
+import { haptics } from '@/lib/haptics';
 import { getProgressSummary, ProgressSummary } from '@/lib/progress';
+import { useMaterialPreferences } from '@/providers/material-preferences';
 import { AlarmStore, UseCaseType } from '@/types/alarm';
 
 type HistoryState = {
@@ -53,6 +65,7 @@ type PeriodCategory = {
   useCaseType: UseCaseType;
 };
 
+const MAX_RHYTHM_BAR_HEIGHT = 58;
 const WEEKDAY_LABELS = ['S', 'M', 'T', 'W', 'T', 'F', 'S'];
 const ANALYTIC_PERIOD_LABELS: Record<AnalyticPeriod, string> = {
   lastWeek: 'Last Week',
@@ -238,9 +251,45 @@ function getReliabilityDelta(current: PeriodStats, previous: PeriodStats, compar
   };
 }
 
+function buildConsistencyShareMessage({
+  averageClearSeconds,
+  currentStreak,
+  periodLabel,
+  periodStats,
+  topCategory,
+}: {
+  averageClearSeconds: number | null;
+  currentStreak: number;
+  periodLabel: string;
+  periodStats: PeriodStats;
+  topCategory?: PeriodCategory;
+}) {
+  const lines = [`Checkpoint Alarm · ${periodLabel}`];
+
+  if (periodStats.attempts === 0) {
+    lines.push('No check-ins recorded yet for this period.');
+  } else {
+    const missClause = periodStats.failures > 0 ? `, ${periodStats.failures} missed` : '';
+    lines.push(
+      `${periodStats.completionRate}% consistency (${periodStats.successes} of ${periodStats.attempts} completed${missClause})`
+    );
+  }
+
+  const streakLabel = `Current streak: ${currentStreak} ${currentStreak === 1 ? 'clear' : 'clears'}`;
+  const speedLabel = averageClearSeconds === null ? null : `Avg clear speed: ${averageClearSeconds}s`;
+  lines.push(speedLabel ? `${streakLabel} · ${speedLabel}` : streakLabel);
+
+  if (topCategory) {
+    lines.push(`Most active: ${topCategory.label} (${topCategory.completionRate}%)`);
+  }
+
+  return lines.join('\n');
+}
+
 export default function HistoryScreen() {
   const router = useRouter();
   const colors = getAppColors(useColorScheme());
+  const { reduceMotion } = useMaterialPreferences();
   const hasLoadedHistoryRef = useRef(false);
   const loadHistoryRequestRef = useRef(0);
   const [isLoading, setIsLoading] = useState(true);
@@ -309,9 +358,29 @@ export default function HistoryScreen() {
   }, [periodRange, state.store]);
   const recoveryCategory = analyticPeriod === 'thisWeek' ? state.summary?.weeklyReview.recoveryUseCase ?? null : null;
 
+  const handleShareSummary = useCallback(() => {
+    if (!state.store) {
+      return;
+    }
+
+    haptics.tap();
+    const message = buildConsistencyShareMessage({
+      averageClearSeconds,
+      currentStreak: state.store.currentStreak,
+      periodLabel: ANALYTIC_PERIOD_LABELS[analyticPeriod],
+      periodStats,
+      topCategory: periodCategories[0],
+    });
+
+    void Share.share({
+      message,
+      title: `Checkpoint Alarm · ${ANALYTIC_PERIOD_LABELS[analyticPeriod]}`,
+    }).catch(() => null);
+  }, [analyticPeriod, averageClearSeconds, periodCategories, periodStats, state.store]);
+
   if (isLoading) {
     return (
-      <AppScreen backgroundColor={colors.elevated} contentStyle={styles.screenContent}>
+      <AppScreen contentStyle={styles.screenContent}>
         <LoadingBlock
           description="Building your clears, misses, and weekly review."
           layout="analytics"
@@ -323,7 +392,7 @@ export default function HistoryScreen() {
 
   if (!state.store || (state.store.successHistory.length === 0 && state.store.failureHistory.length === 0)) {
     return (
-      <AppScreen backgroundColor={colors.elevated} contentStyle={styles.screenContent}>
+      <AppScreen contentStyle={styles.screenContent}>
         <FlowTopBar
           leftAccessibilityLabel="Go back"
           leftIcon="chevron-back"
@@ -342,36 +411,23 @@ export default function HistoryScreen() {
   }
 
   return (
-    <AppScreen backgroundColor={colors.elevated} contentStyle={styles.screenContent}>
+    <AppScreen contentStyle={styles.screenContent}>
       <FlowTopBar
         leftAccessibilityLabel="Go back"
         leftIcon="chevron-back"
         onLeftPress={() => router.back()}
+        onRightPress={handleShareSummary}
+        rightAccessibilityLabel="Share consistency summary"
+        rightHaptic="none"
+        rightIcon="share-outline"
         title="Progress"
       />
 
-      <View style={[styles.periodTabs, { backgroundColor: colors.panelMuted }]}>
-        {ANALYTIC_PERIOD_OPTIONS.map((period) => {
-          const isSelected = period === analyticPeriod;
-
-          return (
-            <Pressable
-              accessibilityRole="button"
-              accessibilityState={{ selected: isSelected }}
-              key={period}
-              onPress={() => setAnalyticPeriod(period)}
-              style={({ pressed }) => [
-                styles.periodTab,
-                isSelected && { backgroundColor: colors.elevated },
-                pressed && styles.pressed,
-              ]}>
-              <Text style={[styles.periodTabLabel, { color: isSelected ? colors.text : colors.textSoft }]}>
-                {ANALYTIC_PERIOD_LABELS[period]}
-              </Text>
-            </Pressable>
-          );
-        })}
-      </View>
+      <PeriodSelector
+        onSelect={setAnalyticPeriod}
+        reduceMotion={reduceMotion}
+        selectedPeriod={analyticPeriod}
+      />
 
       <FlowPanel style={styles.progressHero}>
         <Text style={[styles.heroEyebrow, { color: colors.textSoft }]}>COMPLETION RATE</Text>
@@ -443,6 +499,7 @@ export default function HistoryScreen() {
             clearPoints={periodStats.clearPoints}
             missPoints={periodStats.missPoints}
             period={analyticPeriod}
+            reduceMotion={reduceMotion}
           />
           <View style={styles.rhythmLegend}>
             <View style={styles.legendItem}>
@@ -475,7 +532,10 @@ export default function HistoryScreen() {
       <Pressable
         accessibilityLabel="Review checkpoints based on this insight"
         accessibilityRole="button"
-        onPress={() => router.push('/alarms')}
+        onPress={() => {
+          haptics.selection();
+          router.push('/alarms');
+        }}
         style={({ pressed }) => [
           styles.insightPanel,
           {
@@ -506,11 +566,11 @@ export default function HistoryScreen() {
             <Text style={[styles.sectionTitle, { color: colors.text }]}>By category</Text>
             <Text style={[styles.sectionCount, { color: colors.textSoft }]}>Most active</Text>
           </View>
-          <View style={styles.categoryGrid}>
+          <FlowPanel tone="muted" style={styles.categoryGrid}>
             {periodCategories.map((entry) => (
               <CategoryTile entry={entry} key={entry.useCaseType} />
             ))}
-          </View>
+          </FlowPanel>
         </View>
       ) : null}
 
@@ -518,16 +578,201 @@ export default function HistoryScreen() {
   );
 }
 
+function PeriodSelector({
+  onSelect,
+  reduceMotion,
+  selectedPeriod,
+}: {
+  onSelect: (period: AnalyticPeriod) => void;
+  reduceMotion: boolean;
+  selectedPeriod: AnalyticPeriod;
+}) {
+  const colors = getAppColors(useColorScheme());
+  const [trackWidth, setTrackWidth] = useState(0);
+  const selectedIndex = Math.max(0, ANALYTIC_PERIOD_OPTIONS.indexOf(selectedPeriod));
+  const segmentWidth = trackWidth / ANALYTIC_PERIOD_OPTIONS.length;
+  const direction = I18nManager.isRTL ? -1 : 1;
+  const selection = useSharedValue(selectedIndex);
+
+  useLayoutEffect(() => {
+    selection.set(
+      reduceMotion
+        ? selectedIndex
+        : withSpring(selectedIndex, dockSpring)
+    );
+  }, [reduceMotion, selectedIndex, selection]);
+
+  const indicatorStyle = useAnimatedStyle(() => ({
+    transform: [{ translateX: selection.get() * segmentWidth * direction }],
+  }));
+
+  return (
+    <GlassSurface material="control" style={styles.periodTabs}>
+      <View
+        onLayout={({ nativeEvent }) => setTrackWidth(nativeEvent.layout.width)}
+        style={styles.periodTabsTrack}>
+        {segmentWidth > 0 ? (
+          <Animated.View
+            pointerEvents="none"
+            style={[
+              styles.periodIndicator,
+              {
+                backgroundColor: colors.elevated,
+                borderTopColor: colors.glassEdge,
+                shadowColor: colors.text,
+                width: segmentWidth,
+              },
+              indicatorStyle,
+            ]}
+          />
+        ) : null}
+        {ANALYTIC_PERIOD_OPTIONS.map((period) => {
+          const isSelected = period === selectedPeriod;
+
+          return (
+            <Pressable
+              accessibilityRole="button"
+              accessibilityState={{ selected: isSelected }}
+              key={period}
+              onPress={() => {
+                if (period !== selectedPeriod) {
+                  haptics.selection();
+                }
+                onSelect(period);
+              }}
+              style={({ pressed }) => [
+                styles.periodTab,
+                segmentWidth === 0 && isSelected && { backgroundColor: colors.elevated },
+                pressed && styles.pressed,
+              ]}>
+              <Text style={[styles.periodTabLabel, { color: isSelected ? colors.text : colors.textSoft }]}>
+                {ANALYTIC_PERIOD_LABELS[period]}
+              </Text>
+            </Pressable>
+          );
+        })}
+      </View>
+    </GlassSurface>
+  );
+}
+
+function RhythmBarColumn({
+  clearCount,
+  index,
+  label,
+  maximum,
+  missCount,
+  reduceMotion,
+}: {
+  clearCount: number;
+  index: number;
+  label: string;
+  maximum: number;
+  missCount: number;
+  reduceMotion: boolean;
+}) {
+  const colors = getAppColors(useColorScheme());
+  const total = clearCount + missCount;
+  const targetScale =
+    total === 0
+      ? 0
+      : Math.max(12 / MAX_RHYTHM_BAR_HEIGHT, Math.min(1, total / maximum));
+  const [renderedSegments, setRenderedSegments] = useState({ clear: clearCount, miss: missCount });
+  const hasMountedRef = useRef(false);
+  const scaleY = useSharedValue(reduceMotion ? targetScale : 0);
+  const barOpacity = useSharedValue(reduceMotion ? (total > 0 ? 1 : 0) : 0);
+  const emptyOpacity = useSharedValue(total === 0 ? 1 : 0);
+
+  useEffect(() => {
+    if (total > 0) {
+      setRenderedSegments({ clear: clearCount, miss: missCount });
+    }
+  }, [clearCount, missCount, total]);
+
+  useEffect(() => {
+    cancelAnimation(scaleY);
+    cancelAnimation(barOpacity);
+    cancelAnimation(emptyOpacity);
+
+    const isInitialMount = !hasMountedRef.current;
+    hasMountedRef.current = true;
+
+    if (reduceMotion) {
+      scaleY.set(targetScale);
+      barOpacity.set(total > 0 ? 1 : 0);
+      emptyOpacity.set(total === 0 ? 1 : 0);
+      return;
+    }
+
+    const staggerMs = isInitialMount ? index * 24 : index * 16;
+
+    if (targetScale === 0) {
+      scaleY.set(withDelay(staggerMs, withTiming(0, settleTiming)));
+      barOpacity.set(withDelay(staggerMs, withTiming(0, settleTiming)));
+      emptyOpacity.set(withDelay(staggerMs, withTiming(1, settleTiming)));
+    } else {
+      scaleY.set(withDelay(staggerMs, withSpring(targetScale, chartBarSpring)));
+      barOpacity.set(withDelay(staggerMs, withTiming(1, settleTiming)));
+      emptyOpacity.set(withDelay(staggerMs, withTiming(0, settleTiming)));
+    }
+
+    return () => {
+      cancelAnimation(scaleY);
+      cancelAnimation(barOpacity);
+      cancelAnimation(emptyOpacity);
+    };
+  }, [barOpacity, emptyOpacity, index, reduceMotion, scaleY, targetScale, total]);
+
+  const activeBarStyle = useAnimatedStyle(() => ({
+    opacity: barOpacity.get(),
+    transform: [{ scaleY: Math.max(0, scaleY.get()) }],
+  }));
+
+  const emptyBarStyle = useAnimatedStyle(() => ({
+    opacity: emptyOpacity.get(),
+  }));
+
+  const displayMiss = total > 0 ? missCount : renderedSegments.miss;
+  const displayClear = total > 0 ? clearCount : renderedSegments.clear;
+
+  return (
+    <View
+      accessibilityLabel={`${label}. ${clearCount} completed, ${missCount} missed`}
+      style={styles.rhythmColumn}>
+      <View style={styles.rhythmTrack}>
+        <Animated.View
+          pointerEvents="none"
+          style={[styles.emptyRhythmBar, { backgroundColor: colors.line }, emptyBarStyle]}
+        />
+        <Animated.View
+          pointerEvents="none"
+          style={[styles.rhythmStack, activeBarStyle]}>
+          {displayMiss > 0 ? (
+            <View style={{ backgroundColor: colors.danger, flex: displayMiss }} />
+          ) : null}
+          {displayClear > 0 ? (
+            <View style={{ backgroundColor: colors.success, flex: displayClear }} />
+          ) : null}
+        </Animated.View>
+      </View>
+      <Text style={[styles.rhythmLabel, { color: total > 0 ? colors.text : colors.muted }]}>
+        {label}
+      </Text>
+    </View>
+  );
+}
+
 function RhythmChart({
   clearPoints,
   missPoints,
   period,
+  reduceMotion,
 }: {
   clearPoints: number[];
   missPoints: number[];
   period: AnalyticPeriod;
+  reduceMotion: boolean;
 }) {
-  const colors = getAppColors(useColorScheme());
   const totals = clearPoints.map((value, index) => value + (missPoints[index] ?? 0));
   const maximum = Math.max(1, ...totals);
   const range = getAnalyticPeriodRange(period);
@@ -543,36 +788,17 @@ function RhythmChart({
     <View
       accessibilityLabel={`${clearPoints.reduce((total, value) => total + value, 0)} completed and ${missPoints.reduce((total, value) => total + value, 0)} missed across this period`}
       style={styles.rhythmChart}>
-      {clearPoints.map((clearCount, index) => {
-        const missCount = missPoints[index] ?? 0;
-        const total = clearCount + missCount;
-        const stackHeight = total === 0 ? 4 : Math.max(12, Math.round((total / maximum) * 58));
-
-        return (
-          <View
-            accessibilityLabel={`${labels[index]}. ${clearCount} completed, ${missCount} missed`}
-            key={`${labels[index]}-${index}`}
-            style={styles.rhythmColumn}>
-            <View style={styles.rhythmTrack}>
-              {total === 0 ? (
-                <View style={[styles.emptyRhythmBar, { backgroundColor: colors.line }]} />
-              ) : (
-                <View style={[styles.rhythmStack, { height: stackHeight }]}>
-                  {missCount > 0 ? (
-                    <View style={{ backgroundColor: colors.danger, flex: missCount }} />
-                  ) : null}
-                  {clearCount > 0 ? (
-                    <View style={{ backgroundColor: colors.success, flex: clearCount }} />
-                  ) : null}
-                </View>
-              )}
-            </View>
-            <Text style={[styles.rhythmLabel, { color: total > 0 ? colors.text : colors.muted }]}>
-              {labels[index]}
-            </Text>
-          </View>
-        );
-      })}
+      {clearPoints.map((clearCount, index) => (
+        <RhythmBarColumn
+          clearCount={clearCount}
+          index={index}
+          key={index}
+          label={labels[index]}
+          maximum={maximum}
+          missCount={missPoints[index] ?? 0}
+          reduceMotion={reduceMotion}
+        />
+      ))}
     </View>
   );
 }
@@ -629,7 +855,7 @@ function CategoryTile({ entry }: { entry: PeriodCategory }) {
     tone === 'success' ? colors.successSurface : tone === 'warning' ? colors.warningSurface : colors.dangerSurface;
 
   return (
-    <FlowPanel style={styles.categoryTile}>
+    <View style={[styles.categoryTile, { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: colors.line }]}>
       <View style={styles.categoryTileHeader}>
         <View style={[styles.categoryTileIcon, { backgroundColor: accentSurface }]}>
           <Ionicons color={accentColor} name={getCategoryIcon(entry.useCaseType)} size={18} />
@@ -645,7 +871,7 @@ function CategoryTile({ entry }: { entry: PeriodCategory }) {
         </Text>
       </View>
       <FlowProgressBar progress={entry.completionRate / 100} tone={tone} />
-    </FlowPanel>
+    </View>
   );
 }
 
@@ -658,9 +884,23 @@ const styles = StyleSheet.create({
   },
   periodTabs: {
     borderRadius: Radius.md,
-    flexDirection: 'row',
-    gap: 3,
     padding: 3,
+  },
+  periodTabsTrack: {
+    flexDirection: 'row',
+    position: 'relative',
+  },
+  periodIndicator: {
+    borderRadius: Radius.md - 3,
+    borderTopWidth: StyleSheet.hairlineWidth,
+    bottom: 0,
+    elevation: 2,
+    left: 0,
+    position: 'absolute',
+    shadowOffset: { height: 2, width: 0 },
+    shadowOpacity: 0.08,
+    shadowRadius: 6,
+    top: 0,
   },
   periodTab: {
     alignItems: 'center',
@@ -672,8 +912,8 @@ const styles = StyleSheet.create({
   },
   periodTabLabel: {
     ...TextPresets.label,
-    fontSize: 11,
-    lineHeight: 15,
+    fontSize: 12,
+    lineHeight: 16,
     textAlign: 'center',
   },
   progressHero: {
@@ -683,8 +923,8 @@ const styles = StyleSheet.create({
   },
   heroEyebrow: {
     ...TextPresets.eyebrow,
-    fontSize: 10,
-    lineHeight: 14,
+    fontSize: 11,
+    lineHeight: 15,
   },
   heroMetricRow: {
     alignItems: 'center',
@@ -746,45 +986,6 @@ const styles = StyleSheet.create({
     fontSize: 11,
     lineHeight: 15,
   },
-  activityPanel: {
-    gap: 0,
-    paddingHorizontal: Spacing.md,
-    paddingVertical: 0,
-  },
-  activityRow: {
-    alignItems: 'center',
-    flexDirection: 'row',
-    gap: Spacing.sm,
-    minHeight: 66,
-    paddingVertical: Spacing.sm,
-  },
-  activityIcon: {
-    alignItems: 'center',
-    borderRadius: Radius.pill,
-    height: 32,
-    justifyContent: 'center',
-    width: 32,
-  },
-  activityCopy: {
-    flex: 1,
-    gap: 2,
-    minWidth: 0,
-  },
-  activityTitle: {
-    ...TextPresets.label,
-    fontSize: 13,
-    lineHeight: 17,
-  },
-  activityDetail: {
-    ...TextPresets.body,
-    fontSize: 11,
-    lineHeight: 15,
-  },
-  activityOutcome: {
-    ...TextPresets.label,
-    fontSize: 11,
-    lineHeight: 15,
-  },
   rhythmPanel: {
     gap: Spacing.md,
     padding: Spacing.lg,
@@ -805,22 +1006,30 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     height: 62,
     justifyContent: 'flex-end',
+    position: 'relative',
+    width: 18,
   },
   rhythmStack: {
-    borderRadius: Radius.pill,
+    borderRadius: 6,
+    bottom: 0,
+    height: MAX_RHYTHM_BAR_HEIGHT,
     overflow: 'hidden',
+    position: 'absolute',
+    transformOrigin: 'bottom center',
     width: 16,
   },
   emptyRhythmBar: {
     borderRadius: Radius.pill,
+    bottom: 0,
     height: 4,
+    position: 'absolute',
     width: 16,
   },
   rhythmLabel: {
-    fontFamily: Fonts.rounded,
-    fontSize: 10,
+    ...ClockType,
+    fontSize: 11,
     fontWeight: '700',
-    lineHeight: 13,
+    lineHeight: 14,
   },
   rhythmLegend: {
     flexDirection: 'row',
@@ -839,60 +1048,15 @@ const styles = StyleSheet.create({
   },
   legendLabel: {
     ...TextPresets.body,
-    fontSize: 10,
-    lineHeight: 14,
-  },
-  reliabilityPanel: {
-    gap: 8,
-    position: 'relative',
-    zIndex: 2,
-  },
-  panelHeader: {
-    alignItems: 'center',
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-  },
-  headerFilter: {
-    alignItems: 'center',
-    borderRadius: Radius.pill,
-    flexDirection: 'row',
-    gap: 4,
-    minHeight: 28,
-    paddingHorizontal: 8,
-  },
-  headerFilterText: {
-    ...TextPresets.body,
-    fontSize: 10,
-    lineHeight: 13,
-  },
-  reliabilityContent: {
-    alignItems: 'center',
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-  },
-  reliabilityCopy: {
-    gap: 2,
+    fontSize: 11,
+    lineHeight: 15,
   },
   reliabilityValue: {
-    fontFamily: Fonts.rounded,
+    ...ClockType,
     fontSize: 40,
     fontWeight: '800',
     letterSpacing: -1.2,
     lineHeight: 43,
-  },
-  reliabilityRing: {
-    alignItems: 'center',
-    borderRadius: Radius.pill,
-    borderWidth: 9,
-    height: 70,
-    justifyContent: 'center',
-    transform: [{ rotate: '42deg' }],
-    width: 70,
-  },
-  ringHole: {
-    borderRadius: Radius.pill,
-    height: 38,
-    width: 38,
   },
   metricGrid: {
     flexDirection: 'row',
@@ -912,11 +1076,11 @@ const styles = StyleSheet.create({
   progressStatLabel: {
     ...TextPresets.eyebrow,
     flex: 1,
-    fontSize: 9,
-    lineHeight: 12,
+    fontSize: 11,
+    lineHeight: 14,
   },
   progressStatValue: {
-    fontFamily: Fonts.rounded,
+    ...ClockType,
     fontSize: 28,
     fontWeight: '800',
     letterSpacing: -0.6,
@@ -924,64 +1088,8 @@ const styles = StyleSheet.create({
   },
   progressStatHelper: {
     ...TextPresets.body,
-    fontSize: 10,
-    lineHeight: 14,
-  },
-  calendarPanel: {
-    gap: 8,
-    position: 'relative',
-    zIndex: 1,
-  },
-  dropdownPanelOpen: {
-    elevation: 8,
-    zIndex: 10,
-  },
-  periodMenu: {
-    borderRadius: 12,
-    borderWidth: 1,
-    elevation: 8,
-    gap: 2,
-    minWidth: 128,
-    padding: 4,
-    position: 'absolute',
-    right: 10,
-    shadowColor: '#000000',
-    shadowOffset: { height: 8, width: 0 },
-    shadowOpacity: 0.16,
-    shadowRadius: 14,
-    top: 38,
-    zIndex: 20,
-  },
-  periodOption: {
-    alignItems: 'center',
-    borderRadius: 9,
-    flexDirection: 'row',
-    gap: 8,
-    justifyContent: 'space-between',
-    minHeight: 32,
-    paddingHorizontal: 10,
-  },
-  periodOptionText: {
-    ...TextPresets.body,
     fontSize: 11,
-    fontWeight: '700',
     lineHeight: 15,
-  },
-  weekdayRow: {
-    flexDirection: 'row',
-    width: '100%',
-  },
-  weekdayCell: {
-    alignItems: 'center',
-    flexBasis: '14.2857%',
-    justifyContent: 'center',
-  },
-  weekdayLabel: {
-    fontFamily: Fonts.rounded,
-    fontSize: 10,
-    fontWeight: '800',
-    lineHeight: 13,
-    textAlign: 'center',
   },
   categoryGrid: {
     flexDirection: 'row',
@@ -1008,7 +1116,7 @@ const styles = StyleSheet.create({
     width: 34,
   },
   categoryTileValue: {
-    fontFamily: Fonts.rounded,
+    ...ClockType,
     fontSize: 18,
     fontWeight: '800',
     letterSpacing: -0.3,
@@ -1019,14 +1127,14 @@ const styles = StyleSheet.create({
   },
   categoryTileTitle: {
     ...TextPresets.label,
-    fontSize: 12,
+    fontSize: 13,
     fontWeight: '800',
-    lineHeight: 16,
+    lineHeight: 17,
   },
   categoryTileHelper: {
     ...TextPresets.body,
-    fontSize: 10,
-    lineHeight: 14,
+    fontSize: 11,
+    lineHeight: 15,
   },
   insightPanel: {
     alignItems: 'center',
@@ -1043,18 +1151,13 @@ const styles = StyleSheet.create({
   },
   insightTitle: {
     ...TextPresets.label,
-    fontSize: 13,
-    lineHeight: 17,
+    fontSize: 14,
+    lineHeight: 18,
   },
   insightBody: {
     ...TextPresets.body,
-    fontSize: 11,
-    lineHeight: 15,
-  },
-  emptyCopy: {
-    ...TextPresets.body,
     fontSize: 12,
-    lineHeight: 17,
+    lineHeight: 16,
   },
   pressed: {
     opacity: 0.82,
