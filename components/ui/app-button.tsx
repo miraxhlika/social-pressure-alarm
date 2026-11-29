@@ -1,8 +1,15 @@
+import Animated, { useAnimatedStyle, useSharedValue, withTiming } from 'react-native-reanimated';
+import { pressInTiming, settleTiming } from '@/constants/motion';
+import { useMaterialPreferences } from '@/providers/material-preferences';
+import { GlassMaterial } from '@/components/ui/glass-surface';
 import { Ionicons } from '@expo/vector-icons';
 import { Pressable, StyleProp, StyleSheet, Text, TextStyle, ViewStyle } from 'react-native';
 
 import { Fonts, getAppColors, Radius, Spacing, TextPresets } from '@/constants/theme';
 import { useColorScheme } from '@/hooks/use-color-scheme';
+import { haptics } from '@/lib/haptics';
+
+const AnimatedPressable = Animated.createAnimatedComponent(Pressable);
 
 type AppButtonVariant = 'primary' | 'tonal' | 'secondary' | 'ghost' | 'danger';
 type AppButtonSize = 'default' | 'compact';
@@ -14,6 +21,7 @@ type AppButtonProps = {
   variant?: AppButtonVariant;
   size?: AppButtonSize;
   disabled?: boolean;
+  haptic?: boolean;
   style?: StyleProp<ViewStyle>;
   textStyle?: StyleProp<TextStyle>;
 };
@@ -23,7 +31,7 @@ function getVariantStyles(variant: AppButtonVariant, colors: ReturnType<typeof g
     case 'tonal':
       return {
         container: {
-          backgroundColor: colors.panelMuted,
+          backgroundColor: 'transparent',
           borderColor: colors.ring,
         },
         label: {
@@ -33,7 +41,7 @@ function getVariantStyles(variant: AppButtonVariant, colors: ReturnType<typeof g
     case 'secondary':
       return {
         container: {
-          backgroundColor: colors.elevated,
+          backgroundColor: 'transparent',
           borderColor: colors.line,
         },
         label: {
@@ -64,7 +72,7 @@ function getVariantStyles(variant: AppButtonVariant, colors: ReturnType<typeof g
       return {
         container: {
           backgroundColor: colors.primary,
-          borderColor: colors.primary,
+          borderColor: colors.primaryStrong,
         },
         label: {
           color: colors.primaryText,
@@ -80,28 +88,49 @@ export function AppButton({
   variant = 'primary',
   size = 'default',
   disabled = false,
+  haptic = true,
   style,
   textStyle,
 }: AppButtonProps) {
   const colors = getAppColors(useColorScheme());
   const variantStyles = getVariantStyles(variant, colors);
 
+  const { reduceMotion } = useMaterialPreferences();
+  const pressure = useSharedValue(0);
+  const feedback = useAnimatedStyle(() => ({
+    opacity: disabled ? 0.45 : 1 - pressure.get() * 0.12,
+    transform: [{ scale: reduceMotion || disabled ? 1 : 1 - pressure.get() * 0.016 }],
+  }));
+
   return (
-    <Pressable
+    <AnimatedPressable
       android_ripple={{ color: colors.ring }}
       accessibilityLabel={label}
       accessibilityRole="button"
       accessibilityState={{ disabled }}
       disabled={disabled}
       onPress={onPress}
-      style={({ pressed }) => [
+      onPressIn={() => {
+        if (haptic && !disabled) {
+          if (variant === 'primary' || variant === 'danger') {
+            haptics.tap();
+          } else {
+            haptics.selection();
+          }
+        }
+        pressure.set(reduceMotion ? 1 : withTiming(1, pressInTiming));
+      }}
+      onPressOut={() => pressure.set(reduceMotion ? 0 : withTiming(0, settleTiming))}
+      style={[
         styles.base,
         size === 'compact' ? styles.compact : null,
         variantStyles.container,
-        disabled ? styles.disabled : null,
-        pressed ? styles.pressed : null,
         style,
+        feedback,
       ]}>
+      {variant === 'tonal' || variant === 'secondary' ? (
+        <GlassMaterial material="control" radius={size === 'compact' ? Radius.md : Radius.lg} tone={variant === 'tonal' ? 'primary' : 'default'} />
+      ) : null}
       {icon ? (
         <Ionicons
           color={variantStyles.label.color}
@@ -112,7 +141,7 @@ export function AppButton({
       <Text style={[styles.label, size === 'compact' ? styles.compactLabel : null, variantStyles.label, textStyle]}>
         {label}
       </Text>
-    </Pressable>
+    </AnimatedPressable>
   );
 }
 
@@ -147,12 +176,5 @@ const styles = StyleSheet.create({
   },
   compactLabel: {
     fontSize: 13,
-  },
-  disabled: {
-    opacity: 0.45,
-  },
-  pressed: {
-    opacity: 0.9,
-    transform: [{ scale: 0.99 }],
   },
 });

@@ -1,6 +1,12 @@
-import { useCallback, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { StyleSheet, Text, View } from 'react-native';
 import { useFocusEffect, useRouter } from 'expo-router';
+import Animated, {
+  cancelAnimation,
+  useAnimatedStyle,
+  useSharedValue,
+  withTiming,
+} from 'react-native-reanimated';
 
 import { AppScreen } from '@/components/ui/app-screen';
 import { EmptyState } from '@/components/ui/empty-state';
@@ -11,8 +17,10 @@ import {
   FlowSectionLabel,
   FlowTopBar,
 } from '@/components/ui/flow-primitives';
+import { GlassSurface } from '@/components/ui/glass-surface';
 import { LoadingBlock } from '@/components/ui/loading-block';
-import { Fonts, Spacing, TextPresets, getAppColors } from '@/constants/theme';
+import { homeRevealTiming } from '@/constants/motion';
+import { ClockType, Fonts, Radius, Spacing, TextPresets, getAppColors } from '@/constants/theme';
 import { useColorScheme } from '@/hooks/use-color-scheme';
 import {
   getFailureOccurrenceTimestamp,
@@ -20,6 +28,8 @@ import {
 } from '@/lib/alarm-history';
 import { ALARM_RUNTIME_CACHE_MAX_AGE_MS, hydrateAlarmRuntimeForCurrentUser, readAlarmStore } from '@/lib/alarms';
 import { getCompletionMethodLabel } from '@/lib/checkpoint-completion';
+import { haptics } from '@/lib/haptics';
+import { useMaterialPreferences } from '@/providers/material-preferences';
 import { AlarmStore } from '@/types/alarm';
 
 type TodayActivityEvent = {
@@ -84,10 +94,12 @@ function getTodayActivityEvents(store: AlarmStore): TodayActivityEvent[] {
 export default function TodayActivityScreen() {
   const router = useRouter();
   const colors = getAppColors(useColorScheme());
+  const { reduceMotion } = useMaterialPreferences();
   const hasLoadedActivityRef = useRef(false);
   const loadActivityRequestRef = useRef(0);
   const [isLoading, setIsLoading] = useState(true);
   const [store, setStore] = useState<AlarmStore | null>(null);
+  const listEntrance = useSharedValue(reduceMotion ? 1 : 0);
 
   const loadActivity = useCallback(async () => {
     const requestId = loadActivityRequestRef.current + 1;
@@ -121,10 +133,41 @@ export default function TodayActivityScreen() {
   const events = useMemo(() => (store ? getTodayActivityEvents(store) : []), [store]);
   const clears = events.filter((event) => event.type === 'cleared').length;
   const misses = events.filter((event) => event.type === 'missed').length;
+  const todayLabel = useMemo(
+    () =>
+      new Date().toLocaleDateString([], {
+        weekday: 'short',
+        month: 'short',
+        day: 'numeric',
+      }),
+    []
+  );
+
+  useEffect(() => {
+    if (isLoading || events.length === 0) {
+      return;
+    }
+
+    cancelAnimation(listEntrance);
+    if (reduceMotion) {
+      listEntrance.set(1);
+      return;
+    }
+
+    listEntrance.set(0);
+    listEntrance.set(withTiming(1, homeRevealTiming));
+
+    return () => cancelAnimation(listEntrance);
+  }, [events.length, isLoading, listEntrance, reduceMotion]);
+
+  const listEntranceStyle = useAnimatedStyle(() => ({
+    opacity: listEntrance.get(),
+    transform: [{ translateY: (1 - listEntrance.get()) * 10 }],
+  }));
 
   if (isLoading) {
     return (
-      <AppScreen backgroundColor={colors.elevated} contentStyle={styles.screenContent}>
+      <AppScreen contentStyle={styles.screenContent}>
         <LoadingBlock
           description="Collecting today’s clears and misses."
           layout="list"
@@ -135,7 +178,7 @@ export default function TodayActivityScreen() {
   }
 
   return (
-    <AppScreen backgroundColor={colors.elevated} contentStyle={styles.screenContent}>
+    <AppScreen contentStyle={styles.screenContent}>
       <FlowTopBar
         leftAccessibilityLabel="Go back"
         leftIcon="chevron-back"
@@ -143,17 +186,15 @@ export default function TodayActivityScreen() {
         title="Today's Activity"
       />
 
-      <FlowPanel style={styles.summaryPanel}>
-        <View style={styles.summaryHeader}>
-          <FlowIconBadge icon="calendar-outline" size="large" tone="muted" />
-          <View style={styles.summaryCopy}>
-            <Text style={[styles.summaryTitle, { color: colors.text }]}>Today’s checkpoint outcomes</Text>
-            <Text style={[styles.summaryBody, { color: colors.textSoft }]}>
-              {clears} cleared · {misses} missed
-            </Text>
-          </View>
+      <GlassSurface tone="primary" style={styles.summaryStrip}>
+        <FlowIconBadge icon="calendar-outline" size="small" tone="primary" />
+        <View style={styles.summaryCopy}>
+          <Text style={[styles.summaryStripTitle, { color: colors.text }]}>
+            {clears} cleared · {misses} missed today
+          </Text>
         </View>
-      </FlowPanel>
+        <Text style={[styles.summaryDate, { color: colors.textSoft }]}>{todayLabel}</Text>
+      </GlassSurface>
 
       {events.length === 0 ? (
         <EmptyState
@@ -164,29 +205,36 @@ export default function TodayActivityScreen() {
           tone="primary"
         />
       ) : (
-        <FlowPanel style={styles.eventsPanel}>
-          <FlowSectionLabel>TODAY&apos;S OUTCOMES</FlowSectionLabel>
-          {events.map((event) => (
-            <FlowListRow
-              description={`${event.description} · ${formatEventTime(event.occurredAt)}`}
-              key={event.id}
-              leading={
-                <FlowIconBadge
-                  icon={event.type === 'cleared' ? 'checkmark' : 'close'}
-                  size="small"
-                  tone={event.type === 'cleared' ? 'success' : 'danger'}
-                />
-              }
-              onPress={() =>
-                router.push(event.type === 'missed' ? `/missed?alarmId=${event.alarmId}` : `/checkpoint/${event.alarmId}`)
-              }
-              statusLabel={event.statusLabel}
-              statusTone={event.statusTone}
-              style={styles.inlineFlowRow}
-              title={event.title}
-            />
-          ))}
-        </FlowPanel>
+        <Animated.View style={listEntranceStyle}>
+          <FlowPanel style={styles.eventsPanel}>
+            <FlowSectionLabel>TODAY&apos;S OUTCOMES</FlowSectionLabel>
+            {events.map((event) => (
+              <FlowListRow
+                grouped
+                description={event.description}
+                eyebrow={formatEventTime(event.occurredAt)}
+                key={event.id}
+                leading={
+                  <FlowIconBadge
+                    icon={event.type === 'cleared' ? 'checkmark' : 'close'}
+                    size="small"
+                    tone={event.type === 'cleared' ? 'success' : 'danger'}
+                  />
+                }
+                onPress={() => {
+                  haptics.selection();
+                  router.push(
+                    event.type === 'missed' ? `/missed?alarmId=${event.alarmId}` : `/checkpoint/${event.alarmId}`
+                  );
+                }}
+                statusLabel={event.statusLabel}
+                statusTone={event.statusTone}
+                style={styles.inlineFlowRow}
+                title={event.title}
+              />
+            ))}
+          </FlowPanel>
+        </Animated.View>
       )}
     </AppScreen>
   );
@@ -199,28 +247,29 @@ const styles = StyleSheet.create({
     paddingHorizontal: Spacing.lg,
     paddingTop: 2,
   },
-  summaryPanel: {
-    padding: 12,
-  },
-  summaryHeader: {
+  summaryStrip: {
     alignItems: 'center',
+    borderRadius: Radius.md,
     flexDirection: 'row',
-    gap: Spacing.md,
+    gap: Spacing.sm,
+    paddingHorizontal: Spacing.md,
+    paddingVertical: 11,
   },
   summaryCopy: {
     flex: 1,
-    gap: 2,
     minWidth: 0,
   },
-  summaryTitle: {
-    fontFamily: Fonts.serif,
-    fontSize: 18,
+  summaryStripTitle: {
+    ...TextPresets.label,
+    ...ClockType,
+    fontFamily: Fonts.rounded,
+    fontSize: 13,
     fontWeight: '800',
-    letterSpacing: -0.2,
-    lineHeight: 23,
+    lineHeight: 18,
   },
-  summaryBody: {
+  summaryDate: {
     ...TextPresets.body,
+    ...ClockType,
     fontSize: 12,
     lineHeight: 16,
   },

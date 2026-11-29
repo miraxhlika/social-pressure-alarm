@@ -1,19 +1,40 @@
 import { Ionicons } from '@expo/vector-icons';
-import { useCallback, useMemo, useRef, useState } from 'react';
-import { Pressable, StyleSheet, Text, View } from 'react-native';
+import { LinearGradient } from 'expo-linear-gradient';
 import { useFocusEffect, useRouter } from 'expo-router';
+import { ReactNode, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { I18nManager, Pressable, StyleProp, StyleSheet, Text, View, ViewStyle } from 'react-native';
+import Animated, {
+  Easing,
+  cancelAnimation,
+  interpolate,
+  useAnimatedStyle,
+  useSharedValue,
+  withDelay,
+  withRepeat,
+  withSequence,
+  withSpring,
+  withTiming,
+} from 'react-native-reanimated';
 
+import { AppButton } from '@/components/ui/app-button';
 import { AppScreen } from '@/components/ui/app-screen';
+import { DayScale, DayScaleEvent } from '@/components/ui/day-scale';
 import { EmptyState } from '@/components/ui/empty-state';
-import {
-  FlowFooterButton,
-  FlowListRow,
-  FlowPanel,
-  FlowTopBar,
-} from '@/components/ui/flow-primitives';
+import { FlowListRow, FlowPanel, FlowTopBar } from '@/components/ui/flow-primitives';
 import { LoadingBlock } from '@/components/ui/loading-block';
-import { Fonts, Radius, Spacing, TextPresets, getAppColors } from '@/constants/theme';
+import { dockSpring, homeRevealTiming, pressInTiming } from '@/constants/motion';
+import {
+  AppColors,
+  ClockType,
+  Fonts,
+  Radius,
+  Spacing,
+  TextPresets,
+  getAppColors,
+  withAlpha,
+} from '@/constants/theme';
 import { useColorScheme } from '@/hooks/use-color-scheme';
+import { useSavedCheckpoint } from '@/hooks/use-saved-checkpoint';
 import {
   getFailureOccurrenceTimestamp,
   getSuccessOccurrenceTimestamp,
@@ -24,9 +45,16 @@ import {
   hydrateAlarmRuntimeForCurrentUser,
 } from '@/lib/alarms';
 import { getAlarmPhaseLabel, getPrimaryAlarm } from '@/lib/dashboard';
-import { getNotificationPermissionState, isNotificationPermissionEnabled } from '@/lib/notifications';
+import { haptics } from '@/lib/haptics';
+import {
+  getNotificationPermissionState,
+  isNotificationPermissionEnabled,
+} from '@/lib/notifications';
 import { ProgressSummary, getProgressSummary } from '@/lib/progress';
+import { useMaterialPreferences } from '@/providers/material-preferences';
 import { Alarm, FailureHistoryEntry, SuccessHistoryEntry } from '@/types/alarm';
+
+const AnimatedPressable = Animated.createAnimatedComponent(Pressable);
 
 type HomeState = {
   alarms: Alarm[];
@@ -49,6 +77,10 @@ type TimelineItem = {
   timeLabel: string;
   destination: 'ringing' | 'checkpoint' | 'missed';
 };
+
+type HeroMood = 'calm' | 'soon' | 'live' | 'cleared' | 'missed';
+
+const HORIZON_PROXIMITY_WINDOW_MS = 12 * 60 * 60 * 1000;
 
 function formatTodayTitleDate(day = new Date()) {
   return day.toLocaleDateString([], {
@@ -96,107 +128,11 @@ function getRepeatShortLabel(repeatSchedule: Alarm['repeatSchedule']) {
   return 'One-time';
 }
 
-function getHeroSchedulePresentation(alarm: Alarm | null, phaseLabel: string, now = new Date()) {
-  if (!alarm) {
-    return {
-      badgeLabel: phaseLabel,
-      dayHeadline: null as string | null,
-      detail: 'Choose the place or object you will prove.',
-      isFutureDay: false,
-    };
-  }
-
-  if (phaseLabel === 'Cleared') {
-    return {
-      badgeLabel: 'Cleared',
-      dayHeadline: null,
-      detail: 'You completed this checkpoint today.',
-      isFutureDay: false,
-    };
-  }
-
-  if (phaseLabel === 'Missed') {
-    return {
-      badgeLabel: 'Missed',
-      dayHeadline: null,
-      detail: 'This run was missed. Open it to recover or reschedule.',
-      isFutureDay: false,
-    };
-  }
-
-  const scheduledAt = alarm.scheduledFor ? new Date(alarm.scheduledFor) : null;
-  const hasValidSchedule = Boolean(scheduledAt && !Number.isNaN(scheduledAt.getTime()));
-  const reachWindow = formatReachWindow(alarm);
-  const repeatLabel = getRepeatShortLabel(alarm.repeatSchedule);
-
-  if (phaseLabel === 'Check in now') {
-    return {
-      badgeLabel: 'Live',
-      dayHeadline: null,
-      detail: `Window open · ${reachWindow}`,
-      isFutureDay: false,
-    };
-  }
-
-  if (!hasValidSchedule || !scheduledAt) {
-    return {
-      badgeLabel: phaseLabel,
-      dayHeadline: null,
-      detail: reachWindow,
-      isFutureDay: false,
-    };
-  }
-
-  const dayOffset = getLocalDayOffset(scheduledAt, now);
-
-  if (dayOffset <= 0) {
-    return {
-      badgeLabel: 'Today',
-      dayHeadline: null,
-      detail: `${formatDueDistance(scheduledAt, now)} · ${reachWindow}`,
-      isFutureDay: false,
-    };
-  }
-
-  if (dayOffset === 1) {
-    return {
-      badgeLabel: 'Scheduled',
-      dayHeadline: 'Tomorrow',
-      detail: `${scheduledAt.toLocaleDateString([], {
-        weekday: 'long',
-        month: 'short',
-        day: 'numeric',
-      })} · ${reachWindow} · ${repeatLabel}`,
-      isFutureDay: true,
-    };
-  }
-
-  const laterLabel = scheduledAt.toLocaleDateString([], {
-    weekday: 'short',
-    month: 'short',
-    day: 'numeric',
-  });
-
-  return {
-    badgeLabel: 'Scheduled',
-    dayHeadline: laterLabel,
-    detail: `${reachWindow} · ${repeatLabel}`,
-    isFutureDay: true,
-  };
-}
-
-function formatTimelineTime(timestamp: string | number | Date) {
-  return new Date(timestamp).toLocaleTimeString([], {
-    hour: 'numeric',
-    minute: '2-digit',
-  });
-}
-
 function formatDueDistance(timestamp: string | number | Date, now = new Date()) {
   const distanceMs = new Date(timestamp).getTime() - now.getTime();
 
   if (distanceMs <= 0) {
-    return 'Due now';
+    return 'Ringing now';
   }
 
   const totalMinutes = Math.max(1, Math.round(distanceMs / 60000));
@@ -212,6 +148,150 @@ function formatDueDistance(timestamp: string | number | Date, now = new Date()) 
   }
 
   return `Due in ${hours}h ${minutes}m`;
+}
+
+function getHeroPresentation(alarm: Alarm | null, phaseLabel: string, now = new Date()) {
+  if (!alarm) {
+    return {
+      badgeLabel: phaseLabel,
+      countdownReadout: null as string | null,
+      dayHeadline: null as string | null,
+      detail: 'Choose the place or object you will prove.',
+      isFutureDay: false,
+      kicker: 'NEXT CHECKPOINT',
+      mood: 'calm' as HeroMood,
+      proximityProgress: null as number | null,
+    };
+  }
+
+  if (phaseLabel === 'Cleared') {
+    return {
+      badgeLabel: 'Cleared',
+      countdownReadout: 'Cleared today',
+      dayHeadline: null,
+      detail: 'You completed this checkpoint today.',
+      isFutureDay: false,
+      kicker: 'COMPLETED',
+      mood: 'cleared' as HeroMood,
+      proximityProgress: 1,
+    };
+  }
+
+  if (phaseLabel === 'Missed') {
+    return {
+      badgeLabel: 'Missed',
+      countdownReadout: 'Window closed',
+      dayHeadline: null,
+      detail: 'This run was missed. Open it to recover or reschedule.',
+      isFutureDay: false,
+      kicker: 'MISSED',
+      mood: 'missed' as HeroMood,
+      proximityProgress: null,
+    };
+  }
+
+  const scheduledAt = alarm.scheduledFor ? new Date(alarm.scheduledFor) : null;
+  const hasValidSchedule = Boolean(scheduledAt && !Number.isNaN(scheduledAt.getTime()));
+  const reachWindow = formatReachWindow(alarm);
+  const repeatLabel = getRepeatShortLabel(alarm.repeatSchedule);
+
+  if (phaseLabel === 'Check in now') {
+    let remainingRatio = 0.72;
+    if (hasValidSchedule && scheduledAt) {
+      const graceMs = Math.max(1000, alarm.gracePeriodSeconds * 1000);
+      const deadlineMs = scheduledAt.getTime() + graceMs;
+      const remainingMs = Math.max(0, deadlineMs - now.getTime());
+      remainingRatio = Math.max(0.06, Math.min(1, remainingMs / graceMs));
+    }
+
+    return {
+      badgeLabel: 'Live',
+      countdownReadout: 'Ringing now',
+      dayHeadline: null,
+      detail: `Window open · ${reachWindow}`,
+      isFutureDay: false,
+      kicker: 'READY TO CHECK IN',
+      mood: 'live' as HeroMood,
+      proximityProgress: remainingRatio,
+    };
+  }
+
+  if (!hasValidSchedule || !scheduledAt) {
+    return {
+      badgeLabel: phaseLabel,
+      countdownReadout: null,
+      dayHeadline: null,
+      detail: reachWindow,
+      isFutureDay: false,
+      kicker: 'UP NEXT',
+      mood: 'calm' as HeroMood,
+      proximityProgress: null,
+    };
+  }
+
+  const distanceMs = scheduledAt.getTime() - now.getTime();
+  const minutesUntil = distanceMs / 60_000;
+  const isSoon = minutesUntil > 0 && minutesUntil <= 30;
+  const mood: HeroMood = isSoon ? 'soon' : 'calm';
+  const proximityProgress =
+    distanceMs > 0
+      ? Math.max(0.08, Math.min(0.98, 1 - Math.min(1, distanceMs / HORIZON_PROXIMITY_WINDOW_MS)))
+      : 0.98;
+  const dayOffset = getLocalDayOffset(scheduledAt, now);
+
+  if (dayOffset <= 0) {
+    return {
+      badgeLabel: isSoon ? 'Soon' : 'Today',
+      countdownReadout: formatDueDistance(scheduledAt, now),
+      dayHeadline: null,
+      detail: `${reachWindow} · ${repeatLabel}`,
+      isFutureDay: false,
+      kicker: isSoon ? 'COMING UP SOON' : 'UP NEXT',
+      mood,
+      proximityProgress,
+    };
+  }
+
+  if (dayOffset === 1) {
+    return {
+      badgeLabel: isSoon ? 'Soon' : 'Tomorrow',
+      countdownReadout: formatDueDistance(scheduledAt, now),
+      dayHeadline: 'Tomorrow',
+      detail: `${scheduledAt.toLocaleDateString([], {
+        weekday: 'long',
+        month: 'short',
+        day: 'numeric',
+      })} · ${reachWindow}`,
+      isFutureDay: true,
+      kicker: isSoon ? 'COMING UP SOON' : 'UP NEXT',
+      mood,
+      proximityProgress,
+    };
+  }
+
+  const laterLabel = scheduledAt.toLocaleDateString([], {
+    weekday: 'short',
+    month: 'short',
+    day: 'numeric',
+  });
+
+  return {
+    badgeLabel: 'Scheduled',
+    countdownReadout: formatDueDistance(scheduledAt, now),
+    dayHeadline: laterLabel,
+    detail: `${reachWindow} · ${repeatLabel}`,
+    isFutureDay: true,
+    kicker: 'UP NEXT',
+    mood: 'calm' as HeroMood,
+    proximityProgress: 0.1,
+  };
+}
+
+function formatTimelineTime(timestamp: string | number | Date) {
+  return new Date(timestamp).toLocaleTimeString([], {
+    hour: 'numeric',
+    minute: '2-digit',
+  });
 }
 
 function getScheduledDateForToday(alarm: Alarm, day = new Date()) {
@@ -273,7 +353,12 @@ function getUniqueTodayClears(successHistory: SuccessHistoryEntry[]) {
   const entriesByKey = new Map<string, SuccessHistoryEntry>();
 
   for (const entry of getTodayClears(successHistory)) {
-    const key = getTimelineOccurrenceKey(entry.alarmId, entry.scheduledFor, 'confirmed', entry.confirmedAt);
+    const key = getTimelineOccurrenceKey(
+      entry.alarmId,
+      entry.scheduledFor,
+      'confirmed',
+      entry.confirmedAt
+    );
     const existingEntry = entriesByKey.get(key);
 
     if (!existingEntry || shouldPreferTimelineEntry(existingEntry.confirmedAt, entry.confirmedAt)) {
@@ -288,7 +373,12 @@ function getUniqueTodayMisses(failureHistory: FailureHistoryEntry[]) {
   const entriesByKey = new Map<string, FailureHistoryEntry>();
 
   for (const entry of getTodayMisses(failureHistory)) {
-    const key = getTimelineOccurrenceKey(entry.alarmId, entry.scheduledFor, 'missed', entry.failedAt);
+    const key = getTimelineOccurrenceKey(
+      entry.alarmId,
+      entry.scheduledFor,
+      'missed',
+      entry.failedAt
+    );
     const existingEntry = entriesByKey.get(key);
 
     if (!existingEntry || shouldPreferTimelineEntry(existingEntry.failedAt, entry.failedAt)) {
@@ -299,7 +389,12 @@ function getUniqueTodayMisses(failureHistory: FailureHistoryEntry[]) {
   return [...entriesByKey.values()];
 }
 
-function getTodayTimeline(successHistory: SuccessHistoryEntry[], failureHistory: FailureHistoryEntry[], alarms: Alarm[]) {
+function getTodayTimeline(
+  successHistory: SuccessHistoryEntry[],
+  failureHistory: FailureHistoryEntry[],
+  alarms: Alarm[],
+  now = new Date()
+) {
   const todayClears = getUniqueTodayClears(successHistory);
   const todayMisses = getUniqueTodayMisses(failureHistory);
   const resolvedAlarmIds = new Set([
@@ -332,18 +427,18 @@ function getTodayTimeline(successHistory: SuccessHistoryEntry[], failureHistory:
   const scheduledItems = alarms
     .filter((alarm) => alarm.isActive && !resolvedAlarmIds.has(alarm.id))
     .map((alarm) => {
-      const scheduledDate = getScheduledDateForToday(alarm);
+      const scheduledDate = getScheduledDateForToday(alarm, now);
       return { alarm, scheduledDate };
     })
-    .filter(({ scheduledDate }) => isSameLocalDay(scheduledDate.toISOString()))
+    .filter(({ scheduledDate }) => isSameLocalDay(scheduledDate.toISOString(), now))
     .map<TimelineItem>(({ alarm, scheduledDate }) => {
-      const isDue = new Date().getTime() >= scheduledDate.getTime();
+      const isDue = now.getTime() >= scheduledDate.getTime();
       return {
         id: `scheduled-${alarm.id}`,
         alarmId: alarm.id,
         title: alarm.label,
-        detail: formatDueDistance(scheduledDate),
-        statusLabel: 'Soon',
+        detail: formatDueDistance(scheduledDate, now),
+        statusLabel: isDue ? 'Live' : 'Soon',
         tone: isDue ? 'warning' : 'primary',
         sortAt: scheduledDate.getTime(),
         timeLabel: formatTimelineTime(scheduledDate),
@@ -351,20 +446,24 @@ function getTodayTimeline(successHistory: SuccessHistoryEntry[], failureHistory:
       };
     });
 
-  return [...clearedItems, ...missedItems, ...scheduledItems].sort((left, right) => left.sortAt - right.sortAt);
+  return [...clearedItems, ...missedItems, ...scheduledItems].sort(
+    (left, right) => left.sortAt - right.sortAt
+  );
 }
 
-function getUpcomingAlarms(alarms: Alarm[], primaryAlarmId?: string) {
-  const now = Date.now();
-
+function getUpcomingAlarms(alarms: Alarm[], primaryAlarmId?: string, nowMs = Date.now()) {
   return [...alarms]
     .filter((alarm) => alarm.isActive && alarm.id !== primaryAlarmId)
     .sort((left, right) => {
-      const leftTime = left.scheduledFor ? new Date(left.scheduledFor).getTime() : Number.MAX_SAFE_INTEGER;
-      const rightTime = right.scheduledFor ? new Date(right.scheduledFor).getTime() : Number.MAX_SAFE_INTEGER;
+      const leftTime = left.scheduledFor
+        ? new Date(left.scheduledFor).getTime()
+        : Number.MAX_SAFE_INTEGER;
+      const rightTime = right.scheduledFor
+        ? new Date(right.scheduledFor).getTime()
+        : Number.MAX_SAFE_INTEGER;
       return leftTime - rightTime;
     })
-    .filter((alarm) => !alarm.scheduledFor || new Date(alarm.scheduledFor).getTime() >= now)
+    .filter((alarm) => !alarm.scheduledFor || new Date(alarm.scheduledFor).getTime() >= nowMs)
     .slice(0, 3);
 }
 
@@ -381,36 +480,336 @@ function getWeeklyReliabilityCopy(progressSummary: ProgressSummary | null) {
 
   return {
     value: `${weeklyStats.completionRate}%`,
-    helper: `${weeklyStats.successes}/${weeklyStats.attempts} cleared`,
+    helper: `${weeklyStats.successes}/${weeklyStats.attempts} this week`,
     progress: weeklyStats.completionRate / 100,
   };
 }
 
-function getCurrentRunCopy(progressSummary: ProgressSummary | null, currentStreak: number) {
-  if (!progressSummary || currentStreak === 0) {
-    return {
-      value: '0',
-      helper: 'No active clear streak',
-      progress: 0,
-      activeDots: 0,
-    };
-  }
+function HomeReveal({
+  children,
+  delayMs = 0,
+  style,
+}: {
+  children: ReactNode;
+  delayMs?: number;
+  style?: StyleProp<ViewStyle>;
+}) {
+  const { reduceMotion } = useMaterialPreferences();
+  const progress = useSharedValue(reduceMotion ? 1 : 0);
 
-  return {
-    value: `${currentStreak}`,
-    helper: `${currentStreak} consecutive clear${currentStreak === 1 ? '' : 's'}`,
-    progress: progressSummary.milestoneProgress.progressRatio,
-    activeDots: Math.min(5, currentStreak),
-  };
+  useEffect(() => {
+    cancelAnimation(progress);
+    if (reduceMotion) {
+      progress.set(1);
+      return;
+    }
+
+    progress.set(0);
+    progress.set(withDelay(delayMs, withTiming(1, homeRevealTiming)));
+    return () => cancelAnimation(progress);
+  }, [delayMs, progress, reduceMotion]);
+
+  const animatedStyle = useAnimatedStyle(() => {
+    const p = progress.get();
+    return {
+      opacity: p,
+      transform: [{ translateY: interpolate(p, [0, 1], [8, 0]) }],
+    };
+  });
+
+  return <Animated.View style={[style, animatedStyle]}>{children}</Animated.View>;
+}
+
+function SpringPressable({
+  accessibilityHint,
+  accessibilityLabel,
+  children,
+  onPress,
+  scaleTo = 0.984,
+  style,
+}: {
+  accessibilityHint?: string;
+  accessibilityLabel?: string;
+  children: ReactNode;
+  onPress: () => void;
+  scaleTo?: number;
+  style?: StyleProp<ViewStyle>;
+}) {
+  const { reduceMotion } = useMaterialPreferences();
+  const scale = useSharedValue(1);
+
+  const animatedStyle = useAnimatedStyle(() => ({
+    transform: [{ scale: scale.get() }],
+  }));
+
+  return (
+    <AnimatedPressable
+      accessibilityHint={accessibilityHint}
+      accessibilityLabel={accessibilityLabel}
+      accessibilityRole="button"
+      onPress={onPress}
+      onPressIn={() => {
+        if (!reduceMotion) {
+          scale.set(withTiming(scaleTo, pressInTiming));
+        }
+      }}
+      onPressOut={() => {
+        if (!reduceMotion) {
+          scale.set(withSpring(1, dockSpring));
+        }
+      }}
+      style={[style, animatedStyle]}>
+      {children}
+    </AnimatedPressable>
+  );
+}
+
+function LiveBreathingDot({ color, pulse }: { color: string; pulse: boolean }) {
+  const { reduceMotion } = useMaterialPreferences();
+  const breath = useSharedValue(0);
+
+  useEffect(() => {
+    cancelAnimation(breath);
+    if (!pulse || reduceMotion) {
+      breath.set(0);
+      return;
+    }
+
+    breath.set(
+      withRepeat(
+        withSequence(
+          withTiming(1, { duration: 950, easing: Easing.inOut(Easing.sin) }),
+          withTiming(0, { duration: 950, easing: Easing.inOut(Easing.sin) })
+        ),
+        -1,
+        false
+      )
+    );
+    return () => cancelAnimation(breath);
+  }, [breath, pulse, reduceMotion]);
+
+  const haloStyle = useAnimatedStyle(() => {
+    if (!pulse || reduceMotion) {
+      return { opacity: 0, transform: [{ scale: 1 }] };
+    }
+
+    const p = breath.get();
+    return {
+      opacity: interpolate(p, [0, 1], [0.22, 0.65]),
+      transform: [{ scale: interpolate(p, [0, 1], [1, 2.2]) }],
+    };
+  });
+
+  return (
+    <View style={styles.liveDotStage}>
+      <Animated.View
+        pointerEvents="none"
+        style={[styles.liveDotHalo, { backgroundColor: color }, haloStyle]}
+      />
+      <View style={[styles.heroStatusDot, { backgroundColor: color }]} />
+    </View>
+  );
+}
+
+function HeroProximityBar({
+  colors,
+  mood,
+  progress,
+}: {
+  colors: AppColors;
+  mood: HeroMood;
+  progress: number;
+}) {
+  const { reduceMotion } = useMaterialPreferences();
+  const clamped = Math.max(0.06, Math.min(1, progress));
+  const fill = useSharedValue(reduceMotion ? clamped : 0.06);
+
+  useEffect(() => {
+    cancelAnimation(fill);
+    if (reduceMotion) {
+      fill.set(clamped);
+      return;
+    }
+
+    fill.set(withTiming(clamped, { duration: 480, easing: Easing.out(Easing.cubic) }));
+    return () => cancelAnimation(fill);
+  }, [clamped, fill, reduceMotion]);
+
+  const barStyle = useAnimatedStyle(() => ({
+    transform: [{ scaleX: Math.max(0.04, Math.min(1, fill.get())) }],
+  }));
+
+  const gradientColors: readonly [string, string] =
+    mood === 'live'
+      ? [colors.warning, colors.primary]
+      : mood === 'soon'
+        ? [colors.warning, colors.primaryStrong]
+        : mood === 'cleared'
+          ? [colors.success, colors.success]
+          : [colors.primary, colors.primaryStrong];
+
+  const trackColor =
+    mood === 'live' || mood === 'soon'
+      ? withAlpha(colors.warning, '24')
+      : mood === 'cleared'
+        ? withAlpha(colors.success, '22')
+        : withAlpha(colors.primary, '1C');
+
+  return (
+    <View
+      accessibilityElementsHidden
+      importantForAccessibility="no-hide-descendants"
+      style={[styles.proximityTrack, { backgroundColor: trackColor }]}>
+      <Animated.View
+        style={[
+          styles.proximityFill,
+          { transformOrigin: I18nManager.isRTL ? 'right center' : 'left center' },
+          barStyle,
+        ]}>
+        <LinearGradient
+          colors={gradientColors}
+          end={{ x: 1, y: 0.5 }}
+          start={{ x: 0, y: 0.5 }}
+          style={StyleSheet.absoluteFillObject}
+        />
+      </Animated.View>
+    </View>
+  );
+}
+
+function MomentumStrip({
+  colors,
+  completedToday,
+  currentStreak,
+  onPress,
+  totalToday,
+  weeklyHelper,
+  weeklyProgress,
+  weeklyValue,
+}: {
+  colors: AppColors;
+  completedToday: number;
+  currentStreak: number;
+  onPress: () => void;
+  totalToday: number;
+  weeklyHelper: string;
+  weeklyProgress: number;
+  weeklyValue: string;
+}) {
+  const { reduceMotion } = useMaterialPreferences();
+  const hasTodayPlan = totalToday > 0;
+  const targetRatio = hasTodayPlan
+    ? Math.max(completedToday > 0 ? 0.08 : 0.03, Math.min(1, completedToday / totalToday))
+    : Math.max(weeklyProgress > 0 ? 0.08 : 0.03, Math.min(1, weeklyProgress));
+  const fill = useSharedValue(reduceMotion ? targetRatio : 0.03);
+
+  useEffect(() => {
+    cancelAnimation(fill);
+    if (reduceMotion) {
+      fill.set(targetRatio);
+      return;
+    }
+
+    fill.set(
+      withDelay(
+        110,
+        withTiming(targetRatio, { duration: 520, easing: Easing.out(Easing.cubic) })
+      )
+    );
+    return () => cancelAnimation(fill);
+  }, [fill, reduceMotion, targetRatio]);
+
+  const fillStyle = useAnimatedStyle(() => ({
+    transform: [{ scaleX: Math.max(0.03, Math.min(1, fill.get())) }],
+  }));
+
+  const headline = hasTodayPlan
+    ? `${completedToday} of ${totalToday} cleared today`
+    : `${weeklyValue} weekly clear rate`;
+  const subcopy = hasTodayPlan ? `${weeklyValue} · ${weeklyHelper}` : weeklyHelper;
+  const allClearedToday = hasTodayPlan && completedToday >= totalToday;
+
+  return (
+    <SpringPressable
+      accessibilityLabel={`${headline}. ${currentStreak} clear streak. Open progress history.`}
+      onPress={() => {
+        haptics.selection();
+        onPress();
+      }}>
+      <FlowPanel style={styles.momentumCard} tone="muted">
+        <View style={styles.momentumTopRow}>
+          <View style={styles.momentumCopy}>
+            <Text style={[styles.momentumEyebrow, { color: colors.textSoft }]}>MOMENTUM</Text>
+            <Text style={[styles.momentumHeadline, { color: colors.text }]}>{headline}</Text>
+            <Text style={[styles.momentumSubcopy, { color: colors.textSoft }]}>{subcopy}</Text>
+          </View>
+
+          <View style={styles.momentumRight}>
+            <View
+              style={[
+                styles.streakPill,
+                {
+                  backgroundColor:
+                    currentStreak > 0 ? colors.primarySurface : colors.elevated,
+                  borderColor:
+                    currentStreak > 0 ? withAlpha(colors.primary, '38') : colors.line,
+                },
+              ]}>
+              <Ionicons
+                color={currentStreak > 0 ? colors.primary : colors.muted}
+                name={currentStreak > 0 ? 'flame' : 'flame-outline'}
+                size={15}
+              />
+              <Text
+                style={[
+                  styles.streakPillValue,
+                  { color: currentStreak > 0 ? colors.primary : colors.textSoft },
+                ]}>
+                {currentStreak}
+              </Text>
+            </View>
+            <Ionicons color={colors.muted} name="chevron-forward" size={16} />
+          </View>
+        </View>
+
+        <View
+          accessibilityElementsHidden
+          importantForAccessibility="no-hide-descendants"
+          style={[styles.momentumTrack, { backgroundColor: colors.line }]}>
+          <Animated.View
+            style={[
+              styles.momentumFill,
+              { transformOrigin: I18nManager.isRTL ? 'right center' : 'left center' },
+              fillStyle,
+            ]}>
+            <LinearGradient
+              colors={
+                allClearedToday
+                  ? [colors.success, colors.success]
+                  : [colors.primary, colors.primaryStrong]
+              }
+              end={{ x: 1, y: 0.5 }}
+              start={{ x: 0, y: 0.5 }}
+              style={StyleSheet.absoluteFillObject}
+            />
+          </Animated.View>
+        </View>
+      </FlowPanel>
+    </SpringPressable>
+  );
 }
 
 export default function TodayScreen() {
   const router = useRouter();
-  const colors = getAppColors(useColorScheme());
+  const colorScheme = useColorScheme();
+  const colors = getAppColors(colorScheme);
+  const isDark = colorScheme === 'dark';
   const hasLoadedHomeRef = useRef(false);
   const loadHomeRequestRef = useRef(0);
   const [isLoading, setIsLoading] = useState(true);
   const [loadError, setLoadError] = useState('');
+  const [nowTick, setNowTick] = useState(() => Date.now());
+  const [previewAlarmId, setPreviewAlarmId] = useState<string | null>(null);
   const [state, setState] = useState<HomeState>({
     alarms: [],
     currentStreak: 0,
@@ -420,6 +819,14 @@ export default function TodayScreen() {
     failureHistory: [],
     notificationsEnabled: true,
   });
+  const savedCheckpoint = useSavedCheckpoint(state.alarms);
+
+  useEffect(() => {
+    const interval = setInterval(() => {
+      setNowTick(Date.now());
+    }, 15_000);
+    return () => clearInterval(interval);
+  }, []);
 
   const loadHome = useCallback(async () => {
     const requestId = loadHomeRequestRef.current + 1;
@@ -449,7 +856,9 @@ export default function TodayScreen() {
       }
     } catch (error) {
       if (loadHomeRequestRef.current === requestId) {
-        setLoadError(error instanceof Error ? error.message : 'Today could not be loaded right now.');
+        setLoadError(
+          error instanceof Error ? error.message : 'Today could not be loaded right now.'
+        );
       }
     } finally {
       if (loadHomeRequestRef.current === requestId) {
@@ -461,54 +870,180 @@ export default function TodayScreen() {
 
   useFocusEffect(
     useCallback(() => {
+      setNowTick(Date.now());
       void loadHome();
     }, [loadHome])
   );
 
+  const nowDate = useMemo(() => new Date(nowTick), [nowTick]);
   const primaryAlarm = useMemo(() => getPrimaryAlarm(state.alarms), [state.alarms]);
-  const weeklyReliability = getWeeklyReliabilityCopy(state.progressSummary);
-  const currentRun = getCurrentRunCopy(state.progressSummary, state.currentStreak);
-  const todayTimeline = useMemo(
-    () => getTodayTimeline(state.successHistory, state.failureHistory, state.alarms),
-    [state.alarms, state.failureHistory, state.successHistory]
-  );
-  const upcomingAlarms = useMemo(() => getUpcomingAlarms(state.alarms, primaryAlarm?.id), [primaryAlarm?.id, state.alarms]);
-  const primaryPhaseLabel = getAlarmPhaseLabel(primaryAlarm);
-  const heroSchedule = useMemo(
-    () => getHeroSchedulePresentation(primaryAlarm, primaryPhaseLabel),
-    [primaryAlarm, primaryPhaseLabel]
+  const alarmById = useMemo(
+    () => new Map(state.alarms.map((alarm) => [alarm.id, alarm])),
+    [state.alarms]
   );
 
-  const handlePrimaryPress = useCallback(() => {
-    if (primaryAlarm && primaryPhaseLabel === 'Check in now') {
-      router.push(`/ringing?alarmId=${primaryAlarm.id}`);
+  const previewAlarm = useMemo(
+    () => (previewAlarmId ? alarmById.get(previewAlarmId) ?? null : null),
+    [alarmById, previewAlarmId]
+  );
+
+  useEffect(() => {
+    if (previewAlarmId && !alarmById.has(previewAlarmId)) {
+      setPreviewAlarmId(null);
+    }
+  }, [alarmById, previewAlarmId]);
+
+  const focusedAlarm = previewAlarm ?? primaryAlarm;
+  const isPreviewingOther = Boolean(
+    previewAlarm && primaryAlarm && previewAlarm.id !== primaryAlarm.id
+  );
+  const focusedPhaseLabel = getAlarmPhaseLabel(focusedAlarm);
+  const hero = useMemo(
+    () => getHeroPresentation(focusedAlarm, focusedPhaseLabel, nowDate),
+    [focusedAlarm, focusedPhaseLabel, nowDate]
+  );
+
+  const weeklyReliability = getWeeklyReliabilityCopy(state.progressSummary);
+  const todayTimeline = useMemo(
+    () => getTodayTimeline(state.successHistory, state.failureHistory, state.alarms, nowDate),
+    [nowDate, state.alarms, state.failureHistory, state.successHistory]
+  );
+  const dayScaleEvents = useMemo<DayScaleEvent[]>(
+    () =>
+      todayTimeline.map((item) => {
+        const timestamp = new Date(item.sortAt);
+        const minutesOfDay = Number.isFinite(timestamp.getTime())
+          ? timestamp.getHours() * 60 + timestamp.getMinutes()
+          : 0;
+        const status: DayScaleEvent['status'] =
+          item.tone === 'success'
+            ? 'completed'
+            : item.tone === 'danger'
+              ? 'missed'
+              : item.tone === 'warning'
+                ? 'ringing'
+                : 'upcoming';
+
+        return {
+          id: item.id,
+          alarmId: item.alarmId,
+          minutesOfDay,
+          status,
+        };
+      }),
+    [todayTimeline]
+  );
+
+  const completedTodayCount = useMemo(
+    () => todayTimeline.filter((item) => item.tone === 'success').length,
+    [todayTimeline]
+  );
+  const totalTodayCount = todayTimeline.length;
+  const upcomingAlarms = useMemo(
+    () => getUpcomingAlarms(state.alarms, primaryAlarm?.id, nowTick),
+    [nowTick, primaryAlarm?.id, state.alarms]
+  );
+
+  const handleHeroPrimaryPress = useCallback(() => {
+    if (focusedAlarm && focusedPhaseLabel === 'Check in now') {
+      haptics.medium();
+      router.push(`/ringing?alarmId=${focusedAlarm.id}`);
       return;
     }
 
-    if (primaryAlarm) {
-      router.push(`/checkpoint/${primaryAlarm.id}`);
+    haptics.selection();
+    if (focusedAlarm) {
+      router.push(`/checkpoint/${focusedAlarm.id}`);
       return;
     }
 
     router.push({ pathname: '/create', params: { returnTo: '/' } });
-  }, [primaryAlarm, primaryPhaseLabel, router]);
+  }, [focusedAlarm, focusedPhaseLabel, router]);
+
+  const handleTogglePreview = useCallback(
+    (alarmId: string) => {
+      haptics.selection();
+      setPreviewAlarmId((current) => {
+        if (current === alarmId) {
+          return null;
+        }
+        if (primaryAlarm?.id === alarmId && current === null) {
+          return null;
+        }
+        return alarmId;
+      });
+    },
+    [primaryAlarm?.id]
+  );
+
   const handleCreateCheckpoint = useCallback(() => {
     router.push({ pathname: '/create', params: { returnTo: '/' } });
   }, [router]);
 
+  const showTopCreateAction = !isLoading && !loadError && state.alarms.length > 0;
+
+  const heroAmbientColors = useMemo<readonly [string, string, string]>(() => {
+    switch (hero.mood) {
+      case 'live':
+        return [
+          withAlpha(colors.warning, isDark ? '30' : '26'),
+          withAlpha(colors.primary, isDark ? '1B' : '12'),
+          'rgba(0, 0, 0, 0)',
+        ];
+      case 'soon':
+        return [
+          withAlpha(colors.warning, isDark ? '26' : '20'),
+          withAlpha(colors.glow, isDark ? '16' : '18'),
+          'rgba(0, 0, 0, 0)',
+        ];
+      case 'cleared':
+        return [
+          withAlpha(colors.success, isDark ? '1E' : '14'),
+          withAlpha(colors.glow, isDark ? '0E' : '0A'),
+          'rgba(0, 0, 0, 0)',
+        ];
+      case 'missed':
+        return [
+          withAlpha(colors.danger, isDark ? '1E' : '14'),
+          withAlpha(colors.primary, isDark ? '0A' : '06'),
+          'rgba(0, 0, 0, 0)',
+        ];
+      default:
+        return [
+          withAlpha(colors.glow, isDark ? '22' : '2C'),
+          withAlpha(colors.primary, isDark ? '10' : '0A'),
+          'rgba(0, 0, 0, 0)',
+        ];
+    }
+  }, [colors.danger, colors.glow, colors.primary, colors.success, colors.warning, hero.mood, isDark]);
+
+  const statusToneColor =
+    hero.mood === 'cleared'
+      ? colors.success
+      : hero.mood === 'missed'
+        ? colors.danger
+        : hero.mood === 'live' || hero.mood === 'soon'
+          ? colors.warning
+          : colors.primary;
+
+  const statusSurfaceColor =
+    hero.mood === 'cleared'
+      ? colors.successSurface
+      : hero.mood === 'missed'
+        ? colors.dangerSurface
+        : hero.mood === 'live' || hero.mood === 'soon'
+          ? colors.warningSurface
+          : colors.primarySurface;
+
   return (
-    <AppScreen
-      backgroundColor={colors.elevated}
-      contentStyle={styles.screenContent}
-      footer={
-        isLoading || loadError ? null : (
-          <View style={styles.createCtaFooter}>
-            <FlowFooterButton label="Create Checkpoint" onPress={handleCreateCheckpoint} />
-          </View>
-        )
-      }>
+    <AppScreen hasDock contentStyle={styles.screenContent}>
       <FlowTopBar
-        subtitle={formatTodayTitleDate()}
+        onRightPress={showTopCreateAction ? handleCreateCheckpoint : undefined}
+        rightAccessibilityLabel={showTopCreateAction ? 'Create checkpoint' : undefined}
+        rightIcon={showTopCreateAction ? 'add' : undefined}
+        rightTone="primary"
+        subtitle={formatTodayTitleDate(nowDate)}
+        statusMessage={savedCheckpoint ? `Saved · ${savedCheckpoint.label}` : undefined}
         title="Today"
       />
 
@@ -541,200 +1076,291 @@ export default function TodayScreen() {
           tone="danger"
         />
       ) : state.alarms.length === 0 ? (
-        <EmptyState
-          actionLabel="Create your first checkpoint"
-          description="Start with one checkpoint tied to something real: waking up, study, training, or leaving on time."
-          eyebrow="Today"
-          icon="scan-outline"
-          onAction={() => router.push({ pathname: '/create', params: { returnTo: '/' } })}
-          title="No checkpoint scheduled"
-          tone="primary"
-        />
-      ) : (
-        <>
-          <FlowPanel style={styles.heroPanel}>
-            <View style={styles.heroHeader}>
+        <HomeReveal delayMs={0}>
+          <FlowPanel style={styles.emptyHeroPanel} tone="primary">
+            <LinearGradient
+              colors={[
+                withAlpha(colors.glow, isDark ? '24' : '30'),
+                withAlpha(colors.primary, isDark ? '0E' : '08'),
+                'rgba(0, 0, 0, 0)',
+              ]}
+              end={{ x: 0.9, y: 1 }}
+              pointerEvents="none"
+              start={{ x: 0.1, y: 0 }}
+              style={StyleSheet.absoluteFillObject}
+            />
+            <View style={styles.emptyHeaderRow}>
               <Text style={[styles.dueKicker, { color: colors.primary }]}>
-                {primaryPhaseLabel === 'Check in now'
-                  ? 'READY TO CHECK IN'
-                  : primaryPhaseLabel === 'Cleared'
-                    ? 'COMPLETED'
-                    : 'UP NEXT'}
+                YOUR 24-HOUR HORIZON
               </Text>
-              <View
-                style={[
-                  styles.heroStatus,
-                  {
-                    backgroundColor:
-                      primaryPhaseLabel === 'Cleared'
-                        ? colors.successSurface
-                        : primaryPhaseLabel === 'Check in now'
-                          ? colors.warningSurface
-                          : colors.primarySurface,
-                  },
-                ]}>
-                <View
-                  style={[
-                    styles.heroStatusDot,
-                    {
-                      backgroundColor:
-                        primaryPhaseLabel === 'Cleared'
-                          ? colors.success
-                          : primaryPhaseLabel === 'Check in now'
-                            ? colors.warning
-                            : colors.primary,
-                    },
-                  ]}
-                />
-                <Text
-                  style={[
-                    styles.heroStatusText,
-                    {
-                      color:
-                        primaryPhaseLabel === 'Cleared'
-                          ? colors.success
-                          : primaryPhaseLabel === 'Check in now'
-                            ? colors.warning
-                            : colors.primary,
-                    },
-                  ]}>
-                  {heroSchedule.badgeLabel}
-                </Text>
+              <View style={[styles.heroStatus, { backgroundColor: colors.primarySurface }]}>
+                <View style={[styles.heroStatusDot, { backgroundColor: colors.primary }]} />
+                <Text style={[styles.heroStatusText, { color: colors.primary }]}>Ready</Text>
               </View>
             </View>
 
-            {heroSchedule.dayHeadline ? (
-              <Text style={[styles.heroDay, { color: colors.primary }]}>{heroSchedule.dayHeadline}</Text>
-            ) : null}
+            <Text style={[styles.emptyEditorialTitle, { color: colors.text }]}>
+              No checkpoints yet
+            </Text>
+            <Text style={[styles.emptyEditorialBody, { color: colors.textSoft }]}>
+              Anchor one routine to a real place or moment. Your day horizon lights up the moment
+              you schedule your first checkpoint.
+            </Text>
 
-            <Text
+            <DayScale activeAlarm={null} isEmptyPreview now={nowDate} />
+
+            <AppButton
+              icon="add"
+              label="Create Checkpoint"
+              onPress={handleCreateCheckpoint}
+              style={styles.emptyAction}
+            />
+          </FlowPanel>
+        </HomeReveal>
+      ) : (
+        <>
+          <HomeReveal delayMs={0}>
+            <FlowPanel
               style={[
-                styles.heroTime,
-                { color: colors.text },
-                heroSchedule.dayHeadline ? styles.heroTimeWithDay : null,
-              ]}>
-              {primaryAlarm ? formatAlarmRuntimeTime(primaryAlarm) : '—'}
-            </Text>
-            <Text style={[styles.heroTitle, { color: colors.text }]}>
-              {primaryAlarm ? primaryAlarm.label : 'Create checkpoint'}
-            </Text>
-            <Text style={[styles.heroBody, { color: colors.textSoft }]}>{heroSchedule.detail}</Text>
+                styles.heroPanel,
+                hero.mood === 'live' && {
+                  borderColor: withAlpha(colors.warning, '85'),
+                  borderWidth: 1.5,
+                },
+                hero.mood === 'soon' && {
+                  borderColor: withAlpha(colors.warning, '4D'),
+                },
+              ]}
+              tone="primary">
+              <LinearGradient
+                colors={heroAmbientColors}
+                end={{ x: 0.92, y: 1 }}
+                pointerEvents="none"
+                start={{ x: 0.08, y: 0 }}
+                style={StyleSheet.absoluteFillObject}
+              />
 
-            <Pressable
-              accessibilityLabel={
-                primaryPhaseLabel === 'Check in now'
-                  ? 'Check in now'
-                  : heroSchedule.isFutureDay
-                    ? `View checkpoint for ${heroSchedule.dayHeadline}`
-                    : 'Open checkpoint'
-              }
-              accessibilityRole="button"
-              onPress={handlePrimaryPress}
-              style={({ pressed }) => [
-                styles.checkInButton,
-                { backgroundColor: primaryPhaseLabel === 'Check in now' ? colors.text : colors.panelMuted },
-                pressed && styles.pressed,
-              ]}>
+              <View style={styles.heroHeader}>
+                <Text style={[styles.dueKicker, { color: statusToneColor }]}>
+                  {isPreviewingOther ? 'HORIZON PREVIEW' : hero.kicker}
+                </Text>
+
+                <View style={styles.heroHeaderBadges}>
+                  {isPreviewingOther ? (
+                    <Pressable
+                      accessibilityLabel="Return to next checkpoint"
+                      accessibilityRole="button"
+                      onPress={() => {
+                        haptics.selection();
+                        setPreviewAlarmId(null);
+                      }}
+                      style={({ pressed }) => [
+                        styles.previewResetPill,
+                        {
+                          backgroundColor: colors.elevated,
+                          borderColor: colors.line,
+                        },
+                        pressed && styles.pressed,
+                      ]}>
+                      <Ionicons color={colors.textSoft} name="return-up-back" size={12} />
+                      <Text style={[styles.previewResetText, { color: colors.textSoft }]}>
+                        Next
+                      </Text>
+                    </Pressable>
+                  ) : null}
+
+                  <View style={[styles.heroStatus, { backgroundColor: statusSurfaceColor }]}>
+                    <LiveBreathingDot color={statusToneColor} pulse={hero.mood === 'live'} />
+                    <Text style={[styles.heroStatusText, { color: statusToneColor }]}>
+                      {hero.badgeLabel}
+                    </Text>
+                  </View>
+                </View>
+              </View>
+
+              {hero.dayHeadline ? (
+                <Text style={[styles.heroDay, { color: colors.primary }]}>{hero.dayHeadline}</Text>
+              ) : null}
+
               <Text
                 style={[
-                  styles.checkInLabel,
-                  { color: primaryPhaseLabel === 'Check in now' ? colors.elevated : colors.text },
+                  styles.heroTime,
+                  { color: colors.text },
+                  hero.dayHeadline ? styles.heroTimeWithDay : null,
                 ]}>
-                {primaryPhaseLabel === 'Check in now' ? 'Check in now' : 'View checkpoint'}
+                {focusedAlarm ? formatAlarmRuntimeTime(focusedAlarm) : '—'}
               </Text>
-              <Ionicons
-                color={primaryPhaseLabel === 'Check in now' ? colors.elevated : colors.text}
-                name="arrow-forward"
-                size={16}
-              />
-            </Pressable>
-          </FlowPanel>
 
-          <View style={styles.todaySection}>
+              <Text style={[styles.heroTitle, { color: colors.text }]}>
+                {focusedAlarm ? focusedAlarm.label : 'Create checkpoint'}
+              </Text>
+
+              <View style={styles.heroCountdownRow}>
+                {hero.countdownReadout ? (
+                  <Text style={[styles.heroCountdown, { color: statusToneColor }]}>
+                    {hero.countdownReadout}
+                  </Text>
+                ) : null}
+                <Text numberOfLines={1} style={[styles.heroBody, { color: colors.textSoft }]}>
+                  {hero.countdownReadout ? `· ${hero.detail}` : hero.detail}
+                </Text>
+              </View>
+
+              {hero.proximityProgress !== null ? (
+                <HeroProximityBar
+                  colors={colors}
+                  mood={hero.mood}
+                  progress={hero.proximityProgress}
+                />
+              ) : null}
+
+              <DayScale
+                activeAlarm={focusedAlarm}
+                events={dayScaleEvents}
+                isLive={hero.mood === 'live'}
+                now={nowDate}
+              />
+
+              <SpringPressable
+                accessibilityLabel={
+                  focusedPhaseLabel === 'Check in now'
+                    ? 'Check in now'
+                    : hero.isFutureDay
+                      ? `View checkpoint for ${hero.dayHeadline}`
+                      : 'Open checkpoint'
+                }
+                onPress={handleHeroPrimaryPress}
+                style={[
+                  styles.checkInButton,
+                  {
+                    backgroundColor:
+                      focusedPhaseLabel === 'Check in now' ? colors.primary : colors.panelMuted,
+                  },
+                ]}>
+                <Text
+                  style={[
+                    styles.checkInLabel,
+                    {
+                      color:
+                        focusedPhaseLabel === 'Check in now' ? colors.primaryText : colors.text,
+                    },
+                  ]}>
+                  {focusedPhaseLabel === 'Check in now' ? 'Check in now' : 'View checkpoint'}
+                </Text>
+                <Ionicons
+                  color={focusedPhaseLabel === 'Check in now' ? colors.primaryText : colors.text}
+                  name="arrow-forward"
+                  size={16}
+                />
+              </SpringPressable>
+            </FlowPanel>
+          </HomeReveal>
+
+          <HomeReveal delayMs={45}>
+            <MomentumStrip
+              colors={colors}
+              completedToday={completedTodayCount}
+              currentStreak={state.currentStreak}
+              onPress={() => router.push('/history')}
+              totalToday={totalTodayCount}
+              weeklyHelper={weeklyReliability.helper}
+              weeklyProgress={weeklyReliability.progress}
+              weeklyValue={weeklyReliability.value}
+            />
+          </HomeReveal>
+
+          <HomeReveal delayMs={90} style={styles.todaySection}>
             <View style={styles.sectionHeader}>
               <Text style={[styles.sectionTitle, { color: colors.text }]}>Today&apos;s plan</Text>
               <Text style={[styles.sectionCount, { color: colors.textSoft }]}>
-                {todayTimeline.length} {todayTimeline.length === 1 ? 'checkpoint' : 'checkpoints'}
+                {todayTimeline.length}{' '}
+                {todayTimeline.length === 1 ? 'checkpoint' : 'checkpoints'}
               </Text>
             </View>
-            <View style={styles.timelineList}>
+            <FlowPanel style={styles.timelineList} tone="muted">
               {todayTimeline.length > 0 ? (
-                todayTimeline.map((item, index) => (
-                  <TimelineRow
-                    item={item}
-                    key={item.id}
-                    onPress={() => {
-                      if (item.destination === 'ringing') {
-                        router.push(`/ringing?alarmId=${item.alarmId}`);
-                        return;
-                      }
+                todayTimeline.map((item, index) => {
+                  const canPreviewOnHorizon =
+                    todayTimeline.length > 1 && alarmById.has(item.alarmId);
+                  const isFocusedOnHorizon = focusedAlarm?.id === item.alarmId;
 
-                      if (item.destination === 'missed') {
-                        router.push(`/missed?alarmId=${item.alarmId}`);
-                        return;
+                  return (
+                    <TimelineRow
+                      canPreview={canPreviewOnHorizon}
+                      isFocused={isFocusedOnHorizon}
+                      item={item}
+                      key={item.id}
+                      onPreviewPress={
+                        canPreviewOnHorizon ? () => handleTogglePreview(item.alarmId) : undefined
                       }
+                      onPress={() => {
+                        if (item.destination === 'ringing') {
+                          haptics.medium();
+                          router.push(`/ringing?alarmId=${item.alarmId}`);
+                          return;
+                        }
 
-                      router.push(`/checkpoint/${item.alarmId}`);
-                    }}
-                    showLine={index < todayTimeline.length - 1}
-                  />
-                ))
+                        haptics.selection();
+                        if (item.destination === 'missed') {
+                          router.push(`/missed?alarmId=${item.alarmId}`);
+                          return;
+                        }
+
+                        router.push(`/checkpoint/${item.alarmId}`);
+                      }}
+                      showLine={index < todayTimeline.length - 1}
+                    />
+                  );
+                })
               ) : (
-                <Text style={[styles.emptyCopy, { color: colors.textSoft }]}>Proof events will appear here as the day unfolds.</Text>
+                <Text style={[styles.emptyCopy, { color: colors.textSoft }]}>
+                  Proof events will appear here as the day unfolds.
+                </Text>
               )}
-            </View>
-          </View>
-
-          <Pressable
-            accessibilityLabel="Open progress history"
-            accessibilityRole="button"
-            onPress={() => router.push('/history')}
-            style={({ pressed }) => [
-              styles.progressStrip,
-              { backgroundColor: colors.panelMuted },
-              pressed && styles.pressed,
-            ]}>
-            <View style={styles.progressItem}>
-              <Text style={[styles.progressValue, { color: colors.primary }]}>{weeklyReliability.value}</Text>
-              <Text style={[styles.progressLabel, { color: colors.textSoft }]}>this week</Text>
-            </View>
-            <View style={[styles.progressDivider, { backgroundColor: colors.line }]} />
-            <View style={styles.progressItem}>
-              <Text style={[styles.progressValue, { color: colors.text }]}>{currentRun.value}</Text>
-              <Text style={[styles.progressLabel, { color: colors.textSoft }]}>
-                clear streak
-              </Text>
-            </View>
-            <Ionicons color={colors.muted} name="chevron-forward" size={17} />
-          </Pressable>
+            </FlowPanel>
+          </HomeReveal>
 
           {upcomingAlarms.length > 0 ? (
-            <View style={styles.todaySection}>
+            <HomeReveal delayMs={135} style={styles.todaySection}>
               <View style={styles.sectionHeader}>
                 <Text style={[styles.sectionTitle, { color: colors.text }]}>Coming up</Text>
-              <Text style={[styles.sectionCount, { color: colors.textSoft }]}>
+                <Text style={[styles.sectionCount, { color: colors.textSoft }]}>
                   {upcomingAlarms.length} next
-              </Text>
+                </Text>
               </View>
               <View style={styles.upcomingList}>
                 {upcomingAlarms.slice(0, 2).map((alarm) => (
                   <UpcomingCheckpointCard
                     alarm={alarm}
+                    isFocused={focusedAlarm?.id === alarm.id}
                     key={alarm.id}
-                    onPress={() => router.push(`/checkpoint/${alarm.id}`)}
+                    onPreviewPress={() => handleTogglePreview(alarm.id)}
+                    onPress={() => {
+                      haptics.selection();
+                      router.push(`/checkpoint/${alarm.id}`);
+                    }}
                   />
                 ))}
               </View>
-            </View>
+            </HomeReveal>
           ) : null}
-
         </>
       )}
     </AppScreen>
   );
 }
 
-function UpcomingCheckpointCard({ alarm, onPress }: { alarm: Alarm; onPress: () => void }) {
+function UpcomingCheckpointCard({
+  alarm,
+  isFocused,
+  onPreviewPress,
+  onPress,
+}: {
+  alarm: Alarm;
+  isFocused: boolean;
+  onPreviewPress: () => void;
+  onPress: () => void;
+}) {
   const colors = getAppColors(useColorScheme());
   const dateLabel = alarm.scheduledFor
     ? new Date(alarm.scheduledFor).toLocaleDateString([], {
@@ -745,101 +1371,225 @@ function UpcomingCheckpointCard({ alarm, onPress }: { alarm: Alarm; onPress: () 
     : 'Next run';
 
   return (
-    <Pressable
-      accessibilityLabel={`${alarm.label}. ${dateLabel} at ${formatAlarmRuntimeTime(alarm)}`}
-      accessibilityRole="button"
-      onPress={onPress}
-      style={({ pressed }) => [
+    <View
+      style={[
         styles.upcomingCard,
-        { backgroundColor: colors.panelMuted },
-        pressed && styles.pressed,
+        {
+          backgroundColor: colors.panelMuted,
+          borderColor: isFocused ? withAlpha(colors.primary, '66') : 'transparent',
+        },
       ]}>
-      <View style={[styles.upcomingIcon, { backgroundColor: colors.primarySurface }]}>
-        <Ionicons color={colors.primary} name="alarm-outline" size={19} />
-      </View>
-      <View style={styles.upcomingCopy}>
-        <Text numberOfLines={1} style={[styles.upcomingTitle, { color: colors.text }]}>{alarm.label}</Text>
-        <View style={styles.upcomingMeta}>
-          <View style={[styles.upcomingDot, { backgroundColor: colors.primary }]} />
-          <Text style={[styles.upcomingDate, { color: colors.textSoft }]}>{dateLabel}</Text>
+      <SpringPressable
+        accessibilityLabel={`${alarm.label}. ${dateLabel} at ${formatAlarmRuntimeTime(alarm)}`}
+        onPress={onPress}
+        style={styles.upcomingMainAction}>
+        <View style={[styles.upcomingIcon, { backgroundColor: colors.primarySurface }]}>
+          <Ionicons color={colors.primary} name="alarm-outline" size={19} />
         </View>
-      </View>
-      <View style={styles.upcomingTimeWrap}>
-        <Text style={[styles.upcomingTime, { color: colors.text }]}>{formatAlarmRuntimeTime(alarm)}</Text>
-        <Ionicons color={colors.muted} name="chevron-forward" size={16} />
-      </View>
-    </Pressable>
+        <View style={styles.upcomingCopy}>
+          <Text numberOfLines={1} style={[styles.upcomingTitle, { color: colors.text }]}>
+            {alarm.label}
+          </Text>
+          <View style={styles.upcomingMeta}>
+            <View style={[styles.upcomingDot, { backgroundColor: colors.primary }]} />
+            <Text style={[styles.upcomingDate, { color: colors.textSoft }]}>{dateLabel}</Text>
+          </View>
+        </View>
+        <View style={styles.upcomingTimeWrap}>
+          <Text style={[styles.upcomingTime, { color: colors.text }]}>
+            {formatAlarmRuntimeTime(alarm)}
+          </Text>
+          <Ionicons color={colors.muted} name="chevron-forward" size={16} />
+        </View>
+      </SpringPressable>
+      <Pressable
+        accessibilityLabel={`Preview ${alarm.label} on day horizon`}
+        accessibilityRole="button"
+        accessibilityState={{ selected: isFocused }}
+        hitSlop={8}
+        onPress={onPreviewPress}
+        style={({ pressed }) => [
+          styles.horizonPinButton,
+          {
+            backgroundColor: isFocused ? colors.primarySurface : 'transparent',
+          },
+          pressed && styles.pressed,
+        ]}>
+        <Ionicons
+          color={isFocused ? colors.primary : colors.muted}
+          name={isFocused ? 'compass' : 'compass-outline'}
+          size={16}
+        />
+      </Pressable>
+    </View>
   );
 }
 
 function TimelineRow({
+  canPreview,
+  isFocused,
   item,
+  onPreviewPress,
   onPress,
   showLine,
 }: {
+  canPreview: boolean;
+  isFocused: boolean;
   item: TimelineItem;
+  onPreviewPress?: () => void;
   onPress: () => void;
   showLine: boolean;
 }) {
   const colors = getAppColors(useColorScheme());
   const dotColor =
-    item.tone === 'success' ? colors.success : item.tone === 'danger' ? colors.danger : item.tone === 'warning' ? colors.warning : colors.primary;
+    item.tone === 'success'
+      ? colors.success
+      : item.tone === 'danger'
+        ? colors.danger
+        : item.tone === 'warning'
+          ? colors.warning
+          : colors.primary;
   const isSuccess = item.tone === 'success';
 
   return (
-    <Pressable
-      accessibilityLabel={`${item.title}. ${item.detail}. ${item.timeLabel}`}
-      accessibilityRole="button"
-      onPress={onPress}
-      style={({ pressed }) => [styles.timelineRow, pressed && styles.pressed]}>
-      <View style={styles.timelineTimeColumn}>
-        <Text style={[styles.timelineTime, { color: colors.textSoft }]}>{item.timeLabel}</Text>
-      </View>
-      <View style={styles.timelineMarkerColumn}>
-        <View
-          style={[
-            styles.timelineDot,
-            {
-              backgroundColor: isSuccess ? dotColor : colors.elevated,
-              borderColor: dotColor,
-            },
-          ]}>
-          {isSuccess ? <Ionicons color={colors.successText} name="checkmark" size={9} /> : null}
+    <View
+      style={[
+        styles.timelineRowShell,
+        isFocused && canPreview
+          ? {
+              backgroundColor: withAlpha(colors.primary, '10'),
+              borderRadius: Radius.sm,
+              marginHorizontal: -Spacing.xs,
+              paddingHorizontal: Spacing.xs,
+              paddingVertical: 4,
+            }
+          : null,
+      ]}>
+      <SpringPressable
+        accessibilityLabel={`${item.title}. ${item.detail}. ${item.timeLabel}`}
+        onPress={onPress}
+        style={styles.timelineRow}>
+        <View style={styles.timelineTimeColumn}>
+          <Text style={[styles.timelineTime, { color: colors.textSoft }]}>{item.timeLabel}</Text>
         </View>
-        {showLine ? <View style={[styles.timelineStem, { backgroundColor: colors.line }]} /> : null}
-      </View>
-      <View style={styles.timelineCopy}>
-        <Text style={[styles.timelineTitle, { color: colors.text }]}>{item.title}</Text>
-        <Text style={[styles.timelineDetail, { color: colors.textSoft }]}>{item.detail}</Text>
-      </View>
-      <Ionicons color={colors.muted} name="chevron-forward" size={14} />
-    </Pressable>
+        <View style={styles.timelineMarkerColumn}>
+          <View
+            style={[
+              styles.timelineDot,
+              {
+                backgroundColor: isSuccess ? dotColor : colors.elevated,
+                borderColor: dotColor,
+              },
+            ]}>
+            {isSuccess ? <Ionicons color={colors.successText} name="checkmark" size={9} /> : null}
+          </View>
+          {showLine ? (
+            <View style={[styles.timelineStem, { backgroundColor: colors.line }]} />
+          ) : null}
+        </View>
+        <View style={styles.timelineCopy}>
+          <Text numberOfLines={1} style={[styles.timelineTitle, { color: colors.text }]}>
+            {item.title}
+          </Text>
+          <Text numberOfLines={1} style={[styles.timelineDetail, { color: colors.textSoft }]}>
+            {item.detail}
+          </Text>
+        </View>
+        <Ionicons color={colors.muted} name="chevron-forward" size={14} style={styles.timelineChevron} />
+      </SpringPressable>
+      {canPreview && onPreviewPress ? (
+        <Pressable
+          accessibilityLabel={`Preview ${item.title} on day horizon`}
+          accessibilityRole="button"
+          accessibilityState={{ selected: isFocused }}
+          hitSlop={8}
+          onPress={onPreviewPress}
+          style={({ pressed }) => [
+            styles.horizonPinButton,
+            styles.timelinePinButton,
+            {
+              backgroundColor: isFocused ? colors.primarySurface : 'transparent',
+            },
+            pressed && styles.pressed,
+          ]}>
+          <Ionicons
+            color={isFocused ? colors.primary : colors.muted}
+            name={isFocused ? 'compass' : 'compass-outline'}
+            size={15}
+          />
+        </Pressable>
+      ) : null}
+    </View>
   );
 }
 
 const styles = StyleSheet.create({
   screenContent: {
-    gap: Spacing.xl,
+    gap: Spacing.lg,
     paddingBottom: Spacing.lg,
     paddingHorizontal: Spacing.lg,
     paddingTop: Spacing.xs,
   },
-  createCtaFooter: {
-    marginBottom: 68,
-  },
   loadingHero: {
     minHeight: 188,
   },
+  emptyHeroPanel: {
+    borderRadius: Radius.xl,
+    gap: Spacing.sm,
+    overflow: 'hidden',
+    padding: Spacing.xl,
+  },
+  emptyHeaderRow: {
+    alignItems: 'center',
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    marginBottom: Spacing.xs,
+  },
+  emptyEditorialTitle: {
+    fontFamily: Fonts.serif,
+    fontSize: 32,
+    fontWeight: '800',
+    letterSpacing: -0.7,
+    lineHeight: 38,
+  },
+  emptyEditorialBody: {
+    ...TextPresets.body,
+    fontSize: 14,
+    lineHeight: 21,
+  },
+  emptyAction: {
+    marginTop: Spacing.md,
+  },
   heroPanel: {
-    borderRadius: Radius.lg,
+    borderRadius: Radius.xl,
     gap: Spacing.xs,
-    padding: Spacing.lg,
+    overflow: 'hidden',
+    padding: Spacing.xl,
   },
   heroHeader: {
     alignItems: 'center',
     flexDirection: 'row',
     justifyContent: 'space-between',
-    marginBottom: Spacing.sm,
+    marginBottom: Spacing.xs,
+  },
+  heroHeaderBadges: {
+    alignItems: 'center',
+    flexDirection: 'row',
+    gap: Spacing.xs,
+  },
+  previewResetPill: {
+    alignItems: 'center',
+    borderRadius: Radius.pill,
+    borderWidth: 1,
+    flexDirection: 'row',
+    gap: 4,
+    paddingHorizontal: 9,
+    paddingVertical: 5,
+  },
+  previewResetText: {
+    ...TextPresets.eyebrow,
+    fontSize: 10,
+    lineHeight: 13,
   },
   heroStatus: {
     alignItems: 'center',
@@ -849,6 +1599,18 @@ const styles = StyleSheet.create({
     paddingHorizontal: 10,
     paddingVertical: 6,
   },
+  liveDotStage: {
+    alignItems: 'center',
+    height: 8,
+    justifyContent: 'center',
+    width: 8,
+  },
+  liveDotHalo: {
+    borderRadius: Radius.pill,
+    height: 6,
+    position: 'absolute',
+    width: 6,
+  },
   heroStatusDot: {
     borderRadius: Radius.pill,
     height: 6,
@@ -856,13 +1618,13 @@ const styles = StyleSheet.create({
   },
   heroStatusText: {
     ...TextPresets.eyebrow,
-    fontSize: 9,
-    lineHeight: 12,
+    fontSize: 11,
+    lineHeight: 14,
   },
   dueKicker: {
     ...TextPresets.eyebrow,
-    fontSize: 10,
-    lineHeight: 13,
+    fontSize: 11,
+    lineHeight: 14,
   },
   heroDay: {
     ...TextPresets.label,
@@ -874,11 +1636,11 @@ const styles = StyleSheet.create({
     marginBottom: 2,
   },
   heroTime: {
-    fontFamily: Fonts.rounded,
-    fontSize: 42,
+    ...ClockType,
+    fontSize: 54,
     fontWeight: '800',
     letterSpacing: -1.2,
-    lineHeight: 46,
+    lineHeight: 62,
   },
   heroTimeWithDay: {
     marginTop: 0,
@@ -890,10 +1652,36 @@ const styles = StyleSheet.create({
     letterSpacing: -0.25,
     lineHeight: 26,
   },
+  heroCountdownRow: {
+    alignItems: 'center',
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 5,
+  },
+  heroCountdown: {
+    ...ClockType,
+    fontSize: 13,
+    fontWeight: '800',
+    lineHeight: 18,
+  },
   heroBody: {
     ...TextPresets.body,
+    flexShrink: 1,
     fontSize: 13,
     lineHeight: 18,
+  },
+  proximityTrack: {
+    borderRadius: Radius.pill,
+    height: 4,
+    marginTop: Spacing.sm,
+    overflow: 'hidden',
+    width: '100%',
+  },
+  proximityFill: {
+    borderRadius: Radius.pill,
+    height: '100%',
+    overflow: 'hidden',
+    width: '100%',
   },
   checkInButton: {
     alignItems: 'center',
@@ -902,7 +1690,7 @@ const styles = StyleSheet.create({
     gap: Spacing.xs,
     justifyContent: 'center',
     marginTop: Spacing.md,
-    minHeight: 44,
+    minHeight: 46,
     paddingHorizontal: Spacing.md,
   },
   checkInLabel: {
@@ -911,12 +1699,78 @@ const styles = StyleSheet.create({
     lineHeight: 19,
   },
   pressed: {
-    opacity: 0.85,
-    transform: [{ scale: 0.99 }],
+    opacity: 0.78,
+  },
+  momentumCard: {
+    borderRadius: Radius.lg,
+    gap: 10,
+    paddingHorizontal: Spacing.lg,
+    paddingVertical: 14,
+  },
+  momentumTopRow: {
+    alignItems: 'center',
+    flexDirection: 'row',
+    gap: Spacing.md,
+    justifyContent: 'space-between',
+  },
+  momentumCopy: {
+    flex: 1,
+    gap: 2,
+    minWidth: 0,
+  },
+  momentumEyebrow: {
+    ...TextPresets.eyebrow,
+    fontSize: 10,
+    lineHeight: 13,
+  },
+  momentumHeadline: {
+    ...ClockType,
+    fontSize: 16,
+    fontWeight: '800',
+    letterSpacing: -0.2,
+    lineHeight: 21,
+  },
+  momentumSubcopy: {
+    ...TextPresets.body,
+    ...ClockType,
+    fontSize: 12,
+    lineHeight: 16,
+  },
+  momentumRight: {
+    alignItems: 'center',
+    flexDirection: 'row',
+    gap: 6,
+  },
+  streakPill: {
+    alignItems: 'center',
+    borderRadius: Radius.pill,
+    borderWidth: 1,
+    flexDirection: 'row',
+    gap: 4,
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+  },
+  streakPillValue: {
+    ...ClockType,
+    fontSize: 14,
+    fontWeight: '800',
+    lineHeight: 18,
+  },
+  momentumTrack: {
+    borderRadius: Radius.pill,
+    height: 6,
+    overflow: 'hidden',
+    width: '100%',
+  },
+  momentumFill: {
+    borderRadius: Radius.pill,
+    height: '100%',
+    overflow: 'hidden',
+    width: '100%',
   },
   timelineList: {
     gap: Spacing.md,
-    paddingHorizontal: Spacing.xs,
+    paddingHorizontal: Spacing.lg,
   },
   todaySection: {
     gap: Spacing.md,
@@ -939,11 +1793,19 @@ const styles = StyleSheet.create({
   upcomingCard: {
     alignItems: 'center',
     borderRadius: Radius.md,
+    borderWidth: 1,
     flexDirection: 'row',
-    gap: Spacing.md,
+    gap: Spacing.xs,
     minHeight: 76,
     paddingHorizontal: Spacing.md,
     paddingVertical: 10,
+  },
+  upcomingMainAction: {
+    alignItems: 'center',
+    flex: 1,
+    flexDirection: 'row',
+    gap: Spacing.md,
+    minWidth: 0,
   },
   upcomingIcon: {
     alignItems: 'center',
@@ -983,16 +1845,29 @@ const styles = StyleSheet.create({
     gap: 5,
   },
   upcomingTime: {
-    fontFamily: Fonts.rounded,
+    ...ClockType,
     fontSize: 16,
     fontWeight: '800',
     lineHeight: 20,
   },
+  timelineRowShell: {
+    alignItems: 'flex-start',
+    flexDirection: 'row',
+    gap: Spacing.xs,
+  },
   timelineRow: {
     alignItems: 'flex-start',
+    flex: 1,
     flexDirection: 'row',
     gap: Spacing.sm,
     minHeight: 42,
+    minWidth: 0,
+  },
+  timelineChevron: {
+    marginTop: 4,
+  },
+  timelinePinButton: {
+    marginTop: 1,
   },
   timelineTimeColumn: {
     alignItems: 'flex-end',
@@ -1000,8 +1875,9 @@ const styles = StyleSheet.create({
   },
   timelineTime: {
     ...TextPresets.body,
-    fontSize: 11,
-    lineHeight: 16,
+    ...ClockType,
+    fontSize: 12,
+    lineHeight: 17,
   },
   timelineMarkerColumn: {
     alignItems: 'center',
@@ -1031,61 +1907,22 @@ const styles = StyleSheet.create({
   },
   timelineTitle: {
     ...TextPresets.label,
-    fontSize: 13,
-    lineHeight: 17,
+    fontSize: 14,
+    lineHeight: 18,
   },
   timelineDetail: {
-    ...TextPresets.body,
-    fontSize: 11,
-    lineHeight: 15,
-  },
-  progressStrip: {
-    alignItems: 'center',
-    borderRadius: Radius.md,
-    flexDirection: 'row',
-    gap: Spacing.lg,
-    minHeight: 72,
-    paddingHorizontal: Spacing.lg,
-    paddingVertical: Spacing.md,
-  },
-  progressItem: {
-    flex: 1,
-    gap: 1,
-    minWidth: 0,
-  },
-  progressDivider: {
-    height: 32,
-    width: 1,
-  },
-  progressValue: {
-    fontFamily: Fonts.rounded,
-    fontSize: 19,
-    fontWeight: '800',
-    letterSpacing: -0.3,
-    lineHeight: 23,
-  },
-  progressLabel: {
-    ...TextPresets.body,
-    fontSize: 11,
-    lineHeight: 15,
-  },
-  inlineFlowRow: {
-    backgroundColor: 'transparent',
-    borderColor: 'transparent',
-    borderRadius: 0,
-    paddingHorizontal: 2,
-  },
-  compactSectionHeader: {
-    alignItems: 'center',
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-  },
-  sectionCount: {
     ...TextPresets.body,
     fontSize: 12,
     lineHeight: 16,
   },
-  trailingTime: {
+  horizonPinButton: {
+    alignItems: 'center',
+    borderRadius: Radius.pill,
+    height: 26,
+    justifyContent: 'center',
+    width: 26,
+  },
+  sectionCount: {
     ...TextPresets.body,
     fontSize: 12,
     lineHeight: 16,

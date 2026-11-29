@@ -10,6 +10,12 @@ import {
   getOrphanedNotificationIds,
 } from '@/lib/notification-identity';
 import {
+  NOTIFICATION_CATEGORY_DEFINITIONS,
+  NOTIFICATION_CATEGORY_IDS,
+  getCheckpointNotificationCategory,
+  getCheckpointNotificationCategoryForKind,
+} from '@/lib/notification-categories';
+import {
   getCheckpointNotificationCopy,
   getCheckpointReadinessNotificationCopy,
   getWeeklyReviewNotificationCopy,
@@ -68,24 +74,37 @@ Notifications.setNotificationHandler({
 });
 
 export async function configureNotificationsAsync() {
-  if (Platform.OS !== 'android') {
-    return;
+  if (Platform.OS === 'android') {
+    await Notifications.setNotificationChannelAsync(ALARM_CHANNEL_ID, {
+      name: 'Checkpoint reminders',
+      importance: Notifications.AndroidImportance.MAX,
+      sound: 'default',
+      vibrationPattern: [0, 300, 200, 300],
+      lockscreenVisibility: Notifications.AndroidNotificationVisibility.PUBLIC,
+    });
+    await Notifications.setNotificationChannelAsync(SOCIAL_PUSH_CHANNEL_ID, {
+      name: 'Circle alerts',
+      importance: Notifications.AndroidImportance.HIGH,
+      sound: 'default',
+      vibrationPattern: [0, 250, 200, 250],
+      lockscreenVisibility: Notifications.AndroidNotificationVisibility.PRIVATE,
+    });
   }
 
-  await Notifications.setNotificationChannelAsync(ALARM_CHANNEL_ID, {
-    name: 'Checkpoint reminders',
-    importance: Notifications.AndroidImportance.MAX,
-    sound: 'default',
-    vibrationPattern: [0, 300, 200, 300],
-    lockscreenVisibility: Notifications.AndroidNotificationVisibility.PUBLIC,
-  });
-  await Notifications.setNotificationChannelAsync(SOCIAL_PUSH_CHANNEL_ID, {
-    name: 'Circle alerts',
-    importance: Notifications.AndroidImportance.HIGH,
-    sound: 'default',
-    vibrationPattern: [0, 250, 200, 250],
-    lockscreenVisibility: Notifications.AndroidNotificationVisibility.PRIVATE,
-  });
+  if (Platform.OS === 'ios' || Platform.OS === 'android') {
+    await Promise.all(
+      NOTIFICATION_CATEGORY_DEFINITIONS.map((category) =>
+        Notifications.setNotificationCategoryAsync(
+          category.identifier,
+          category.actions.map((action) => ({
+            identifier: action.identifier,
+            buttonTitle: action.buttonTitle,
+            options: { ...action.options },
+          }))
+        ).catch(() => null)
+      )
+    );
+  }
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -233,8 +252,9 @@ export function getAlarmNotificationStrategyKey(
   scheduledFor: Date
 ) {
   return [
-    'core:3',
+    'core:4',
     `schedule:${alarm.repeatSchedule}:${alarm.hour}:${alarm.minute}:${alarm.timezone}:${alarm.scheduleRevision}`,
+    `category:${getCheckpointNotificationCategory(alarm)}`,
     `urgency:${preferences.urgencyRemindersEnabled && getUrgencyReminderDelaySeconds(alarm.gracePeriodSeconds) ? 1 : 0}`,
     `readiness:${
       preferences.eveningReadinessRemindersEnabled && shouldScheduleEveningReadinessReminder(alarm, scheduledFor) ? 1 : 0
@@ -251,7 +271,8 @@ function createPlanItem(
   optional: boolean,
   weekday?: number
 ): NotificationPlanItem {
-  const triggerSignature = JSON.stringify(trigger);
+  const categoryIdentifier = getCheckpointNotificationCategoryForKind(alarm, kind);
+  const triggerSignature = JSON.stringify({ trigger, categoryIdentifier: categoryIdentifier ?? null });
   const identifier = getCheckpointNotificationId(alarm.id, alarm.scheduleRevision, kind, slot);
 
   return {
@@ -266,6 +287,7 @@ function createPlanItem(
         title: copy.title,
         body: copy.body,
         sound: 'default',
+        ...(categoryIdentifier ? { categoryIdentifier } : {}),
         data: {
           alarmId: alarm.id,
           kind,
@@ -625,6 +647,7 @@ export async function scheduleCheckpointSnoozeAsync(alarm: Alarm, delaySeconds: 
     alarm.completionMethod
   );
 
+  const categoryIdentifier = getCheckpointNotificationCategoryForKind(alarm, 'snooze');
   await cancelCheckpointSnoozeAsync(alarm.id);
   await scheduleLocalNotificationAsync(
     {
@@ -633,6 +656,7 @@ export async function scheduleCheckpointSnoozeAsync(alarm: Alarm, delaySeconds: 
         title: copy.title,
         body: copy.body,
         sound: 'default',
+        ...(categoryIdentifier ? { categoryIdentifier } : {}),
         data: {
           alarmId: alarm.id,
           kind: 'snooze',
@@ -723,12 +747,21 @@ export async function syncWeeklyReviewReminderAsync(
   }
 
   const scheduledNotifications = await Notifications.getAllScheduledNotificationsAsync();
-  if (scheduledNotifications.some((notification) => notification.identifier === WEEKLY_REVIEW_NOTIFICATION_ID)) {
+  const existingWeeklyReview = scheduledNotifications.find(
+    (notification) => notification.identifier === WEEKLY_REVIEW_NOTIFICATION_ID
+  );
+  if (
+    existingWeeklyReview &&
+    existingWeeklyReview.content.categoryIdentifier === NOTIFICATION_CATEGORY_IDS.WEEKLY_REVIEW
+  ) {
     await writeScopedStorageValue(WEEKLY_REVIEW_NOTIFICATION_STORAGE_KEY, WEEKLY_REVIEW_NOTIFICATION_ID);
     return {
       notificationId: WEEKLY_REVIEW_NOTIFICATION_ID,
       scheduledFor: 'weekly:sunday:18:00',
     };
+  }
+  if (existingWeeklyReview) {
+    await Notifications.cancelScheduledNotificationAsync(WEEKLY_REVIEW_NOTIFICATION_ID).catch(() => null);
   }
 
   const weeklyReviewContent = getWeeklyReviewNotificationCopy();
@@ -739,6 +772,7 @@ export async function syncWeeklyReviewReminderAsync(
         title: weeklyReviewContent.title,
         body: weeklyReviewContent.body,
         sound: 'default',
+        categoryIdentifier: NOTIFICATION_CATEGORY_IDS.WEEKLY_REVIEW,
         data: {
           kind: 'weekly-review',
         },

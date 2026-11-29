@@ -1,8 +1,10 @@
-import { PropsWithChildren, ReactNode, RefObject, useEffect, useRef } from 'react';
-import { Animated, Easing, Keyboard, Platform, ScrollView, ScrollViewProps, StyleProp, StyleSheet, View, ViewStyle } from 'react-native';
+import { useKeyboardVisible } from '@/hooks/use-keyboard-visible';
+import { GlassBackdrop } from '@/components/ui/glass-surface';
+import { PropsWithChildren, ReactNode, RefObject } from 'react';
+import { KeyboardAvoidingView, Platform, ScrollView, ScrollViewProps, StyleProp, StyleSheet, View, ViewStyle } from 'react-native';
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 
-import { Spacing, getAppColors } from '@/constants/theme';
+import { Dock, Spacing, getAppColors } from '@/constants/theme';
 import { useColorScheme } from '@/hooks/use-color-scheme';
 
 type AppScreenProps = PropsWithChildren<{
@@ -13,7 +15,7 @@ type AppScreenProps = PropsWithChildren<{
   scrollProps?: Omit<ScrollViewProps, 'contentContainerStyle'>;
   style?: StyleProp<ViewStyle>;
   contentStyle?: StyleProp<ViewStyle>;
-  backgroundColor?: string;
+  hasDock?: boolean;
 }>;
 
 export function AppScreen({
@@ -25,47 +27,18 @@ export function AppScreen({
   scrollProps,
   style,
   contentStyle,
-  backgroundColor,
+  hasDock = false,
 }: AppScreenProps) {
   const colors = getAppColors(useColorScheme());
   const insets = useSafeAreaInsets();
-  const footerKeyboardInset = useRef(new Animated.Value(0)).current;
-  const resolvedBackground = backgroundColor ?? colors.canvas;
+  // SafeAreaView already accounts for the bottom inset.
+  const keyboardVisible = useKeyboardVisible();
+  const dockSpace = hasDock && !keyboardVisible ? Dock.height + Dock.bottom(insets.bottom) - insets.bottom + Spacing.sm : 0;
   const { style: scrollStyle, ...restScrollProps } = scrollProps ?? {};
-
-  useEffect(() => {
-    if (!keyboardAware) {
-      return;
-    }
-
-    const keyboardShowEvent = Platform.OS === 'ios' ? 'keyboardWillShow' : 'keyboardDidShow';
-    const keyboardHideEvent = Platform.OS === 'ios' ? 'keyboardWillHide' : 'keyboardDidHide';
-    const showSubscription = Keyboard.addListener(keyboardShowEvent, (event) => {
-      Animated.timing(footerKeyboardInset, {
-        duration: event.duration ?? 260,
-        easing: Easing.out(Easing.cubic),
-        toValue: Math.max(0, event.endCoordinates.height - insets.bottom),
-        useNativeDriver: false,
-      }).start();
-    });
-    const hideSubscription = Keyboard.addListener(keyboardHideEvent, (event) => {
-      Animated.timing(footerKeyboardInset, {
-        duration: event.duration ?? 220,
-        easing: Easing.inOut(Easing.cubic),
-        toValue: 0,
-        useNativeDriver: false,
-      }).start();
-    });
-
-    return () => {
-      showSubscription.remove();
-      hideSubscription.remove();
-    };
-  }, [footerKeyboardInset, insets.bottom, keyboardAware]);
 
   const content = scroll ? (
     <ScrollView
-      contentContainerStyle={[styles.content, contentStyle]}
+      contentContainerStyle={[styles.content, contentStyle, !footer && hasDock && { paddingBottom: dockSpace + Spacing.xl }]}
       contentInsetAdjustmentBehavior="automatic"
       keyboardShouldPersistTaps="handled"
       ref={scrollRef}
@@ -78,27 +51,14 @@ export function AppScreen({
     <View style={[styles.content, styles.staticContent, contentStyle]}>{children}</View>
   );
 
-  const footerElement = footer ? (
-    <Animated.View style={[styles.footer, keyboardAware ? { marginBottom: footerKeyboardInset } : null]}>
-      {footer}
-    </Animated.View>
-  ) : null;
-
-  const body = keyboardAware ? (
-    <View style={styles.flex}>
-      {content}
-      {footerElement}
-    </View>
-  ) : (
-    <>
-      {content}
-      {footerElement}
-    </>
-  );
-
   return (
-    <SafeAreaView style={[styles.safeArea, { backgroundColor: resolvedBackground }, style]}>
-      {body}
+    <SafeAreaView style={[styles.safeArea, { backgroundColor: colors.canvas }, style]}>
+      <GlassBackdrop />
+      <KeyboardAvoidingView behavior={Platform.OS === 'ios' && keyboardAware ? 'padding' : undefined}
+        style={[styles.flex, { marginBottom: footer ? dockSpace : 0 }]}>
+        {content}
+        {footer ? <View style={styles.footer}>{footer}</View> : null}
+      </KeyboardAvoidingView>
     </SafeAreaView>
   );
 }
@@ -111,6 +71,9 @@ const styles = StyleSheet.create({
     flex: 1,
   },
   content: {
+    width: '100%',
+    maxWidth: 720,
+    alignSelf: 'center',
     gap: Spacing.xl,
     paddingHorizontal: Spacing.xl,
     paddingTop: Spacing.lg,
@@ -120,6 +83,10 @@ const styles = StyleSheet.create({
     flex: 1,
   },
   footer: {
+    width: '100%',
+    maxWidth: 720,
+    alignSelf: 'center',
+    paddingTop: Spacing.sm,
     paddingHorizontal: Spacing.xl,
     paddingBottom: Spacing.lg,
   },

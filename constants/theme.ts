@@ -4,87 +4,91 @@ export function withAlpha(hex: string, alpha: string) {
   return `${hex}${alpha}`;
 }
 
-const lightPrimary = '#C56E43';
-const darkPrimary = '#E39A6C';
-const lightSuccess = '#1E8A61';
+const lightPrimary = '#974622';
+const darkPrimary = '#EDAB82';
+const lightSuccess = '#296C4B';
 const darkSuccess = '#42C88A';
-const lightDanger = '#C86060';
+const lightDanger = '#A33F39';
 const darkDanger = '#FF8C8C';
-const lightWarning = '#A97A2B';
+const lightWarning = '#845821';
 const darkWarning = '#F3B75A';
 
 export const Colors = {
   light: {
-    text: '#16181B',
-    textSoft: '#626A74',
-    background: '#F6F4F1',
-    canvas: '#F1EFEB',
-    card: '#FBFAF8',
-    elevated: '#FFFFFF',
-    cardMuted: '#F4F1ED',
-    muted: '#8B929B',
-    border: '#DDD7CF',
-    borderStrong: '#BCB4AA',
+    text: '#30261F',
+    textSoft: '#67584C',
+    background: '#F7EFE4',
+    canvas: '#F2E8D9',
+    card: '#FCF7EF',
+    elevated: '#FFFBF4',
+    cardMuted: '#EFE4D6',
+    muted: '#756658',
+    border: '#D9C8B4',
+    borderStrong: '#B29B85',
     tint: lightPrimary,
     primary: lightPrimary,
-    primaryStrong: '#AA5A32',
+    primaryStrong: '#76391F',
     primaryText: '#FFF8F3',
-    accent: '#5F6F7D',
+    accent: '#836448',
     success: lightSuccess,
     successText: '#F7FFF9',
     warning: lightWarning,
     warningText: '#FFF8EA',
     danger: lightDanger,
     dangerText: '#FFF6F5',
-    icon: '#7B838D',
-    tabIconDefault: '#9CA3AD',
+    icon: '#7C6857',
+    tabIconDefault: '#756354',
     tabIconSelected: lightPrimary,
-    overlay: withAlpha('#16181B', '66'),
+    overlay: withAlpha('#30261F', '66'),
     ring: withAlpha(lightPrimary, '26'),
     successSurface: '#EAF7F0',
     dangerSurface: '#FAECEC',
     warningSurface: '#F7F1E4',
-    primarySurface: '#F6EAE2',
-    panel: '#FFFEFC',
-    panelMuted: '#F6F2EE',
-    line: withAlpha('#16181B', '10'),
-    tabBar: withAlpha('#FCFBF9', 'F2'),
+    primarySurface: '#F5E3D2',
+    panel: '#FFFAF1',
+    panelMuted: '#F2E9DE',
+    line: withAlpha('#30261F', '22'),
+    glow: '#D9A67E',
+    horizon: '#E5D5BF',
+    glassEdge: '#FFFDF9',
   },
   dark: {
-    text: '#F5F7FA',
-    textSoft: '#B1BAC5',
-    background: '#0B0D10',
-    canvas: '#101317',
-    card: '#15191D',
-    elevated: '#1B2025',
-    cardMuted: '#13171B',
-    muted: '#88919C',
-    border: '#2A3138',
-    borderStrong: '#49525B',
+    text: '#FAF2E6',
+    textSoft: '#CCBEB1',
+    background: '#181513',
+    canvas: '#1C1816',
+    card: '#292420',
+    elevated: '#322B26',
+    cardMuted: '#27211E',
+    muted: '#B6A597',
+    border: '#4E433B',
+    borderStrong: '#706054',
     tint: darkPrimary,
     primary: darkPrimary,
     primaryStrong: '#F0A271',
     primaryText: '#23150F',
-    accent: '#7C8A97',
+    accent: '#CEAB89',
     success: darkSuccess,
     successText: '#071811',
     warning: darkWarning,
     warningText: '#2C1F0C',
     danger: darkDanger,
     dangerText: '#2C1010',
-    icon: '#95A0AB',
-    tabIconDefault: '#707B86',
+    icon: '#C4B3A6',
+    tabIconDefault: '#B4A191',
     tabIconSelected: darkPrimary,
     overlay: withAlpha('#050608', '8C'),
     ring: withAlpha(darkPrimary, '2E'),
     successSurface: '#11221A',
     dangerSurface: '#291718',
     warningSurface: '#241C11',
-    primarySurface: '#2A1D16',
-    panel: '#171C20',
-    panelMuted: '#13171B',
-    line: withAlpha('#F5F7FA', '10'),
-    tabBar: withAlpha('#12161A', 'F4'),
+    primarySurface: '#423026',
+    panel: '#302923',
+    panelMuted: '#27211E',
+    line: withAlpha('#FAF2E6', '22'),
+    glow: '#523629',
+    horizon: '#292622',
+    glassEdge: '#746152',
   },
 };
 
@@ -163,10 +167,20 @@ export const Shadows: Record<'card' | 'hero', ViewStyle> = Platform.select({
     },
   },
   default: {
-    card: {},
-    hero: {},
+    card: { boxShadow: '0px 4px 14px rgba(54, 32, 17, 0.07)' },
+    hero: { boxShadow: '0px 8px 24px rgba(54, 32, 17, 0.12)' },
   },
 }) as Record<'card' | 'hero', ViewStyle>;
+
+export const ClockType: TextStyle = {
+  fontFamily: Fonts.rounded,
+  fontVariant: ['tabular-nums'],
+};
+
+export const Dock = {
+  height: 64,
+  bottom: (safeBottom: number) => Math.max(Spacing.sm, safeBottom),
+};
 
 export const TextPresets: Record<
   'eyebrow' | 'label' | 'body' | 'bodyLg' | 'title' | 'titleLg' | 'hero',

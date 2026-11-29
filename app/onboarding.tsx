@@ -1,11 +1,17 @@
+import { AppButton } from '@/components/ui/app-button';
+import { useColorScheme } from '@/hooks/use-color-scheme';
+import { useMaterialPreferences } from '@/providers/material-preferences';
+import { GlassBackdrop, GlassMaterial, GlassSurface } from '@/components/ui/glass-surface';
 import { Ionicons } from '@expo/vector-icons';
 import { useCameraPermissions } from 'expo-camera';
+import { LinearGradient } from 'expo-linear-gradient';
 import { Image } from 'expo-image';
 import { useRouter } from 'expo-router';
 import { StatusBar } from 'expo-status-bar';
 import { ReactNode, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import {
   AppState,
+  I18nManager,
   Linking,
   NativeScrollEvent,
   NativeSyntheticEvent,
@@ -17,15 +23,25 @@ import {
   useWindowDimensions,
   View,
 } from 'react-native';
+import Animated, {
+  cancelAnimation,
+  useAnimatedStyle,
+  useSharedValue,
+  withDelay,
+  withSpring,
+  withTiming,
+} from 'react-native-reanimated';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
-import { Fonts, Radius, Spacing } from '@/constants/theme';
+import { dockSpring, revealTiming } from '@/constants/motion';
+import { AppColors, Colors, Fonts, Radius, Spacing, getAppColors, withAlpha } from '@/constants/theme';
 import { trackAnalyticsEvent } from '@/lib/analytics';
 import {
   ExactAlarmAccessState,
   getExactAlarmAccessState,
   openExactAlarmSettingsAsync,
 } from '@/lib/exact-alarm-access';
+import { haptics } from '@/lib/haptics';
 import {
   getNotificationPermissionState,
   isNotificationPermissionEnabled,
@@ -43,26 +59,16 @@ import {
 type CameraPermissionState = 'granted' | 'denied' | 'undetermined';
 
 const STEPS: OnboardingStep[] = ['welcome', 'how', 'permissions'];
-const ONBOARDING_HERO_IMAGE = require('../assets/Onboarding_Screen.png');
-
-const palette = {
-  canvas: '#FBFAF7',
-  ink: '#151A25',
-  inkSoft: '#626B78',
-  muted: '#8B94A1',
-  navy: '#111827',
-  card: '#FFFFFF',
-  line: '#E8E2DA',
-  lineStrong: '#D8D0C7',
-  gold: '#C7A46D',
-  goldSoft: '#F4EDE2',
-  lilac: '#ECEBFF',
-  lilacInk: '#6973A6',
-  blueWash: '#F3F6FF',
-  green: '#3D9D70',
-  greenSoft: '#EBF7F0',
-  shadow: '#1F2937',
+const STEP_LABELS: Record<OnboardingStep, string> = {
+  welcome: 'Welcome',
+  how: 'How it works',
+  permissions: 'Permissions',
 };
+const STEP_SLOT_WIDTH = 24;
+const STEP_GAP = 8;
+const STEP_STRIDE = STEP_SLOT_WIDTH + STEP_GAP;
+const HOW_STEP_STAGGER_MS = 70;
+const ONBOARDING_HERO_IMAGE = require('../assets/Onboarding_Screen.png');
 
 const HOW_STEPS = [
   {
@@ -90,6 +96,8 @@ function getStepIndex(step: OnboardingStep) {
 }
 
 export default function OnboardingScreen() {
+  const { styles } = useOnboardingTheme();
+  const { reduceMotion } = useMaterialPreferences();
   const router = useRouter();
   const { width } = useWindowDimensions();
   const pagerRef = useRef<ScrollView | null>(null);
@@ -107,6 +115,34 @@ export default function OnboardingScreen() {
     : cameraPermission?.canAskAgain === false
       ? 'denied'
       : 'undetermined';
+  const isNotificationEnabled = isNotificationPermissionEnabled(notificationState);
+  const isCameraEnabled = cameraState === 'granted';
+  const prevNotificationEnabledRef = useRef<boolean | null>(null);
+  const prevCameraEnabledRef = useRef<boolean | null>(null);
+
+  useEffect(() => {
+    if (!isOnboardingReady) {
+      return;
+    }
+
+    if (prevNotificationEnabledRef.current === false && isNotificationEnabled) {
+      haptics.success();
+    }
+
+    prevNotificationEnabledRef.current = isNotificationEnabled;
+  }, [isNotificationEnabled, isOnboardingReady]);
+
+  useEffect(() => {
+    if (!isOnboardingReady || cameraPermission === null) {
+      return;
+    }
+
+    if (prevCameraEnabledRef.current === false && isCameraEnabled) {
+      haptics.success();
+    }
+
+    prevCameraEnabledRef.current = isCameraEnabled;
+  }, [cameraPermission, isCameraEnabled, isOnboardingReady]);
 
   const refreshNotificationPermission = useCallback(async () => {
     const [permissionState, exactState] = await Promise.all([
@@ -129,9 +165,9 @@ export default function OnboardingScreen() {
 
   const scrollPagerToStep = useCallback(
     (step: OnboardingStep, animated: boolean) => {
-      pagerRef.current?.scrollTo({ animated, x: getStepIndex(step) * width });
+      pagerRef.current?.scrollTo({ animated: animated && !reduceMotion, x: getStepIndex(step) * width });
     },
-    [width]
+    [reduceMotion, width]
   );
 
   const restorePagerPosition = useCallback(() => {
@@ -233,6 +269,9 @@ export default function OnboardingScreen() {
   }, []);
 
   const navigateToStep = useCallback((step: OnboardingStep) => {
+    if (step !== activeStepRef.current) {
+      haptics.selection();
+    }
     clearProgrammaticScrollTarget();
     programmaticScrollTargetRef.current = step;
     programmaticScrollClearTimerRef.current = setTimeout(() => {
@@ -258,6 +297,7 @@ export default function OnboardingScreen() {
       }
 
       if (nextStep && nextStep !== activeStepRef.current) {
+        haptics.selection();
         persistOnboardingStep(nextStep);
       }
     },
@@ -265,6 +305,7 @@ export default function OnboardingScreen() {
   );
 
   const handleContinueLocally = async () => {
+    haptics.success();
     await markOnboardingCompleted();
     await trackAnalyticsEvent('onboarding_completed', {
       cameraPermission: cameraState,
@@ -280,6 +321,7 @@ export default function OnboardingScreen() {
   };
 
   const handleOptionalSignIn = async () => {
+    haptics.success();
     await markOnboardingCompleted();
     await trackAnalyticsEvent('onboarding_completed', {
       cameraPermission: cameraState,
@@ -295,16 +337,19 @@ export default function OnboardingScreen() {
   };
 
   const handleOpenNotificationSettings = async () => {
+    haptics.selection();
     await markOnboardingReturningFromSettings();
     await openNotificationSettingsAsync().catch(() => null);
   };
 
   const handleOpenExactAlarmSettings = async () => {
+    haptics.selection();
     await markOnboardingReturningFromSettings();
     await openExactAlarmSettingsAsync().catch(() => false);
   };
 
   const handleOpenCameraSettings = async () => {
+    haptics.selection();
     await markOnboardingReturningFromSettings();
     await Linking.openSettings().catch(() => null);
   };
@@ -312,14 +357,16 @@ export default function OnboardingScreen() {
   if (!isOnboardingReady) {
     return (
       <SafeAreaView style={styles.safeArea}>
-        <StatusBar style="dark" />
+        <GlassBackdrop />
+        <StatusBar style="auto" />
       </SafeAreaView>
     );
   }
 
   return (
     <SafeAreaView style={styles.safeArea}>
-      <StatusBar style="dark" />
+      <GlassBackdrop />
+      <StatusBar style="auto" />
       <ScrollView
         bounces={false}
         contentContainerStyle={styles.pagerContent}
@@ -335,7 +382,11 @@ export default function OnboardingScreen() {
           onNext={() => navigateToStep('how')}
           onSkipIntro={() => navigateToStep('permissions')}
         />
-        <HowItWorksStep width={width} onNext={() => navigateToStep('permissions')} />
+        <HowItWorksStep
+          isActive={activeStep === 'how'}
+          onNext={() => navigateToStep('permissions')}
+          width={width}
+        />
         <PermissionsStep
           cameraState={cameraState}
           exactAlarmState={exactAlarmState}
@@ -348,13 +399,21 @@ export default function OnboardingScreen() {
           width={width}
         />
       </ScrollView>
+      <View style={styles.progressFooter}>
+        <PaginationDots activeStep={activeStep} onSelectStep={navigateToStep} />
+      </View>
     </SafeAreaView>
   );
 }
 
 function WelcomeStep({ onNext, onSkipIntro, width }: { onNext: () => void; onSkipIntro: () => void; width: number }) {
+  const { styles, colors } = useOnboardingTheme();
   return (
-    <View style={[styles.screen, { width }]}>
+    <ScrollView style={{ width }} contentContainerStyle={styles.screen} showsVerticalScrollIndicator={false}>
+      <View style={styles.wordmark}>
+        <Ionicons color={colors.primary} name="alarm-outline" size={18} />
+        <Text style={styles.brand}>Checkpoint Alarm</Text>
+      </View>
       <Header
         title={
           <>
@@ -365,54 +424,58 @@ function WelcomeStep({ onNext, onSkipIntro, width }: { onNext: () => void; onSki
       />
 
       <View style={styles.heroArt}>
-        <Image
-          accessibilityLabel="Illustration of a QR code, barcode, checkpoint pin, and shield on a winding path"
-          contentFit="cover"
-          contentPosition="center"
-          source={ONBOARDING_HERO_IMAGE}
-          style={styles.heroImage}
-        />
+        <GlassMaterial tone="primary" radius={Radius.xl} />
+        <View style={styles.artInset}>
+          <Image
+            accessibilityLabel="Illustration of a QR code, barcode, checkpoint pin, and shield on a winding path"
+            contentFit="cover"
+            contentPosition="center"
+            source={ONBOARDING_HERO_IMAGE}
+            style={StyleSheet.absoluteFill}
+          />
+          <LinearGradient
+            colors={[withAlpha(colors.glow, '48'), withAlpha(colors.glow, '10'), withAlpha(colors.glow, '6B')]}
+            pointerEvents="none"
+            style={StyleSheet.absoluteFill}
+          />
+        </View>
       </View>
 
       <View style={styles.actions}>
         <OnboardingButton icon="chevron-forward" label="Get Started" onPress={onNext} />
         <OnboardingButton label="Skip intro" onPress={onSkipIntro} variant="secondary" />
       </View>
-    </View>
+    </ScrollView>
   );
 }
 
 function HowItWorksStep({
+  isActive,
   onNext,
   width,
 }: {
+  isActive: boolean;
   onNext: () => void;
   width: number;
 }) {
+  const { styles } = useOnboardingTheme();
   return (
-    <View style={[styles.screen, styles.howScreen, { width }]}>
+    <ScrollView style={{ width }} contentContainerStyle={styles.screen} showsVerticalScrollIndicator={false}>
       <Header title="How it works" description="Three simple steps to follow through." />
 
-      <View style={styles.howList}>
-        {HOW_STEPS.map((step) => (
-          <View key={step.number} style={styles.howRow}>
-            <View style={styles.howIcon}>
-              {step.number === '3' ? <StepProofIcon /> : <Ionicons color={palette.navy} name={step.icon} size={43} />}
-            </View>
-            <View style={styles.rowCopy}>
-              <View style={styles.titleRow}>
-                <View style={styles.numberBadge}>
-                  <Text style={styles.numberText}>{step.number}</Text>
-                </View>
-                <Text style={styles.rowTitle}>{step.title}</Text>
-              </View>
-              <Text style={styles.rowDescription}>{step.description}</Text>
-            </View>
-          </View>
+      <GlassSurface material="sheet" style={styles.howList}>
+        {HOW_STEPS.map((step, index) => (
+          <HowStepCard
+            index={index}
+            isActive={isActive}
+            isLast={index === HOW_STEPS.length - 1}
+            key={step.number}
+            step={step}
+          />
         ))}
-      </View>
+      </GlassSurface>
 
-      <View style={styles.worksWithCard}>
+      <GlassSurface tone="muted" style={styles.worksWithCard}>
         <View>
           <Text style={styles.worksLabel}>Optional stricter check</Text>
           <Text style={styles.worksBody}>QR codes and barcodes</Text>
@@ -421,13 +484,69 @@ function HowItWorksStep({
           <MiniQr />
           <MiniBarcode />
         </View>
-      </View>
+      </GlassSurface>
 
       <View style={styles.actions}>
         <OnboardingButton icon="chevron-forward" label="Continue" onPress={onNext} />
-        <PaginationDots activeStep="how" />
       </View>
-    </View>
+    </ScrollView>
+  );
+}
+
+function HowStepCard({
+  index,
+  isActive,
+  isLast,
+  step,
+}: {
+  index: number;
+  isActive: boolean;
+  isLast: boolean;
+  step: (typeof HOW_STEPS)[number];
+}) {
+  const { styles, colors } = useOnboardingTheme();
+  const { reduceMotion } = useMaterialPreferences();
+  const entrance = useSharedValue(reduceMotion ? 1 : 0);
+  const hasEnteredRef = useRef(reduceMotion);
+
+  useEffect(() => {
+    if (reduceMotion) {
+      cancelAnimation(entrance);
+      hasEnteredRef.current = true;
+      entrance.set(1);
+      return;
+    }
+
+    if (!isActive || hasEnteredRef.current) {
+      return;
+    }
+
+    hasEnteredRef.current = true;
+    entrance.set(withDelay(index * HOW_STEP_STAGGER_MS, withTiming(1, revealTiming)));
+
+    return () => cancelAnimation(entrance);
+  }, [entrance, index, isActive, reduceMotion]);
+
+  const cardStyle = useAnimatedStyle(() => ({
+    opacity: entrance.get(),
+    transform: [{ translateY: (1 - entrance.get()) * 10 }],
+  }));
+
+  return (
+    <Animated.View style={[styles.howRow, isLast && styles.howRowLast, cardStyle]}>
+      <View style={styles.howIcon}>
+        {step.number === '3' ? <StepProofIcon /> : <Ionicons color={colors.primary} name={step.icon} size={43} />}
+      </View>
+      <View style={styles.rowCopy}>
+        <View style={styles.titleRow}>
+          <View style={styles.numberBadge}>
+            <Text style={styles.numberText}>{step.number}</Text>
+          </View>
+          <Text style={styles.rowTitle}>{step.title}</Text>
+        </View>
+        <Text style={styles.rowDescription}>{step.description}</Text>
+      </View>
+    </Animated.View>
   );
 }
 
@@ -452,6 +571,7 @@ function PermissionsStep({
   onOpenExactAlarmSettings: () => void;
   width: number;
 }) {
+  const { styles, colors } = useOnboardingTheme();
   const isNotificationEnabled = isNotificationPermissionEnabled(notificationState);
   const isCameraEnabled = cameraState === 'granted';
   const notificationDenied = notificationState === 'denied';
@@ -471,7 +591,7 @@ function PermissionsStep({
       : 'No account needed. Camera and notifications are requested only when you need them.';
 
   return (
-    <View style={[styles.screen, { width }]}>
+    <ScrollView style={{ width }} contentContainerStyle={styles.screen} showsVerticalScrollIndicator={false}>
       <Header
         title={
           <>
@@ -481,7 +601,7 @@ function PermissionsStep({
         description="Start without an account. Permissions are requested in context, not up front."
       />
 
-      <View style={styles.permissionList}>
+      <GlassSurface material="sheet" style={styles.permissionList}>
         <PermissionRow
           badge={notificationBadge}
           badgeTone={notificationDenied ? 'danger' : isNotificationEnabled && !exactTimingUnavailable ? 'success' : 'warning'}
@@ -514,14 +634,14 @@ function PermissionsStep({
         />
         <View style={styles.localCard}>
           <View style={styles.permissionIcon}>
-            <Ionicons color={palette.lilacInk} name="lock-closed" size={29} />
+            <Ionicons color={colors.primary} name="lock-closed" size={29} />
           </View>
           <View style={styles.rowCopy}>
             <Text style={styles.rowTitle}>Local-first by default</Text>
             <Text style={styles.rowDescription}>Your data stays on your device. You can sync later if you choose.</Text>
           </View>
         </View>
-      </View>
+      </GlassSurface>
 
       <View style={styles.actions}>
         <OnboardingButton
@@ -538,7 +658,7 @@ function PermissionsStep({
         />
         <View style={[styles.controlNote, notificationDenied || cameraDenied ? styles.requirementNote : null]}>
           <Ionicons
-            color={notificationDenied || cameraDenied ? palette.gold : palette.muted}
+            color={notificationDenied || cameraDenied ? colors.warning : colors.textSoft}
             name={notificationDenied || cameraDenied ? 'information-circle-outline' : 'shield-checkmark-outline'}
             size={18}
           />
@@ -551,7 +671,7 @@ function PermissionsStep({
           </Text>
         </View>
       </View>
-    </View>
+    </ScrollView>
   );
 }
 
@@ -562,6 +682,7 @@ function Header({
   description: string;
   title: ReactNode;
 }) {
+  const { styles } = useOnboardingTheme();
   return (
     <View style={styles.header}>
       <Text style={styles.title}>{title}</Text>
@@ -586,6 +707,7 @@ function PermissionRow({
   onPress?: () => void;
   title: string;
 }) {
+  const { styles, colors } = useOnboardingTheme();
   return (
     <Pressable
       accessibilityRole={onPress ? 'button' : undefined}
@@ -593,7 +715,7 @@ function PermissionRow({
       onPress={onPress}
       style={({ pressed }) => [styles.permissionRow, pressed ? styles.pressed : null]}>
       <View style={styles.permissionIcon}>
-        <Ionicons color={palette.lilacInk} name={icon} size={29} />
+        <Ionicons color={colors.primary} name={icon} size={29} />
       </View>
       <View style={styles.rowCopy}>
         <View style={styles.permissionTitleRow}>
@@ -606,67 +728,114 @@ function PermissionRow({
         </View>
         <Text style={styles.rowDescription}>{description}</Text>
       </View>
-      {onPress ? <Ionicons color={palette.muted} name="chevron-forward" size={18} /> : null}
+      {onPress ? <Ionicons color={colors.textSoft} name="chevron-forward" size={18} /> : null}
     </Pressable>
   );
 }
 
-function OnboardingButton({
-  disabled = false,
-  icon,
-  iconPosition = 'right',
-  label,
-  onPress,
-  variant = 'primary',
-}: {
-  disabled?: boolean;
+function OnboardingButton({ icon, iconPosition = 'right', label, onPress, variant = 'primary' }: {
   icon?: keyof typeof Ionicons.glyphMap;
   iconPosition?: 'left' | 'right';
   label: string;
   onPress: () => void;
   variant?: 'primary' | 'secondary';
 }) {
-  const isPrimary = variant === 'primary';
-
   return (
-    <Pressable
-      accessibilityRole="button"
-      accessibilityState={{ disabled }}
-      disabled={disabled}
+    <AppButton
+      haptic={false}
+      icon={icon}
+      label={label}
       onPress={onPress}
-      style={({ pressed }) => [
-        styles.button,
-        isPrimary ? styles.primaryButton : styles.secondaryButton,
-        disabled ? styles.disabledButton : null,
-        pressed && !disabled ? styles.pressed : null,
-      ]}>
-      {icon && iconPosition === 'left' ? (
-        <Ionicons color={isPrimary ? palette.card : palette.navy} name={icon} size={18} />
-      ) : null}
-      <Text style={[styles.buttonText, isPrimary ? styles.primaryText : styles.secondaryText]}>{label}</Text>
-      {icon && iconPosition === 'right' ? (
-        <Ionicons color={isPrimary ? palette.card : palette.navy} name={icon} size={18} />
-      ) : null}
-    </Pressable>
+      variant={variant}
+      style={{ flexDirection: iconPosition === 'right' ? 'row-reverse' : 'row' }}
+    />
   );
 }
 
-function PaginationDots({ activeStep }: { activeStep: OnboardingStep }) {
+function PaginationDots({
+  activeStep,
+  onSelectStep,
+}: {
+  activeStep: OnboardingStep;
+  onSelectStep: (step: OnboardingStep) => void;
+}) {
+  const { styles } = useOnboardingTheme();
+  const { reduceMotion } = useMaterialPreferences();
   const activeStepIndex = getStepIndex(activeStep);
+  const progress = useSharedValue(activeStepIndex);
+
+  useEffect(() => {
+    cancelAnimation(progress);
+    progress.set(reduceMotion ? activeStepIndex : withSpring(activeStepIndex, dockSpring));
+
+    return () => cancelAnimation(progress);
+  }, [activeStepIndex, progress, reduceMotion]);
+
+  const activePillStyle = useAnimatedStyle(() => {
+    const rtlSign = I18nManager.isRTL ? -1 : 1;
+    const translateX = progress.get() * STEP_STRIDE * rtlSign;
+    return {
+      transform: [{ translateX }],
+    };
+  });
 
   return (
-    <View accessibilityLabel={`Onboarding step ${activeStepIndex + 1} of ${STEPS.length}`} style={styles.dots}>
+    <View
+      accessibilityLabel={`Onboarding step ${activeStepIndex + 1} of ${STEPS.length}`}
+      accessibilityRole="tablist"
+      style={styles.dots}>
+      <Animated.View pointerEvents="none" style={[styles.activePill, activePillStyle]} />
       {STEPS.map((step, index) => (
-        <View
+        <PaginationStepDot
+          index={index}
+          isActive={index === activeStepIndex}
           key={step}
-          style={[styles.dot, index === activeStepIndex ? styles.dotActive : null]}
+          onPress={() => onSelectStep(step)}
+          progress={progress}
+          step={step}
         />
       ))}
     </View>
   );
 }
 
+function PaginationStepDot({
+  index,
+  isActive,
+  onPress,
+  progress,
+  step,
+}: {
+  index: number;
+  isActive: boolean;
+  onPress: () => void;
+  progress: ReturnType<typeof useSharedValue<number>>;
+  step: OnboardingStep;
+}) {
+  const { styles } = useOnboardingTheme();
+  const dotStyle = useAnimatedStyle(() => {
+    const distance = Math.min(1, Math.abs(progress.get() - index));
+    return {
+      opacity: 0.25 + distance * 0.65,
+      transform: [{ scale: 0.72 + distance * 0.28 }],
+    };
+  });
+
+  return (
+    <Pressable
+      accessibilityLabel={`Step ${index + 1}: ${STEP_LABELS[step]}`}
+      accessibilityRole="tab"
+      accessibilityState={{ selected: isActive }}
+      hitSlop={8}
+      onPress={onPress}
+      style={styles.dotSlot}>
+      <Animated.View style={[styles.dot, dotStyle]} />
+    </Pressable>
+  );
+}
+
 function StepProofIcon() {
+  const { styles } = useOnboardingTheme();
   return (
     <View style={styles.stepProofIcon}>
       <QrCodeGlyph variant="step" />
@@ -676,6 +845,7 @@ function StepProofIcon() {
 }
 
 function MiniQr() {
+  const { styles } = useOnboardingTheme();
   return (
     <View style={styles.miniQr}>
       <QrCodeGlyph variant="mini" />
@@ -684,6 +854,7 @@ function MiniQr() {
 }
 
 function MiniBarcode() {
+  const { styles } = useOnboardingTheme();
   return (
     <View style={styles.miniBarcode}>
       <BarcodeGlyph variant="mini" />
@@ -692,6 +863,7 @@ function MiniBarcode() {
 }
 
 function QrCodeGlyph({ variant }: { variant: 'mini' | 'step' }) {
+  const { styles } = useOnboardingTheme();
   const cellStyle = variant === 'step' ? styles.qrCellStep : styles.qrCellMini;
 
   return (
@@ -707,6 +879,7 @@ function QrCodeGlyph({ variant }: { variant: 'mini' | 'step' }) {
 }
 
 function BarcodeGlyph({ variant }: { variant: 'mini' | 'step' }) {
+  const { styles } = useOnboardingTheme();
   const bars = variant === 'step' ? STEP_BARCODE_BARS : MINI_BARCODE_BARS;
 
   return (
@@ -772,31 +945,39 @@ const MINI_BARCODE_BARS = [
   { height: 15, width: 1 },
 ] as const;
 
-const styles = StyleSheet.create({
+const createStyles = (colors: AppColors) => StyleSheet.create({
   safeArea: {
-    backgroundColor: palette.canvas,
+    backgroundColor: colors.canvas,
     flex: 1,
   },
   pagerContent: {
     flexGrow: 1,
   },
   screen: {
-    flex: 1,
+    flexGrow: 1,
+    width: '100%',
+    maxWidth: 560,
+    alignSelf: 'center',
     justifyContent: 'space-between',
-    paddingBottom: Spacing.lg,
-    paddingHorizontal: 26,
-    paddingTop: Spacing.xl,
+    gap: Spacing.lg,
+    padding: Spacing.xl,
+    paddingBottom: Spacing.md,
   },
-  howScreen: {
-    paddingBottom: Spacing.xxl,
+  progressFooter: {
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingBottom: Spacing.sm,
+    paddingTop: Spacing.xs,
   },
+  wordmark: { flexDirection: 'row', alignItems: 'center', gap: Spacing.sm, justifyContent: 'center' },
+  brand: { fontFamily: Fonts.rounded, color: colors.primary, fontWeight: '700', fontSize: 14 },
   header: {
     alignItems: 'center',
     gap: Spacing.sm,
     paddingTop: Spacing.md,
   },
   title: {
-    color: palette.ink,
+    color: colors.text,
     fontFamily: Fonts.serif,
     fontSize: 30,
     fontWeight: '800',
@@ -805,13 +986,13 @@ const styles = StyleSheet.create({
     textAlign: 'center',
   },
   rule: {
-    backgroundColor: palette.gold,
+    backgroundColor: colors.primary,
     borderRadius: Radius.pill,
     height: 2,
     width: 45,
   },
   subtitle: {
-    color: palette.inkSoft,
+    color: colors.textSoft,
     fontFamily: Fonts.sans,
     fontSize: 15,
     fontWeight: '500',
@@ -821,254 +1002,52 @@ const styles = StyleSheet.create({
   },
   heroArt: {
     alignItems: 'center',
-    backgroundColor: palette.canvas,
+    alignSelf: 'center',
+    aspectRatio: 1.12,
+    width: '100%',
+    maxWidth: 350,
+    borderRadius: Radius.xl,
+    overflow: 'hidden',
+    padding: 5,
+  },
+  artInset: {
     flex: 1,
-    justifyContent: 'center',
-    minHeight: 378,
-    marginHorizontal: -26,
+    alignSelf: 'stretch',
+    borderRadius: Radius.xl - 5,
     overflow: 'hidden',
   },
-  heroImage: {
-    height: '112%',
-    width: '116%',
-  },
-  heroGlow: {
-    backgroundColor: 'rgba(244, 237, 226, 0.82)',
-    borderRadius: 180,
-    height: 310,
-    position: 'absolute',
-    top: 58,
-    width: 340,
-  },
-  skyline: {
-    alignItems: 'flex-end',
-    bottom: 143,
-    flexDirection: 'row',
-    gap: 7,
-    justifyContent: 'center',
-    position: 'absolute',
-  },
-  tower: {
-    backgroundColor: '#B8BBC9',
-    borderTopLeftRadius: 7,
-    borderTopRightRadius: 7,
-    width: 14,
-  },
-  roadOuter: {
-    backgroundColor: '#ECE7E1',
-    borderColor: '#DFD7CE',
-    borderRadius: 130,
-    borderWidth: 1,
-    height: 154,
-    position: 'absolute',
-    right: -42,
-    top: 166,
-    transform: [{ rotate: '-17deg' }],
-    width: 326,
-  },
-  roadInner: {
-    backgroundColor: palette.canvas,
-    borderRadius: 110,
-    height: 102,
-    position: 'absolute',
-    right: -4,
-    top: 188,
-    transform: [{ rotate: '-17deg' }],
-    width: 258,
-  },
-  foregroundHill: {
-    backgroundColor: '#F2EEE8',
-    borderColor: '#E6DED5',
-    borderRadius: 160,
-    borderWidth: 1,
-    bottom: 18,
-    height: 145,
-    left: -84,
-    position: 'absolute',
-    transform: [{ rotate: '8deg' }],
-    width: 338,
-  },
-  leftPlant: {
-    bottom: 70,
-    flexDirection: 'row',
-    gap: 3,
-    left: 3,
-    position: 'absolute',
-  },
-  rightPlant: {
-    bottom: 86,
-    flexDirection: 'row',
-    gap: 3,
-    position: 'absolute',
-    right: 12,
-    transform: [{ scaleX: -1 }],
-  },
-  blade: {
-    backgroundColor: '#A3A997',
-    borderRadius: Radius.pill,
-    width: 8,
-  },
-  bladeTall: {
-    height: 48,
-    transform: [{ rotate: '5deg' }],
-  },
-  bladeLeft: {
-    height: 38,
-    marginTop: 11,
-    transform: [{ rotate: '-31deg' }],
-  },
-  bladeRight: {
-    height: 32,
-    marginTop: 17,
-    transform: [{ rotate: '31deg' }],
-  },
-  pinShadow: {
-    backgroundColor: 'rgba(34, 42, 54, 0.12)',
-    borderRadius: Radius.pill,
-    height: 14,
-    position: 'absolute',
-    top: 174,
-    width: 58,
-  },
-  pin: {
-    alignItems: 'center',
-    backgroundColor: palette.gold,
-    borderColor: palette.card,
-    borderRadius: 32,
-    borderWidth: 3,
-    height: 68,
-    justifyContent: 'center',
-    position: 'absolute',
-    top: 92,
-    transform: [{ rotate: '45deg' }],
-    width: 68,
-  },
-  pinInner: {
-    alignItems: 'center',
-    backgroundColor: '#D8BC89',
-    borderRadius: Radius.pill,
-    height: 44,
-    justifyContent: 'center',
-    transform: [{ rotate: '-45deg' }],
-    width: 44,
-  },
-  codeCard: {
-    alignItems: 'center',
-    backgroundColor: palette.card,
-    borderColor: palette.line,
-    borderRadius: 12,
-    borderWidth: 1,
-    bottom: 47,
-    gap: Spacing.sm,
-    padding: 14,
-    position: 'absolute',
-    shadowColor: palette.shadow,
-    shadowOffset: { height: 16, width: 0 },
-    shadowOpacity: 0.12,
-    shadowRadius: 20,
-    left: 71,
-    transform: [{ rotate: '-11deg' }],
-    width: 132,
-  },
-  qrGrid: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    gap: 3,
-    width: 82,
-  },
-  qrBit: {
-    backgroundColor: '#EEF0F3',
-    height: 13,
-    width: 13,
-  },
   qrBitOn: {
-    backgroundColor: palette.navy,
-  },
-  barcode: {
-    alignItems: 'flex-end',
-    flexDirection: 'row',
-    gap: 3,
-    height: 25,
-  },
-  bar: {
-    backgroundColor: palette.navy,
-    borderRadius: 1,
-    width: 3,
-  },
-  proofShield: {
-    alignItems: 'center',
-    backgroundColor: palette.navy,
-    borderColor: palette.card,
-    borderRadius: Radius.pill,
-    borderWidth: 3,
-    bottom: 72,
-    height: 49,
-    justifyContent: 'center',
-    position: 'absolute',
-    right: 76,
-    width: 49,
+    backgroundColor: colors.primary,
   },
   actions: {
     gap: Spacing.md,
-  },
-  button: {
-    alignItems: 'center',
-    borderRadius: 9,
-    borderWidth: 1,
-    flexDirection: 'row',
-    gap: Spacing.sm,
-    justifyContent: 'center',
-    minHeight: 55,
-    paddingHorizontal: Spacing.lg,
-  },
-  primaryButton: {
-    backgroundColor: palette.navy,
-    borderColor: palette.navy,
-  },
-  secondaryButton: {
-    backgroundColor: palette.card,
-    borderColor: palette.lineStrong,
   },
   pressed: {
     opacity: 0.86,
     transform: [{ scale: 0.995 }],
   },
-  disabledButton: {
-    opacity: 0.46,
-  },
-  buttonText: {
-    fontFamily: Fonts.rounded,
-    fontSize: 15,
-    fontWeight: '800',
-    lineHeight: 20,
-  },
-  primaryText: {
-    color: palette.card,
-  },
-  secondaryText: {
-    color: palette.navy,
-  },
   howList: {
-    gap: Spacing.md,
+    paddingHorizontal: Spacing.lg,
   },
   howRow: {
     alignItems: 'center',
-    backgroundColor: palette.card,
-    borderColor: palette.line,
-    borderRadius: 15,
-    borderWidth: 1,
+    borderBottomColor: colors.line,
+    borderBottomWidth: StyleSheet.hairlineWidth,
     flexDirection: 'row',
     gap: Spacing.lg,
-    minHeight: 118,
-    padding: Spacing.lg,
+    minHeight: 94,
+    paddingVertical: Spacing.md,
+  },
+  howRowLast: {
+    borderBottomWidth: 0,
   },
   howIcon: {
     alignItems: 'center',
-    backgroundColor: '#F4EFE8',
+    backgroundColor: colors.primarySurface,
     borderRadius: 17,
-    height: 82,
+    height: 58,
     justifyContent: 'center',
-    width: 82,
+    width: 58,
   },
   stepProofIcon: {
     alignItems: 'center',
@@ -1087,20 +1066,20 @@ const styles = StyleSheet.create({
   },
   numberBadge: {
     alignItems: 'center',
-    backgroundColor: palette.navy,
+    backgroundColor: colors.primary,
     borderRadius: Radius.pill,
     height: 24,
     justifyContent: 'center',
     width: 24,
   },
   numberText: {
-    color: palette.card,
+    color: colors.primaryText,
     fontFamily: Fonts.rounded,
     fontSize: 13,
     fontWeight: '800',
   },
   rowTitle: {
-    color: palette.ink,
+    color: colors.text,
     flex: 1,
     flexShrink: 1,
     fontFamily: Fonts.rounded,
@@ -1109,7 +1088,7 @@ const styles = StyleSheet.create({
     lineHeight: 20,
   },
   rowDescription: {
-    color: palette.inkSoft,
+    color: colors.textSoft,
     flexShrink: 1,
     fontFamily: Fonts.sans,
     fontSize: 13,
@@ -1118,23 +1097,20 @@ const styles = StyleSheet.create({
   },
   worksWithCard: {
     alignItems: 'center',
-    backgroundColor: '#F6F4F1',
-    borderColor: palette.line,
-    borderRadius: 14,
-    borderWidth: 1,
     flexDirection: 'row',
     justifyContent: 'space-between',
-    padding: Spacing.lg,
+    paddingVertical: Spacing.md,
+    paddingHorizontal: Spacing.lg,
   },
   worksLabel: {
-    color: palette.ink,
+    color: colors.text,
     fontFamily: Fonts.rounded,
     fontSize: 13,
     fontWeight: '800',
     lineHeight: 18,
   },
   worksBody: {
-    color: palette.inkSoft,
+    color: colors.textSoft,
     fontFamily: Fonts.sans,
     fontSize: 13,
     fontWeight: '600',
@@ -1147,8 +1123,8 @@ const styles = StyleSheet.create({
   },
   miniQr: {
     alignItems: 'center',
-    backgroundColor: palette.card,
-    borderColor: palette.line,
+    backgroundColor: colors.elevated,
+    borderColor: colors.border,
     borderRadius: 8,
     borderWidth: 1,
     height: 44,
@@ -1158,8 +1134,8 @@ const styles = StyleSheet.create({
   },
   miniBarcode: {
     alignItems: 'center',
-    backgroundColor: palette.card,
-    borderColor: palette.line,
+    backgroundColor: colors.elevated,
+    borderColor: colors.border,
     borderRadius: 8,
     borderWidth: 1,
     height: 44,
@@ -1184,7 +1160,7 @@ const styles = StyleSheet.create({
     width: 5.7,
   },
   qrCellMini: {
-    backgroundColor: palette.card,
+    backgroundColor: colors.elevated,
     height: 4,
     width: 4,
   },
@@ -1200,41 +1176,53 @@ const styles = StyleSheet.create({
     height: 28,
   },
   barcodeGlyphBar: {
-    backgroundColor: palette.navy,
+    backgroundColor: colors.primary,
     borderRadius: 1,
   },
   dots: {
     alignItems: 'center',
+    alignSelf: 'center',
     flexDirection: 'row',
-    gap: 7,
+    gap: STEP_GAP,
     justifyContent: 'center',
+    position: 'relative',
+  },
+  dotSlot: {
+    alignItems: 'center',
+    height: 24,
+    justifyContent: 'center',
+    width: STEP_SLOT_WIDTH,
   },
   dot: {
-    backgroundColor: '#D8D9DD',
+    backgroundColor: colors.borderStrong,
     borderRadius: Radius.pill,
-    height: 9,
-    width: 9,
+    height: 8,
+    width: 8,
   },
-  dotActive: {
-    backgroundColor: '#263A5E',
+  activePill: {
+    backgroundColor: colors.primary,
+    borderRadius: Radius.pill,
+    height: 8,
+    position: 'absolute',
+    start: 0,
+    top: 8,
+    width: STEP_SLOT_WIDTH,
   },
   permissionList: {
-    gap: Spacing.md,
+    paddingHorizontal: Spacing.lg,
   },
   permissionRow: {
     alignItems: 'center',
-    backgroundColor: palette.card,
-    borderColor: palette.line,
-    borderRadius: 15,
-    borderWidth: 1,
+    borderBottomColor: colors.line,
+    borderBottomWidth: StyleSheet.hairlineWidth,
     flexDirection: 'row',
     gap: Spacing.md,
     minHeight: 94,
-    padding: Spacing.md,
+    paddingVertical: Spacing.md,
   },
   permissionIcon: {
     alignItems: 'center',
-    backgroundColor: palette.lilac,
+    backgroundColor: colors.primarySurface,
     borderRadius: 13,
     height: 56,
     justifyContent: 'center',
@@ -1257,33 +1245,29 @@ const styles = StyleSheet.create({
     lineHeight: 13,
   },
   successBadge: {
-    backgroundColor: palette.greenSoft,
+    backgroundColor: colors.successSurface,
   },
   successBadgeText: {
-    color: palette.green,
+    color: colors.success,
   },
   warningBadge: {
-    backgroundColor: palette.goldSoft,
+    backgroundColor: colors.warningSurface,
   },
   warningBadgeText: {
-    color: '#8D6A25',
+    color: colors.warning,
   },
   dangerBadge: {
-    backgroundColor: '#FCE8E8',
+    backgroundColor: colors.dangerSurface,
   },
   dangerBadgeText: {
-    color: '#B42318',
+    color: colors.danger,
   },
   localCard: {
     alignItems: 'center',
-    backgroundColor: palette.blueWash,
-    borderColor: '#E4E8F5',
-    borderRadius: 15,
-    borderWidth: 1,
     flexDirection: 'row',
     gap: Spacing.md,
     minHeight: 87,
-    padding: Spacing.md,
+    paddingVertical: Spacing.md,
   },
   controlNote: {
     alignItems: 'center',
@@ -1296,7 +1280,7 @@ const styles = StyleSheet.create({
     alignItems: 'flex-start',
   },
   controlText: {
-    color: palette.inkSoft,
+    color: colors.textSoft,
     flexShrink: 1,
     fontFamily: Fonts.sans,
     fontSize: 12,
@@ -1305,7 +1289,14 @@ const styles = StyleSheet.create({
     textAlign: 'center',
   },
   requirementText: {
-    color: palette.ink,
+    color: colors.text,
     textAlign: 'left',
   },
 });
+
+const onboardingStyles = { light: createStyles(Colors.light), dark: createStyles(Colors.dark) };
+
+function useOnboardingTheme() {
+  const scheme = useColorScheme() ?? 'light';
+  return { styles: onboardingStyles[scheme], colors: getAppColors(scheme) };
+}

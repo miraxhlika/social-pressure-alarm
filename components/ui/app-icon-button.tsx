@@ -1,3 +1,4 @@
+import { GlassMaterial } from '@/components/ui/glass-surface';
 import { Ionicons } from '@expo/vector-icons';
 import { Pressable, StyleProp, StyleSheet, ViewStyle } from 'react-native';
 
@@ -39,12 +40,13 @@ export function AppIconButton({
         styles.base,
         size === 'compact' && styles.compact,
         {
-          backgroundColor: isGhost ? 'transparent' : isDanger ? colors.dangerSurface : colors.elevated,
+          backgroundColor: 'transparent',
           borderColor: isGhost ? 'transparent' : isDanger ? colors.danger : colors.line,
         },
         pressed && styles.pressed,
         style,
       ]}>
+      {!isGhost && <GlassMaterial material="control" radius={Radius.md} tone={isDanger ? 'danger' : 'default'} />}
       <Ionicons
         color={isDanger ? colors.danger : isGhost ? colors.textSoft : colors.text}
         name={icon}

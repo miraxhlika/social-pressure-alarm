@@ -1,3 +1,4 @@
+import { GlassSurface } from '@/components/ui/glass-surface';
 import { Ionicons } from '@expo/vector-icons';
 import {
   createContext,
@@ -9,17 +10,26 @@ import {
   useState,
 } from 'react';
 import {
-  Animated,
-  Easing,
   Modal,
   Pressable,
   StyleSheet,
   Text,
   View,
 } from 'react-native';
+import Animated, {
+  interpolate,
+  useAnimatedStyle,
+  useSharedValue,
+  withSpring,
+  withTiming,
+} from 'react-native-reanimated';
+import { scheduleOnRN } from 'react-native-worklets';
 
-import { Fonts, Radius, Shadows, Spacing, TextPresets, getAppColors } from '@/constants/theme';
+import { dialogExitTiming, dialogSpring } from '@/constants/motion';
+import { Fonts, Radius, Spacing, TextPresets, getAppColors } from '@/constants/theme';
 import { useColorScheme } from '@/hooks/use-color-scheme';
+import { haptics } from '@/lib/haptics';
+import { useMaterialPreferences } from '@/providers/material-preferences';
 
 type DialogTone = 'primary' | 'danger' | 'warning';
 
@@ -53,30 +63,40 @@ const AppDialogContext = createContext<AppDialogContextValue | null>(null);
 
 export function AppDialogProvider({ children }: { children: ReactNode }) {
   const colors = getAppColors(useColorScheme());
+  const { reduceMotion } = useMaterialPreferences();
   const [dialog, setDialog] = useState<ActiveDialog | null>(null);
+  const [isVisible, setIsVisible] = useState(false);
   const resolveRef = useRef<((confirmed: boolean) => void) | null>(null);
   const isClosingRef = useRef(false);
-  const backdropOpacity = useRef(new Animated.Value(0)).current;
-  const cardOpacity = useRef(new Animated.Value(0)).current;
-  const cardScale = useRef(new Animated.Value(0.94)).current;
-  const cardTranslateY = useRef(new Animated.Value(18)).current;
+  const isVisibleRef = useRef(false);
+  const progress = useSharedValue(0);
+
+  const openDialog = useCallback((nextDialog: ActiveDialog) => {
+    isClosingRef.current = false;
+    isVisibleRef.current = true;
+    setDialog(nextDialog);
+    setIsVisible(true);
+    if (nextDialog.tone === 'danger' || nextDialog.tone === 'warning') {
+      haptics.warning();
+    } else {
+      haptics.tap();
+    }
+  }, []);
 
   const confirm = useCallback((options: ConfirmDialogOptions) => {
     resolveRef.current?.(false);
     resolveRef.current = null;
-    isClosingRef.current = false;
-    setDialog({ ...options, mode: 'confirm' });
+    openDialog({ ...options, mode: 'confirm' });
 
     return new Promise<boolean>((resolve) => {
       resolveRef.current = resolve;
     });
-  }, []);
+  }, [openDialog]);
 
   const alert = useCallback((options: AlertDialogOptions) => {
     resolveRef.current?.(false);
     resolveRef.current = null;
-    isClosingRef.current = false;
-    setDialog({
+    openDialog({
       ...options,
       confirmLabel: options.dismissLabel ?? 'Got it',
       mode: 'alert',
@@ -85,6 +105,12 @@ export function AppDialogProvider({ children }: { children: ReactNode }) {
     return new Promise<void>((resolve) => {
       resolveRef.current = () => resolve();
     });
+  }, [openDialog]);
+
+  const finishClose = useCallback(() => {
+    if (!isVisibleRef.current) {
+      setDialog(null);
+    }
   }, []);
 
   const dismiss = useCallback((confirmed: boolean) => {
@@ -93,79 +119,68 @@ export function AppDialogProvider({ children }: { children: ReactNode }) {
     }
 
     isClosingRef.current = true;
-    Animated.parallel([
-      Animated.timing(backdropOpacity, {
-        duration: 170,
-        easing: Easing.in(Easing.cubic),
-        toValue: 0,
-        useNativeDriver: true,
-      }),
-      Animated.timing(cardOpacity, {
-        duration: 150,
-        easing: Easing.in(Easing.cubic),
-        toValue: 0,
-        useNativeDriver: true,
-      }),
-      Animated.timing(cardScale, {
-        duration: 170,
-        easing: Easing.in(Easing.cubic),
-        toValue: 0.97,
-        useNativeDriver: true,
-      }),
-    ]).start(() => {
-      const resolve = resolveRef.current;
-      resolveRef.current = null;
+    isVisibleRef.current = false;
+    if (confirmed) {
+      haptics.tap();
+    } else {
+      haptics.selection();
+    }
+    const resolve = resolveRef.current;
+    resolveRef.current = null;
+    setIsVisible(false);
+    if (reduceMotion) {
+      progress.set(0);
       setDialog(null);
-      isClosingRef.current = false;
-      resolve?.(confirmed);
-    });
-  }, [backdropOpacity, cardOpacity, cardScale]);
+    }
+    resolve?.(confirmed);
+  }, [progress, reduceMotion]);
 
   useEffect(() => {
     if (!dialog) {
       return;
     }
 
-    backdropOpacity.setValue(0);
-    cardOpacity.setValue(0);
-    cardScale.setValue(0.94);
-    cardTranslateY.setValue(18);
+    if (reduceMotion) {
+      progress.set(isVisible ? 1 : 0);
+      if (!isVisible) {
+        setDialog(null);
+      }
+      return;
+    }
 
-    Animated.parallel([
-      Animated.timing(backdropOpacity, {
-        duration: 220,
-        easing: Easing.out(Easing.cubic),
-        toValue: 1,
-        useNativeDriver: true,
-      }),
-      Animated.timing(cardOpacity, {
-        duration: 200,
-        easing: Easing.out(Easing.cubic),
-        toValue: 1,
-        useNativeDriver: true,
-      }),
-      Animated.spring(cardScale, {
-        damping: 18,
-        mass: 0.7,
-        stiffness: 230,
-        toValue: 1,
-        useNativeDriver: true,
-      }),
-      Animated.spring(cardTranslateY, {
-        damping: 19,
-        mass: 0.75,
-        stiffness: 220,
-        toValue: 0,
-        useNativeDriver: true,
-      }),
-    ]).start();
-  }, [backdropOpacity, cardOpacity, cardScale, cardTranslateY, dialog]);
+    if (isVisible) {
+      progress.set(0);
+      progress.set(withSpring(1, dialogSpring));
+      return;
+    }
+
+    progress.set(withTiming(0, dialogExitTiming, (finished) => {
+      if (finished) {
+        scheduleOnRN(finishClose);
+      }
+    }));
+  }, [dialog, finishClose, isVisible, progress, reduceMotion]);
 
   useEffect(() => {
     return () => {
       resolveRef.current?.(false);
     };
   }, []);
+
+  const backdropStyle = useAnimatedStyle(() => ({
+    opacity: progress.get(),
+  }));
+
+  const cardStyle = useAnimatedStyle(() => {
+    const value = progress.get();
+    return {
+      opacity: interpolate(value, [0, 0.35, 1], [0, 1, 1]),
+      transform: [
+        { translateY: reduceMotion ? 0 : interpolate(value, [0, 1], [12, 0]) },
+        { scale: reduceMotion ? 1 : interpolate(value, [0, 1], [0.94, 1]) },
+      ],
+    };
+  });
 
   const tone = dialog?.tone ?? 'primary';
   const toneColor = tone === 'danger' ? colors.danger : tone === 'warning' ? colors.warning : colors.primary;
@@ -188,8 +203,8 @@ export function AppDialogProvider({ children }: { children: ReactNode }) {
               StyleSheet.absoluteFill,
               {
                 backgroundColor: colors.overlay,
-                opacity: backdropOpacity,
               },
+              backdropStyle,
             ]}>
             <Pressable
               accessibilityLabel="Dismiss dialog"
@@ -200,63 +215,54 @@ export function AppDialogProvider({ children }: { children: ReactNode }) {
           </Animated.View>
 
           {dialog ? (
-            <Animated.View
-              accessibilityViewIsModal
-              style={[
-                styles.dialog,
-                Shadows.hero,
-                {
-                  backgroundColor: colors.elevated,
-                  borderColor: colors.border,
-                  opacity: cardOpacity,
-                  transform: [{ translateY: cardTranslateY }, { scale: cardScale }],
-                },
-              ]}>
-              <View style={[styles.iconBadge, { backgroundColor: toneSurface }]}>
-                <Ionicons
-                  color={toneColor}
-                  name={dialog.icon ?? (tone === 'danger' ? 'alert-circle-outline' : 'sparkles-outline')}
-                  size={26}
-                />
-              </View>
+            <Animated.View style={[styles.dialogWrap, cardStyle]}>
+              <GlassSurface accessibilityViewIsModal material="sheet" style={styles.dialog}>
+                <View style={[styles.iconBadge, { backgroundColor: toneSurface }]}>
+                  <Ionicons
+                    color={toneColor}
+                    name={dialog.icon ?? (tone === 'danger' ? 'alert-circle-outline' : 'sparkles-outline')}
+                    size={26}
+                  />
+                </View>
 
-              <View style={styles.copy}>
-                <Text accessibilityRole="header" style={[styles.title, { color: colors.text }]}>
-                  {dialog.title}
-                </Text>
-                <Text style={[styles.description, { color: colors.textSoft }]}>{dialog.description}</Text>
-              </View>
+                <View style={styles.copy}>
+                  <Text accessibilityRole="header" style={[styles.title, { color: colors.text }]}>
+                    {dialog.title}
+                  </Text>
+                  <Text style={[styles.description, { color: colors.textSoft }]}>{dialog.description}</Text>
+                </View>
 
-              <View style={styles.actions}>
-                <Pressable
-                  accessibilityRole="button"
-                  onPress={() => dismiss(true)}
-                  style={({ pressed }) => [
-                    styles.actionButton,
-                    {
-                      backgroundColor: toneColor,
-                      borderColor: toneColor,
-                    },
-                    pressed && styles.pressed,
-                  ]}>
-                  <Text style={[styles.confirmLabel, { color: confirmTextColor }]}>{dialog.confirmLabel}</Text>
-                </Pressable>
-                {dialog.mode === 'confirm' ? (
+                <View style={styles.actions}>
                   <Pressable
                     accessibilityRole="button"
-                    onPress={() => dismiss(false)}
+                    onPress={() => dismiss(true)}
                     style={({ pressed }) => [
                       styles.actionButton,
                       {
-                        backgroundColor: colors.panelMuted,
-                        borderColor: colors.line,
+                        backgroundColor: toneColor,
+                        borderColor: toneColor,
                       },
                       pressed && styles.pressed,
                     ]}>
-                    <Text style={[styles.cancelLabel, { color: colors.text }]}>{dialog.cancelLabel ?? 'Cancel'}</Text>
+                    <Text style={[styles.confirmLabel, { color: confirmTextColor }]}>{dialog.confirmLabel}</Text>
                   </Pressable>
-                ) : null}
-              </View>
+                  {dialog.mode === 'confirm' ? (
+                    <Pressable
+                      accessibilityRole="button"
+                      onPress={() => dismiss(false)}
+                      style={({ pressed }) => [
+                        styles.actionButton,
+                        {
+                          backgroundColor: colors.panelMuted,
+                          borderColor: colors.line,
+                        },
+                        pressed && styles.pressed,
+                      ]}>
+                      <Text style={[styles.cancelLabel, { color: colors.text }]}>{dialog.cancelLabel ?? 'Cancel'}</Text>
+                    </Pressable>
+                  ) : null}
+                </View>
+              </GlassSurface>
             </Animated.View>
           ) : null}
         </View>
@@ -282,12 +288,14 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     padding: Spacing.xl,
   },
+  dialogWrap: {
+    maxWidth: 390,
+    width: '100%',
+  },
   dialog: {
     alignItems: 'center',
     borderRadius: Radius.xl,
-    borderWidth: 1,
     gap: Spacing.xl,
-    maxWidth: 390,
     padding: Spacing.xl,
     width: '100%',
   },

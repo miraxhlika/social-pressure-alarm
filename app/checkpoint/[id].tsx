@@ -1,3 +1,4 @@
+import { GlassSurface } from '@/components/ui/glass-surface';
 import { Ionicons } from '@expo/vector-icons';
 import { useCallback, useMemo, useRef, useState } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
@@ -13,14 +14,13 @@ import {
 } from '@/components/ui/flow-visuals';
 import { LoadingBlock } from '@/components/ui/loading-block';
 import { StatusPill } from '@/components/ui/status-pill';
-import { Fonts, Radius, Spacing, TextPresets, getAppColors } from '@/constants/theme';
+import { ClockType, Fonts, Radius, Spacing, TextPresets, getAppColors } from '@/constants/theme';
 import { useColorScheme } from '@/hooks/use-color-scheme';
 import {
   ALARM_RUNTIME_CACHE_MAX_AGE_MS,
   deleteAlarm,
   formatAlarmRuntimeTime,
   formatAlarmTime,
-  formatRepeatSchedule,
   getAlarmPhase,
   getCachedHydratedAlarmStoreForScope,
   hydrateAlarmRuntimeForCurrentUser,
@@ -28,6 +28,7 @@ import {
   updateAlarm,
 } from '@/lib/alarms';
 import { formatGracePeriodLabel, getUseCaseLabel } from '@/lib/checkpoint-templates';
+import { haptics } from '@/lib/haptics';
 import { getProgressSummary, ProgressSummary } from '@/lib/progress';
 import { getCheckpointSocialDescription } from '@/lib/social/settings';
 import { GUEST_STORAGE_SCOPE } from '@/lib/storage';
@@ -85,11 +86,16 @@ function getPhaseCopy(alarm: Alarm | null) {
 
   switch (phase) {
     case 'ringing':
-      return { label: 'Scan now', tone: 'warning' as const };
+      return {
+        label: alarm.completionMethod === 'scan' ? 'Scan now' : 'Check in now',
+        tone: 'warning' as const,
+      };
     case 'missed':
       return { label: 'Missed', tone: 'danger' as const };
     case 'inactive':
-      return { label: 'Paused', tone: 'default' as const };
+      return alarm.lastOutcome === 'confirmed'
+        ? { label: 'Cleared', tone: 'success' as const }
+        : { label: 'Paused', tone: 'default' as const };
     case 'scheduled':
       return { label: 'Scheduled', tone: 'primary' as const };
     default:
@@ -234,6 +240,14 @@ export default function CheckpointDetailsScreen() {
   const proofCodeLabel = proofCodeType === 'barcode' ? 'Barcode' : 'QR Code';
   const attemptCount = state.successes.length + state.failures.length;
   const clearRateValue = attemptCount === 0 ? 0 : Math.round((state.successes.length / attemptCount) * 100);
+  const averageClearSeconds = useMemo(() => {
+    if (state.successes.length === 0) {
+      return null;
+    }
+
+    const totalSeconds = state.successes.reduce((sum, entry) => sum + entry.timeToScanSeconds, 0);
+    return Math.round(totalSeconds / state.successes.length);
+  }, [state.successes]);
   const alarmPhase = alarm ? getAlarmPhase(alarm) : 'unscheduled';
 
   const handlePause = useCallback(async () => {
@@ -261,6 +275,7 @@ export default function CheckpointDetailsScreen() {
       notificationStrategyKey: undefined,
       scheduledFor: undefined,
     });
+    haptics.success();
     await loadDetails();
   }, [alarm, confirm, loadDetails]);
 
@@ -281,6 +296,7 @@ export default function CheckpointDetailsScreen() {
       return;
     }
 
+    haptics.warning();
     await deleteAlarm(alarm.id);
     router.replace('/(tabs)/alarms');
   }, [alarm, confirm, router]);
@@ -291,6 +307,7 @@ export default function CheckpointDetailsScreen() {
         return;
       }
 
+      haptics.selection();
       router.push({
         pathname: '/create',
         params: {
@@ -309,8 +326,11 @@ export default function CheckpointDetailsScreen() {
       return;
     }
 
+    haptics.tap();
+
     try {
       await rescheduleAlarm(alarm);
+      haptics.success();
       await loadDetails();
     } catch (error) {
       await alert({
@@ -324,7 +344,7 @@ export default function CheckpointDetailsScreen() {
 
   if (isLoading && !alarm) {
     return (
-      <AppScreen backgroundColor={colors.elevated} contentStyle={styles.screenContent}>
+      <AppScreen contentStyle={styles.screenContent}>
         <LoadingBlock
           description="Fetching schedule, setup, and history."
           layout="detail"
@@ -336,7 +356,7 @@ export default function CheckpointDetailsScreen() {
 
   if (loadError) {
     return (
-      <AppScreen backgroundColor={colors.elevated} contentStyle={styles.screenContent}>
+      <AppScreen contentStyle={styles.screenContent}>
         <FlowTopBar
           leftAccessibilityLabel="Go back"
           leftIcon="chevron-back"
@@ -356,7 +376,7 @@ export default function CheckpointDetailsScreen() {
 
   if (!alarm) {
     return (
-      <AppScreen backgroundColor={colors.elevated} contentStyle={styles.screenContent}>
+      <AppScreen contentStyle={styles.screenContent}>
         <FlowTopBar
           leftAccessibilityLabel="Go back"
           leftIcon="chevron-back"
@@ -375,19 +395,20 @@ export default function CheckpointDetailsScreen() {
   }
 
   return (
-    <AppScreen backgroundColor={colors.elevated} contentStyle={styles.screenContent}>
+    <AppScreen contentStyle={styles.screenContent}>
       <FlowTopBar
         leftAccessibilityLabel="Go back"
         leftIcon="chevron-back"
         onLeftPress={() => router.back()}
         onRightPress={() => handleEdit()}
         rightAccessibilityLabel="Edit checkpoint"
+        rightHaptic="none"
         rightIcon="create-outline"
         subtitle={getUseCaseLabel(alarm.useCaseType)}
         title={alarm.label}
       />
 
-      <View style={[styles.heroPanel, { backgroundColor: colors.panelMuted }]}>
+      <GlassSurface tone="primary" style={styles.heroPanel}>
         <View style={styles.heroHeader}>
           <Text style={[styles.heroCategory, { color: colors.textSoft }]}>{getHeroCategory(alarmPhase)}</Text>
           <StatusPill label={phase.label} tone={phase.tone} />
@@ -396,30 +417,38 @@ export default function CheckpointDetailsScreen() {
         <View style={styles.heroMeta}>
           <Ionicons color={colors.primary} name="repeat-outline" size={15} />
           <Text style={[styles.heroMetaText, { color: colors.textSoft }]}>
-            {formatRepeatSchedule(alarm.repeatSchedule)} · {formatGracePeriodLabel(alarm.gracePeriodSeconds)} to complete
+            {formatScheduleLine(alarm)}
+          </Text>
+        </View>
+        <View style={styles.heroMeta}>
+          <Ionicons color={colors.primary} name="hourglass-outline" size={15} />
+          <Text style={[styles.heroMetaText, { color: colors.textSoft }]}>
+            Finish within {formatGracePeriodLabel(alarm.gracePeriodSeconds)}
           </Text>
         </View>
         {alarmPhase === 'ringing' || alarmPhase === 'missed' || alarmPhase === 'inactive' ? (
           <Pressable
             accessibilityRole="button"
-            onPress={alarmPhase === 'ringing' ? () => router.push(`/ringing?alarmId=${alarm.id}`) : handleReschedule}
-            style={({ pressed }) => [styles.primaryAction, { backgroundColor: colors.text }, pressed && styles.pressed]}>
-            <Text style={[styles.primaryActionText, { color: colors.elevated }]}>
+            onPress={
+              alarmPhase === 'ringing'
+                ? () => {
+                    haptics.tap();
+                    router.push(`/ringing?alarmId=${alarm.id}`);
+                  }
+                : handleReschedule
+            }
+            style={({ pressed }) => [styles.primaryAction, { backgroundColor: colors.primary }, pressed && styles.pressed]}>
+            <Text style={[styles.primaryActionText, { color: colors.primaryText }]}>
               {alarmPhase === 'ringing' ? 'Open live run' : alarmPhase === 'missed' ? 'Reschedule' : 'Resume checkpoint'}
             </Text>
-            <Ionicons color={colors.elevated} name="arrow-forward" size={16} />
+            <Ionicons color={colors.primaryText} name="arrow-forward" size={16} />
           </Pressable>
         ) : null}
-      </View>
+      </GlassSurface>
 
       <View style={styles.section}>
         <Text style={[styles.sectionTitle, { color: colors.text }]}>Setup</Text>
-        <View style={[styles.setupPanel, { backgroundColor: colors.panelMuted }]}>
-          <SetupRow
-            icon="calendar-outline"
-            label="Schedule"
-            value={formatScheduleLine(alarm)}
-          />
+        <GlassSurface style={styles.setupPanel}>
           <SetupRow
             icon={alarm.completionMethod === 'scan' ? 'qr-code-outline' : 'checkmark-done-outline'}
             label="Finish by"
@@ -442,28 +471,50 @@ export default function CheckpointDetailsScreen() {
             showDivider={false}
             value={getCheckpointSocialDescription(alarm.socialSettings)}
           />
-        </View>
+        </GlassSurface>
       </View>
 
       <View style={styles.section}>
         <Text style={[styles.sectionTitle, { color: colors.text }]}>Results</Text>
-        <View style={[styles.reliabilityPanel, { backgroundColor: colors.panelMuted }]}>
+        <GlassSurface style={styles.reliabilityPanel}>
           <View style={styles.reliabilityHeader}>
             <View>
               <Text style={[styles.reliabilityValue, { color: colors.text }]}>{clearRateValue}%</Text>
-              <Text style={[styles.reliabilityTitle, { color: colors.textSoft }]}>completion rate</Text>
+              <Text style={[styles.reliabilityTitle, { color: colors.textSoft }]}>Reliability</Text>
             </View>
             <Text style={[styles.resultCount, { color: colors.textSoft }]}>
               {state.successes.length} of {attemptCount} completed
             </Text>
           </View>
           <FlowProgressBar progress={clearRateValue / 100} tone="success" />
+          <View style={[styles.resultsStatRow, { borderTopColor: colors.line }]}>
+            <View style={styles.resultsStatCell}>
+              <Text style={[styles.resultsStatLabel, { color: colors.textSoft }]}>Streak</Text>
+              <Text style={[styles.resultsStatValue, { color: colors.text }]}>
+                {state.currentStreak}
+              </Text>
+              <Text style={[styles.resultsStatSublabel, { color: colors.textSoft }]}>
+                Best {state.longestStreak}
+              </Text>
+            </View>
+            {averageClearSeconds !== null ? (
+              <View style={[styles.resultsStatCell, styles.resultsStatDivider, { borderLeftColor: colors.line }]}>
+                <Text style={[styles.resultsStatLabel, { color: colors.textSoft }]}>Avg clear speed</Text>
+                <Text style={[styles.resultsStatValue, { color: colors.text }]}>
+                  {averageClearSeconds}s
+                </Text>
+                <Text style={[styles.resultsStatSublabel, { color: colors.textSoft }]}>
+                  {state.successes.length === 1 ? '1 clear' : `${state.successes.length} clears`}
+                </Text>
+              </View>
+            ) : null}
+          </View>
           <Text style={[styles.progressHelper, { color: colors.textSoft }]}>
             {attemptCount === 0
               ? 'Results will appear after the first run.'
               : `${state.failures.length} missed · based on this checkpoint only`}
           </Text>
-        </View>
+        </GlassSurface>
       </View>
 
       {alarm.notes ? (
@@ -475,7 +526,7 @@ export default function CheckpointDetailsScreen() {
 
       <View style={styles.optionsSection}>
         <Text style={[styles.sectionTitle, { color: colors.text }]}>Manage checkpoint</Text>
-        <View style={[styles.optionsPanel, { backgroundColor: colors.panelMuted, borderColor: colors.line }]}>
+        <GlassSurface style={styles.optionsPanel}>
           {alarm.isActive ? (
             <DetailActionRow
               accessibilityHint="Stops scheduled runs until resumed"
@@ -494,7 +545,7 @@ export default function CheckpointDetailsScreen() {
             label="Delete checkpoint"
             onPress={handleDelete}
           />
-        </View>
+        </GlassSurface>
       </View>
     </AppScreen>
   );
@@ -551,7 +602,10 @@ function DetailActionRow({
       accessibilityHint={accessibilityHint}
       accessibilityLabel={label}
       accessibilityRole="button"
-      onPress={onPress}
+      onPress={() => {
+        haptics.selection();
+        onPress();
+      }}
       style={({ pressed }) => [
         styles.detailActionRow,
         showDivider && { borderBottomColor: colors.line, borderBottomWidth: 1 },
@@ -588,11 +642,11 @@ const styles = StyleSheet.create({
   },
   heroCategory: {
     ...TextPresets.eyebrow,
-    fontSize: 10,
-    lineHeight: 14,
+    fontSize: 11,
+    lineHeight: 15,
   },
   heroTime: {
-    fontFamily: Fonts.rounded,
+    ...ClockType,
     fontSize: 40,
     fontWeight: '800',
     letterSpacing: -1,
@@ -605,6 +659,7 @@ const styles = StyleSheet.create({
   },
   heroMetaText: {
     ...TextPresets.body,
+    ...ClockType,
     fontSize: 12,
     lineHeight: 17,
   },
@@ -738,7 +793,7 @@ const styles = StyleSheet.create({
     lineHeight: 15,
   },
   reliabilityValue: {
-    fontFamily: Fonts.rounded,
+    ...ClockType,
     fontSize: 24,
     fontWeight: '800',
     letterSpacing: -0.5,
@@ -766,8 +821,43 @@ const styles = StyleSheet.create({
   },
   resultCount: {
     ...TextPresets.label,
+    ...ClockType,
     fontSize: 12,
     lineHeight: 16,
+  },
+  resultsStatRow: {
+    borderTopWidth: StyleSheet.hairlineWidth,
+    flexDirection: 'row',
+    marginTop: 2,
+    paddingTop: Spacing.sm,
+  },
+  resultsStatCell: {
+    flex: 1,
+    gap: 2,
+    minWidth: 0,
+  },
+  resultsStatDivider: {
+    borderLeftWidth: StyleSheet.hairlineWidth,
+    paddingLeft: Spacing.md,
+  },
+  resultsStatLabel: {
+    ...TextPresets.body,
+    fontSize: 11,
+    lineHeight: 15,
+  },
+  resultsStatValue: {
+    ...ClockType,
+    fontFamily: Fonts.rounded,
+    fontSize: 19,
+    fontWeight: '800',
+    letterSpacing: -0.4,
+    lineHeight: 23,
+  },
+  resultsStatSublabel: {
+    ...TextPresets.body,
+    ...ClockType,
+    fontSize: 11,
+    lineHeight: 15,
   },
   notesPanel: {
     gap: 6,

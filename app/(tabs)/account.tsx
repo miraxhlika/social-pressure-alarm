@@ -1,9 +1,11 @@
-import { type ReactNode, useCallback, useEffect, useRef, useState } from 'react';
+import { GlassSurface } from '@/components/ui/glass-surface';
+import { type ReactNode, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { Ionicons } from '@expo/vector-icons';
 import { useCameraPermissions } from 'expo-camera';
 import type { User } from '@supabase/supabase-js';
 import { useRouter } from 'expo-router';
-import { Animated, AppState, Easing, Linking, Platform, Pressable, Share, StyleSheet, Switch, Text, View } from 'react-native';
+import { AppState, I18nManager, Linking, Platform, Pressable, Share, StyleSheet, Switch, Text, View } from 'react-native';
+import Animated, { useAnimatedStyle, useSharedValue, withTiming } from 'react-native-reanimated';
 
 import { AppButton } from '@/components/ui/app-button';
 import { AppCard } from '@/components/ui/app-card';
@@ -13,6 +15,7 @@ import { FlowTopBar } from '@/components/ui/flow-primitives';
 import { LoadingBlock } from '@/components/ui/loading-block';
 import { StateCard } from '@/components/ui/state-card';
 import { StatusPill } from '@/components/ui/status-pill';
+import { disclosureCloseTiming, disclosureOpenTiming } from '@/constants/motion';
 import { Fonts, Radius, Spacing, TextPresets, Type, getAppColors } from '@/constants/theme';
 import { useColorScheme } from '@/hooks/use-color-scheme';
 import { readAlarmStore, resetAlarmStore } from '@/lib/alarms';
@@ -21,6 +24,7 @@ import {
   getExactAlarmAccessState,
   openExactAlarmSettingsAsync,
 } from '@/lib/exact-alarm-access';
+import { haptics } from '@/lib/haptics';
 import {
   DEFAULT_NOTIFICATION_PREFERENCES,
   NotificationPermissionState,
@@ -43,6 +47,7 @@ import { registerSignedInDevicePushToken } from '@/lib/social/push';
 import { resetSocialSyncState } from '@/lib/social/queue';
 import { getActiveStorageScope } from '@/lib/storage';
 import { useAppDialog } from '@/providers/app-dialog-provider';
+import { useMaterialPreferences } from '@/providers/material-preferences';
 import { useSocialSession } from '@/providers/social-session-provider';
 
 type FormFeedbackTone = 'success' | 'danger' | 'warning';
@@ -300,6 +305,7 @@ export default function AccountScreen() {
     setHasAttemptedProfileSubmit(true);
 
     if (hasErrors(profileErrors)) {
+      haptics.error();
       setProfileFeedback(null);
       return;
     }
@@ -319,11 +325,13 @@ export default function AccountScreen() {
         allowMissedAlarmAlerts,
       });
       setHandle(normalizedHandle);
+      haptics.success();
       setProfileFeedback({
         tone: 'success',
         message: 'Profile saved.',
       });
     } catch (error) {
+      haptics.error();
       setProfileFeedback({
         tone: 'danger',
         message: getFriendlyProfileError(error),
@@ -343,6 +351,7 @@ export default function AccountScreen() {
       await syncWeeklyReviewReminderAsync(undefined, { requestPermissions: false }).catch(() => null);
       setActiveSettingsPanel(null);
     } catch (error) {
+      haptics.error();
       setProfileFeedback({
         tone: 'danger',
         message: error instanceof Error ? error.message : 'Sign out could not be completed right now.',
@@ -362,6 +371,7 @@ export default function AccountScreen() {
     });
 
     if (shouldSignOut) {
+      haptics.warning();
       await signOutAccount();
     }
   };
@@ -375,6 +385,12 @@ export default function AccountScreen() {
     }
 
     const nextPermission = await requestCameraPermission();
+
+    if (nextPermission.granted) {
+      haptics.success();
+    } else {
+      haptics.warning();
+    }
 
     setDeviceFeedback({
       tone: nextPermission.granted ? 'success' : 'warning',
@@ -398,7 +414,10 @@ export default function AccountScreen() {
       const nextPermissionState = await getNotificationPermissionState();
       setNotificationPermissionState(nextPermissionState);
       if (granted) {
+        haptics.success();
         void registerSignedInDevicePushToken().catch(() => null);
+      } else {
+        haptics.warning();
       }
       setReminderFeedback({
         tone: granted ? 'success' : 'warning',
@@ -407,6 +426,7 @@ export default function AccountScreen() {
           : 'Notifications are still blocked. You can re-enable them from device settings.',
       });
     } catch (error) {
+      haptics.error();
       setReminderFeedback({
         tone: 'danger',
         message: error instanceof Error ? error.message : 'Notification access could not be updated right now.',
@@ -451,11 +471,13 @@ export default function AccountScreen() {
         title: 'Checkpoint Alarm export',
         message: serializedData,
       });
+      haptics.success();
       setDataFeedback({
         tone: 'success',
         message: 'Data export prepared. It was not copied to the clipboard.',
       });
     } catch (error) {
+      haptics.error();
       setDataFeedback({
         tone: 'danger',
         message: error instanceof Error ? error.message : 'Data export could not be prepared right now.',
@@ -475,6 +497,7 @@ export default function AccountScreen() {
       }
       await Promise.all([resetAlarmStore(), resetSocialSyncState()]);
       await loadReminderSettings();
+      haptics.success();
       setDataFeedback({
         tone: 'success',
         message: user
@@ -482,6 +505,7 @@ export default function AccountScreen() {
           : 'Local checkpoint data was deleted from this device.',
       });
     } catch (error) {
+      haptics.error();
       setDataFeedback({
         tone: 'danger',
         message: error instanceof Error ? error.message : 'Data could not be deleted right now.',
@@ -503,6 +527,7 @@ export default function AccountScreen() {
     });
 
     if (shouldDelete) {
+      haptics.warning();
       await deleteCheckpointData();
     }
   };
@@ -527,6 +552,7 @@ export default function AccountScreen() {
           await syncWeeklyReviewReminderAsync(reminderPreferences, {
             requestPermissions: false,
           });
+          haptics.warning();
           setReminderFeedback({
             tone: 'warning',
             message: 'Preferences were saved, but notifications are still blocked in device settings.',
@@ -538,11 +564,13 @@ export default function AccountScreen() {
       await syncNotificationStrategyAsync(reminderPreferences);
       void registerSignedInDevicePushToken().catch(() => null);
       setNotificationPermissionState(await getNotificationPermissionState());
+      haptics.success();
       setReminderFeedback({
         tone: 'success',
         message: 'Reminder preferences saved.',
       });
     } catch (error) {
+      haptics.error();
       setReminderFeedback({
         tone: 'danger',
         message: error instanceof Error ? error.message : 'Reminder preferences could not be updated right now.',
@@ -553,14 +581,14 @@ export default function AccountScreen() {
   };
 
   return (
-    <AppScreen backgroundColor={colors.elevated} contentStyle={styles.flowContent} keyboardAware>
+    <AppScreen hasDock contentStyle={styles.flowContent} keyboardAware>
       <FlowTopBar
         subtitle="Private by default."
         title="Settings"
       />
 
       <SettingsSectionLabel>ACCOUNT</SettingsSectionLabel>
-      <View style={[styles.settingsList, { backgroundColor: colors.panel, borderColor: colors.line }]}>
+      <GlassSurface style={styles.settingsList}>
         <SettingsRow
           icon={user ? 'person-circle-outline' : 'person-outline'}
           isExpanded={user ? activeSettingsPanel === 'account' : undefined}
@@ -578,7 +606,7 @@ export default function AccountScreen() {
         />
         {activeSettingsPanel === 'account' ? (
           <View style={styles.settingsDetailSlot}>
-            <AppCard tone="canvas" variant="inline" style={styles.settingsDetailCard}>
+            <AppCard tone="transparent" variant="inline" style={styles.settingsDetailCard}>
               {configured && isLoading ? (
                 <LoadingBlock description="Checking your profile." layout="compact" title="Loading account" />
               ) : !configured || !user ? (
@@ -699,10 +727,10 @@ export default function AccountScreen() {
             </AppCard>
           </View>
         ) : null}
-      </View>
+      </GlassSurface>
 
       <SettingsSectionLabel>APP PERMISSIONS</SettingsSectionLabel>
-      <View style={[styles.settingsList, { backgroundColor: colors.panel, borderColor: colors.line }]}>
+      <GlassSurface style={styles.settingsList}>
         <SettingsRow
           icon="notifications-outline"
           isExpanded={activeSettingsPanel === 'notifications'}
@@ -720,7 +748,7 @@ export default function AccountScreen() {
         />
         {activeSettingsPanel === 'notifications' ? (
           <View style={styles.settingsDetailSlot}>
-            <AppCard tone="canvas" variant="inline" style={styles.settingsDetailCard}>
+            <AppCard tone="transparent" variant="inline" style={styles.settingsDetailCard}>
               <SettingsPanelHeader
                 action={<StatusPill label={notificationPermissionLabel} tone={getNotificationPermissionTone(notificationPermissionState)} />}
                 title="Notifications"
@@ -771,7 +799,7 @@ export default function AccountScreen() {
         />
         {activeSettingsPanel === 'camera' ? (
           <View style={styles.settingsDetailSlot}>
-            <AppCard tone="canvas" variant="inline" style={styles.settingsDetailCard}>
+            <AppCard tone="transparent" variant="inline" style={styles.settingsDetailCard}>
               <SettingsPanelHeader
                 action={<StatusPill label={cameraPermissionLabel} tone={cameraPermission?.granted ? 'success' : 'warning'} />}
                 title="Camera"
@@ -794,10 +822,10 @@ export default function AccountScreen() {
             </AppCard>
           </View>
         ) : null}
-      </View>
+      </GlassSurface>
 
       <SettingsSectionLabel>PREFERENCES</SettingsSectionLabel>
-      <View style={[styles.settingsList, { backgroundColor: colors.panel, borderColor: colors.line }]}>
+      <GlassSurface style={styles.settingsList}>
         <SettingsRow
           icon="time-outline"
           isExpanded={activeSettingsPanel === 'reminders'}
@@ -807,7 +835,7 @@ export default function AccountScreen() {
         />
         {activeSettingsPanel === 'reminders' ? (
           <View style={styles.settingsDetailSlot}>
-            <AppCard tone="canvas" variant="inline" style={styles.settingsDetailCard}>
+            <AppCard tone="transparent" variant="inline" style={styles.settingsDetailCard}>
               {isReminderPreferencesLoading ? (
                 <Text style={[styles.helperCaption, { color: colors.muted }]}>Loading reminder preferences...</Text>
               ) : (
@@ -853,10 +881,10 @@ export default function AccountScreen() {
             </AppCard>
           </View>
         ) : null}
-      </View>
+      </GlassSurface>
 
       <SettingsSectionLabel>YOUR DATA</SettingsSectionLabel>
-      <View style={[styles.settingsList, { backgroundColor: colors.panel, borderColor: colors.line }]}>
+      <GlassSurface style={styles.settingsList}>
         <SettingsRow
           icon="download-outline"
           subtitle="Save or transfer your data"
@@ -871,17 +899,17 @@ export default function AccountScreen() {
           value={isDeletingData ? 'Working' : undefined}
           onPress={handleDeleteData}
         />
-      </View>
+      </GlassSurface>
 
       {dataFeedback && dataFeedbackColors ? (
         <FeedbackMessage colors={dataFeedbackColors} message={dataFeedback.message} />
       ) : null}
-      <View style={[styles.localFooter, { backgroundColor: colors.elevated, borderColor: colors.line }]}>
+      <GlassSurface style={styles.localFooter}>
         <Ionicons color={colors.primary} name="lock-closed-outline" size={18} />
         <Text style={[styles.helperCaption, styles.localFooterText, { color: colors.textSoft }]}>
           Stored on this device unless you choose to sync.
         </Text>
-      </View>
+      </GlassSurface>
     </AppScreen>
   );
 }
@@ -930,28 +958,15 @@ function SettingsRow({
   value?: string;
 }) {
   const colors = getAppColors(useColorScheme());
-  const arrowProgress = useRef(new Animated.Value(isExpanded ? 1 : 0)).current;
-
-  useEffect(() => {
-    Animated.timing(arrowProgress, {
-      duration: 180,
-      easing: Easing.out(Easing.cubic),
-      toValue: isExpanded ? 1 : 0,
-      useNativeDriver: true,
-    }).start();
-  }, [arrowProgress, isExpanded]);
-
-  const arrowRotation = arrowProgress.interpolate({
-    inputRange: [0, 1],
-    outputRange: ['0deg', '90deg'],
-  });
-
   return (
     <Pressable
       accessibilityRole="button"
       accessibilityLabel={`${title}. ${subtitle}${value ? `. ${value}` : ''}`}
       accessibilityState={typeof isExpanded === 'boolean' ? { expanded: isExpanded } : undefined}
-      onPress={onPress}
+      onPress={() => {
+        haptics.selection();
+        onPress();
+      }}
       style={({ pressed }) => [
         styles.settingsRow,
         {
@@ -968,10 +983,42 @@ function SettingsRow({
         <Text style={[styles.settingsSubtitle, { color: colors.textSoft }]}>{subtitle}</Text>
       </View>
       {value ? <Text style={[styles.settingsValue, { color: colors.muted }]}>{value}</Text> : null}
-      <Animated.View style={{ transform: [{ rotate: arrowRotation }] }}>
+      {typeof isExpanded === 'boolean' ? (
+        <SettingsDisclosureChevron color={colors.muted} expanded={isExpanded} size={19} />
+      ) : (
         <Ionicons color={colors.muted} name="chevron-forward" size={19} />
-      </Animated.View>
+      )}
     </Pressable>
+  );
+}
+
+function SettingsDisclosureChevron({
+  color,
+  expanded,
+  size,
+}: {
+  color: string;
+  expanded: boolean;
+  size: number;
+}) {
+  const { reduceMotion } = useMaterialPreferences();
+  const closedRotation = I18nManager.isRTL ? 90 : -90;
+  const targetRotation = expanded ? 0 : closedRotation;
+  const rotation = useSharedValue(targetRotation);
+
+  useLayoutEffect(() => {
+    const timing = expanded ? disclosureOpenTiming : disclosureCloseTiming;
+    rotation.set(reduceMotion ? targetRotation : withTiming(targetRotation, timing));
+  }, [expanded, reduceMotion, rotation, targetRotation]);
+
+  const chevronStyle = useAnimatedStyle(() => ({
+    transform: [{ rotate: `${rotation.get()}deg` }],
+  }));
+
+  return (
+    <Animated.View style={chevronStyle}>
+      <Ionicons color={color} name="chevron-down" size={size} />
+    </Animated.View>
   );
 }
 
@@ -1026,7 +1073,10 @@ function PreferenceSwitch({
       <Switch
         accessibilityHint={`Turns ${label.toLowerCase()} on or off.`}
         accessibilityLabel={label}
-        onValueChange={onValueChange}
+        onValueChange={(nextValue) => {
+          haptics.selection();
+          onValueChange(nextValue);
+        }}
         style={styles.preferenceSwitch}
         trackColor={{ false: colors.border, true: colors.primary }}
         value={value}
@@ -1064,14 +1114,14 @@ const styles = StyleSheet.create({
   flowContent: {
     gap: Spacing.sm,
     paddingHorizontal: Spacing.lg,
-    paddingBottom: 88,
+    paddingBottom: Spacing.lg,
     paddingTop: Spacing.xs,
   },
   sectionLabel: {
     ...TextPresets.eyebrow,
-    fontSize: 10,
+    fontSize: 11,
     letterSpacing: 0.55,
-    lineHeight: 14,
+    lineHeight: 15,
     marginTop: Spacing.md,
     paddingHorizontal: Spacing.xs,
   },
@@ -1203,8 +1253,8 @@ const styles = StyleSheet.create({
   },
   signOutDescription: {
     ...TextPresets.body,
-    fontSize: 11,
-    lineHeight: 15,
+    fontSize: 12,
+    lineHeight: 17,
   },
   settingsPanelHeader: {
     alignItems: 'flex-start',

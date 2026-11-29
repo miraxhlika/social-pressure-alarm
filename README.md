@@ -14,13 +14,19 @@ Expo + Supabase mobile app for checkpoints, circles, and profile sync. Each chec
 
 2. Copy `.env.example` to `.env` and fill in your Supabase project values.
 
-3. Start a development build.
+3. Start Metro for an existing development build.
 
    ```bash
    npx expo start
    ```
 
-`Sign in with Apple` is not supported in Expo Go. Use an iOS development build or `expo run:ios`.
+To install Checkpoint Alarm on an iPhone and open it directly, connect the phone by USB and run:
+
+```bash
+npm run ios -- --device
+```
+
+This builds a local release with the JavaScript bundled in the app, so it can open without Metro. For development with Fast Refresh, use `npm run ios:dev` for the simulator or `npm run ios:dev -- --device` for an iPhone. Both native builds support Sign in with Apple.
 
 ## Supabase auth setup
 

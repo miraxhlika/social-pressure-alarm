@@ -1,9 +1,17 @@
 import { Ionicons } from '@expo/vector-icons';
-import { ReactNode } from 'react';
-import { DimensionValue, StyleProp, StyleSheet, Text, View, ViewStyle } from 'react-native';
+import { ReactNode, useEffect } from 'react';
+import { I18nManager, StyleProp, StyleSheet, Text, View, ViewStyle } from 'react-native';
+import Animated, {
+  cancelAnimation,
+  useAnimatedStyle,
+  useSharedValue,
+  withTiming,
+} from 'react-native-reanimated';
 
+import { progressFillTiming } from '@/constants/motion';
 import { Fonts, Radius, Spacing, TextPresets, getAppColors, withAlpha } from '@/constants/theme';
 import { useColorScheme } from '@/hooks/use-color-scheme';
+import { useMaterialPreferences } from '@/providers/material-preferences';
 
 type FlowVisualTone = 'default' | 'primary' | 'success' | 'danger' | 'warning' | 'muted';
 type DotTone = 'high' | 'medium' | 'low' | 'missed' | 'empty' | 'blank';
@@ -63,12 +71,43 @@ export function FlowProgressBar({
   style?: StyleProp<ViewStyle>;
 }) {
   const colors = getAppColors(useColorScheme());
+  const { reduceMotion } = useMaterialPreferences();
   const clampedProgress = Math.max(0, Math.min(1, progress));
-  const width = `${Math.round(clampedProgress * 100)}%` as DimensionValue;
+  const targetScale = clampedProgress === 0 ? 0 : Math.max(0.03, clampedProgress);
+  const fill = useSharedValue(reduceMotion ? targetScale : 0);
+
+  useEffect(() => {
+    cancelAnimation(fill);
+    if (reduceMotion) {
+      fill.set(targetScale);
+      return;
+    }
+
+    fill.set(withTiming(targetScale, progressFillTiming));
+
+    return () => cancelAnimation(fill);
+  }, [fill, reduceMotion, targetScale]);
+
+  const fillStyle = useAnimatedStyle(() => {
+    const scale = Math.max(0, Math.min(1, fill.get()));
+    return {
+      opacity: scale > 0.005 ? 1 : 0,
+      transform: [{ scaleX: scale }],
+    };
+  });
 
   return (
     <View style={[styles.progressTrack, { backgroundColor: colors.line }, style]}>
-      <View style={[styles.progressFill, { backgroundColor: getToneColor(tone, colors), width }]} />
+      <Animated.View
+        style={[
+          styles.progressFill,
+          {
+            backgroundColor: getToneColor(tone, colors),
+            transformOrigin: I18nManager.isRTL ? 'right center' : 'left center',
+          },
+          fillStyle,
+        ]}
+      />
     </View>
   );
 }
@@ -336,7 +375,7 @@ const styles = StyleSheet.create({
   progressFill: {
     borderRadius: Radius.pill,
     height: '100%',
-    minWidth: 4,
+    width: '100%',
   },
   delta: {
     alignItems: 'center',
