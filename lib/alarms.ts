@@ -28,7 +28,17 @@ import {
 } from '@/lib/alarm-schedule';
 import { normalizeChecklistItems, normalizeCompletionMethod } from '@/lib/checkpoint-completion';
 import { normalizeUseCaseType } from '@/lib/checkpoint-templates';
+import { normalizeNotificationSoundId } from '@/lib/notification-sounds';
+import {
+  applyGracePassEarning,
+  computeCheckpointStreakStats,
+  getStreakAttemptHistory,
+  normalizeGracePassCount,
+  spendGracePass,
+} from '@/lib/grace-pass';
+import { endCheckpointActivity, syncCheckpointLiveActivity } from '@/lib/live-activity';
 import { getWeeklyCompletionStats } from '@/lib/progress';
+import { syncWidgetSnapshot } from '@/lib/widget-snapshot';
 import { hasSocialBackendConfig } from '@/lib/social/config';
 import {
   clearMyRemoteAlarms,
@@ -124,6 +134,7 @@ function createDefaultStore(): AlarmStore {
     failureHistory: [],
     successHistory: [],
     checkpointPresets: [],
+    gracePasses: 0,
   };
 }
 
@@ -135,11 +146,6 @@ function createDefaultRuntimeStore(): AlarmRuntimeStore {
   };
 }
 
-type AlarmAttemptHistoryEntry = {
-  alarmId: string;
-  outcome: AlarmOutcome;
-  occurredAt: string;
-};
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null;
@@ -189,50 +195,6 @@ function getRequiredIsoString(value: unknown, fallback: string) {
 
 function getRepeatSchedule(value: unknown): RepeatSchedule {
   return value === 'daily' || value === 'weekdays' ? value : 'once';
-}
-
-function getAlarmAttemptHistory(successHistory: SuccessHistoryEntry[], failureHistory: FailureHistoryEntry[]) {
-  const successAttempts = successHistory.map<AlarmAttemptHistoryEntry>((entry) => ({
-    alarmId: entry.alarmId,
-    outcome: 'confirmed',
-    occurredAt: getSuccessOccurrenceTimestamp(entry),
-  }));
-  const failureAttempts = failureHistory.map<AlarmAttemptHistoryEntry>((entry) => ({
-    alarmId: entry.alarmId,
-    outcome: 'missed',
-    occurredAt: getFailureOccurrenceTimestamp(entry),
-  }));
-
-  return [...successAttempts, ...failureAttempts].sort(
-    (left, right) => new Date(left.occurredAt).getTime() - new Date(right.occurredAt).getTime()
-  );
-}
-
-function getCheckpointStreakStats(
-  successHistory: SuccessHistoryEntry[],
-  failureHistory: FailureHistoryEntry[],
-  activeAlarmId: string
-) {
-  const currentStreakByAlarmId = new Map<string, number>();
-  let activeAlarmCurrentStreak = 0;
-  let longestStreak = 0;
-
-  for (const attempt of getAlarmAttemptHistory(successHistory, failureHistory)) {
-    const previousStreak = currentStreakByAlarmId.get(attempt.alarmId) ?? 0;
-    const nextStreak = attempt.outcome === 'confirmed' ? previousStreak + 1 : 0;
-
-    currentStreakByAlarmId.set(attempt.alarmId, nextStreak);
-    longestStreak = Math.max(longestStreak, nextStreak);
-
-    if (attempt.alarmId === activeAlarmId) {
-      activeAlarmCurrentStreak = nextStreak;
-    }
-  }
-
-  return {
-    currentStreak: activeAlarmCurrentStreak,
-    longestStreak,
-  };
 }
 
 function normalizeSocialSettings(value: unknown): AlarmSocialSettings | undefined {
@@ -299,6 +261,7 @@ function normalizeAlarm(rawAlarm: unknown): Alarm | null {
         ? legacyAlarm.proofCodeType
         : undefined,
     checklistItems: normalizeChecklistItems(legacyAlarm.checklistItems),
+    soundId: normalizeNotificationSoundId(legacyAlarm.soundId),
     repeatSchedule: getRepeatSchedule(legacyAlarm.repeatSchedule),
     timezone:
       getTrimmedString(legacyAlarm.timezone) && isValidTimezone(getTrimmedString(legacyAlarm.timezone) as string)
@@ -420,6 +383,7 @@ function normalizeFailureEntry(rawEntry: unknown): FailureHistoryEntry | null {
     label: getTrimmedString(rawEntry.label) ?? 'Checkpoint',
     scheduledFor: getOptionalIsoString(rawEntry.scheduledFor),
     failedAt,
+    gracedAt: getOptionalIsoString(rawEntry.gracedAt),
   };
 }
 
@@ -626,8 +590,8 @@ export function resolveAlarmOutcomeInStore(
   const nextSuccessHistory = successEntry
     ? sortSuccessHistory([successEntry, ...store.successHistory])
     : store.successHistory;
-  const checkpointStreakStats = getCheckpointStreakStats(nextSuccessHistory, nextFailureHistory, alarm.id);
-  const nextStore: AlarmStore = {
+  const checkpointStreakStats = computeCheckpointStreakStats(nextSuccessHistory, nextFailureHistory, alarm.id);
+  const resolvedStore: AlarmStore = {
     ...store,
     alarms: sortAlarms(
       store.alarms.map((candidate) =>
@@ -639,6 +603,10 @@ export function resolveAlarmOutcomeInStore(
     failureHistory: nextFailureHistory,
     successHistory: nextSuccessHistory,
   };
+  // Every 7th consecutive clear banks a Grace Pass (max 1).
+  const nextStore = successEntry
+    ? applyGracePassEarning(resolvedStore, successEntry.confirmedAt)
+    : resolvedStore;
 
   if (!didRecordOutcome) {
     return {
@@ -930,6 +898,8 @@ function parsePersistedAlarmStore(rawValue: string | null) {
       failureHistory: sortFailureHistory(normalizedFailureHistory),
       successHistory: sortSuccessHistory(normalizedSuccessHistory),
       checkpointPresets: sortCheckpointPresets(normalizedCheckpointPresets),
+      gracePasses: normalizeGracePassCount(parsed.gracePasses),
+      gracePassEarnedAt: getOptionalIsoString(parsed.gracePassEarnedAt),
     };
   } catch {
     return createDefaultStore();
@@ -1026,6 +996,12 @@ async function writeLocalAlarmState(store: AlarmStore, runtimeStore: AlarmRuntim
     store,
     updatedAt: Date.now(),
   };
+  // Cleared, missed, paused, rescheduled, or deleted checkpoints drop their
+  // Lock Screen countdown as soon as the store changes.
+  void syncCheckpointLiveActivity(store.alarms).catch(() => null);
+  // Every create, edit, delete, clear, miss, and hydration lands here, so the
+  // Home Screen and Lock Screen widgets always see the latest checkpoint list.
+  syncWidgetSnapshot(store);
 }
 
 async function writeLocalAlarmStateForScope(scope: string, store: AlarmStore, runtimeStore: AlarmRuntimeStore) {
@@ -1485,7 +1461,11 @@ function mergeProgressHistories(
     const existingEntry = failureHistoryByKey.get(historyKey);
 
     if (!existingEntry || shouldPreferHistoryEntry(existingEntry.failedAt, entry.failedAt)) {
-      failureHistoryByKey.set(historyKey, entry);
+      // Grace is local-only; keep it even when the remote copy of the same miss wins.
+      const gracedAt = entry.gracedAt ?? existingEntry?.gracedAt;
+      failureHistoryByKey.set(historyKey, gracedAt ? { ...entry, gracedAt } : entry);
+    } else if (entry.gracedAt && !existingEntry.gracedAt) {
+      failureHistoryByKey.set(historyKey, { ...existingEntry, gracedAt: entry.gracedAt });
     }
   }
 
@@ -1504,10 +1484,10 @@ function mergeProgressHistories(
 
   const failureHistory = sortFailureHistory([...failureHistoryByKey.values()]);
   const successHistory = sortSuccessHistory([...successHistoryByKey.values()]);
-  const attemptHistory = getAlarmAttemptHistory(successHistory, failureHistory);
+  const attemptHistory = getStreakAttemptHistory(successHistory, failureHistory);
   const latestAttempt = attemptHistory[attemptHistory.length - 1];
   const checkpointStreakStats = latestAttempt
-    ? getCheckpointStreakStats(successHistory, failureHistory, latestAttempt.alarmId)
+    ? computeCheckpointStreakStats(successHistory, failureHistory, latestAttempt.alarmId)
     : { currentStreak: 0, longestStreak: 0 };
 
   return {
@@ -1714,6 +1694,10 @@ async function hydrateAlarmRuntimeForCurrentUserUncached() {
       failureHistory: progressState.failureHistory,
       successHistory: progressState.successHistory,
       checkpointPresets: mergeCheckpointPresets(localState.store, guestState.store),
+      gracePasses: normalizeGracePassCount(
+        Math.max(localState.store.gracePasses, guestState.store.gracePasses)
+      ),
+      gracePassEarnedAt: localState.store.gracePassEarnedAt ?? guestState.store.gracePassEarnedAt,
     };
 
     const reconciledState = await reconcileAlarmOutcomesAndSchedules(mergedStore, nextRuntimeStore);
@@ -1800,6 +1784,8 @@ export async function resetAlarmStore() {
   const { cancelAllCheckpointNotificationsAsync } = await import('@/lib/notifications');
 
   await cancelAllCheckpointNotificationsAsync();
+  await endCheckpointActivity();
+  syncWidgetSnapshot(defaultStore);
 
   hydrateAlarmRuntimeRequest = null;
   hydratedAlarmStoreCache = {
@@ -1928,6 +1914,7 @@ export async function updateAlarm(updatedAlarm: Alarm) {
   };
 
   if (!alarmToSave.isActive) {
+    void endCheckpointActivity(alarmToSave.id);
     const { cancelAlarmNotificationsForAlarmAsync } = await import('@/lib/notifications');
     await cancelAlarmNotificationsForAlarmAsync(
       alarmToSave.id,
@@ -2061,6 +2048,7 @@ export async function deleteAlarm(id: string) {
   const runtimeMetadata = runtimeStore.alarms[id];
   const { cancelAlarmNotificationsForAlarmAsync } = await import('@/lib/notifications');
 
+  void endCheckpointActivity(id);
   await cancelAlarmNotificationsForAlarmAsync(
     id,
     getKnownAlarmNotificationIds(alarm, runtimeMetadata)
@@ -2176,6 +2164,19 @@ export async function resolveAlarm(
   }
 
   return updatedAlarm;
+}
+
+/** Spend the banked Grace Pass to forgive this checkpoint's latest miss. Returns the new streak. */
+export async function spendGracePassForMissedCheckpoint(alarmId: string) {
+  const { store, runtimeStore } = await readLocalAlarmState();
+  const nextStore = spendGracePass(store, alarmId);
+
+  if (!nextStore) {
+    throw new Error('No Grace Pass is available for this miss.');
+  }
+
+  await writeLocalAlarmState(nextStore, runtimeStore);
+  return nextStore;
 }
 
 export function createNextAlarmDate(hour: number, minute: number, now = new Date()) {

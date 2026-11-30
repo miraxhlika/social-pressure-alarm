@@ -9,6 +9,9 @@ export type CompletionMethod = 'confirm' | 'scan';
 export type RepeatSchedule = 'once' | 'daily' | 'weekdays';
 export type AlarmNotificationKind = 'primary' | 'urgency' | 'readiness';
 export type AlarmProofCodeType = 'qr' | 'barcode';
+export const NOTIFICATION_SOUND_IDS = ['default', 'terracotta-chime', 'sunrise-pulse', 'crisp-beacon'] as const;
+/** `default` is the device notification sound; the others are bundled tones. */
+export type NotificationSoundId = (typeof NOTIFICATION_SOUND_IDS)[number];
 export type UseCaseType =
   | 'wake_up'
   | 'medication'
@@ -69,6 +72,8 @@ export type FailureHistoryEntry = {
   label: string;
   scheduledFor?: string;
   failedAt: string;
+  /** Set when a banked Grace Pass forgave this miss; forgiven misses don't break the streak. */
+  gracedAt?: string;
 };
 
 export type SuccessHistoryEntry = {
@@ -103,6 +108,8 @@ export type AlarmDefinition = {
   expectedQrPayload: string;
   proofCodeType?: AlarmProofCodeType;
   checklistItems?: ChecklistItem[];
+  /** Per-checkpoint tone. Unset means the global Soundscape preference. */
+  soundId?: NotificationSoundId;
   repeatSchedule: RepeatSchedule;
   timezone: string;
   scheduleRevision: number;
@@ -141,4 +148,8 @@ export type AlarmStore = {
   failureHistory: FailureHistoryEntry[];
   successHistory: SuccessHistoryEntry[];
   checkpointPresets: CheckpointPreset[];
+  /** Banked Grace Passes (0 or 1). Earned every 7 consecutive clears. */
+  gracePasses: number;
+  /** When the currently banked Grace Pass was earned (matches a success `confirmedAt`). */
+  gracePassEarnedAt?: string;
 };

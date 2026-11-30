@@ -8,11 +8,13 @@ import {
   getAlarmPhase,
   getNextActionableAlarm,
   hydrateAlarmRuntimeForCurrentUser,
+  readLocalAlarmStore,
   updateAlarm,
 } from '@/lib/alarms';
 import { advanceRecurringOccurrence, createNextOccurrenceDate } from '@/lib/alarm-schedule';
 import { trackAnalyticsEvent } from '@/lib/analytics';
 import { getExactAlarmAccessState } from '@/lib/exact-alarm-access';
+import { isLiveActivitySupported, syncCheckpointLiveActivity } from '@/lib/live-activity';
 import { resolveNotificationResponseIntent } from '@/lib/notification-categories';
 import {
   configureNotificationsAsync,
@@ -27,6 +29,8 @@ import {
 import { getSupabaseClient } from '@/lib/social/client';
 
 const NOTIFICATION_ACTION_GRACE_MS = 1200;
+/** How often the foregrounded app checks whether a checkpoint is now within the Live Activity lead time. */
+const LIVE_ACTIVITY_SYNC_INTERVAL_MS = 30_000;
 
 function getNotificationPayload(
   notification:
@@ -334,6 +338,7 @@ export function useAlarmRuntime() {
         hydrateAlarmRuntimeForCurrentUser(),
         getExactAlarmAccessState().catch(() => 'unsupported' as const),
       ]);
+      void syncCheckpointLiveActivity(store.alarms).catch(() => null);
       await syncWeeklyReviewReminderAsync(undefined, {
         requestPermissions: false,
       }).catch(() => null);
@@ -391,14 +396,32 @@ export function useAlarmRuntime() {
     });
     const client = getSupabaseClient();
     const authSubscription = client?.auth.onAuthStateChange(() => {
-      void hydrateAlarmRuntimeForCurrentUser();
+      void hydrateAlarmRuntimeForCurrentUser()
+        .then((store) => syncCheckpointLiveActivity(store.alarms))
+        .catch(() => null);
     });
+    // Start the Lock Screen countdown when a checkpoint enters the 15-minute
+    // lead window while the app stays open. JS timers pause in the background.
+    const liveActivityInterval = isLiveActivitySupported()
+      ? setInterval(() => {
+          if (AppState.currentState !== 'active') {
+            return;
+          }
+
+          void readLocalAlarmStore()
+            .then((store) => syncCheckpointLiveActivity(store.alarms))
+            .catch(() => null);
+        }, LIVE_ACTIVITY_SYNC_INTERVAL_MS)
+      : null;
 
     return () => {
       receivedSubscription.remove();
       responseSubscription.remove();
       appStateSubscription.remove();
       authSubscription?.data.subscription.unsubscribe();
+      if (liveActivityInterval) {
+        clearInterval(liveActivityInterval);
+      }
     };
   }, [router]);
 }

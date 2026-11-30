@@ -31,6 +31,7 @@ import Animated, {
 import { scheduleOnRN } from 'react-native-worklets';
 
 import { ProofCodeCamera } from '@/components/proof-code-camera';
+import { SoundscapePicker } from '@/components/soundscape-picker';
 import { AppButton } from '@/components/ui/app-button';
 import { AppIconButton } from '@/components/ui/app-icon-button';
 import { AppInput } from '@/components/ui/app-input';
@@ -79,8 +80,10 @@ import {
   getNotificationPermissionState,
   NotificationPermissionState,
   openNotificationSettingsAsync,
+  readNotificationPreferences,
   scheduleAlarmNotificationAsync,
 } from '@/lib/notifications';
+import { NotificationSoundId, getNotificationSoundOption } from '@/lib/notification-sounds';
 import { markOnboardingCompleted } from '@/lib/onboarding';
 import {
   PROOF_CODE_BARCODE_TYPES,
@@ -123,6 +126,7 @@ type ExpandedField =
   | 'accountability'
   | 'place'
   | 'notes'
+  | 'sound'
   | null;
 type SocialMode = 'private' | 'circle';
 
@@ -330,6 +334,8 @@ export default function CreateAlarmScreen() {
   const [notes, setNotes] = useState('');
   const [completionMethod, setCompletionMethod] = useState<CompletionMethod>('confirm');
   const [checklistItems, setChecklistItems] = useState<ChecklistItem[]>([]);
+  const [soundId, setSoundId] = useState<NotificationSoundId | undefined>(undefined);
+  const [globalSoundId, setGlobalSoundId] = useState<NotificationSoundId>('terracotta-chime');
   const [expectedQrPayload, setExpectedQrPayload] = useState('');
   const [linkMode, setLinkMode] = useState<LinkMode>('scanQr');
   const [proofCodeCapturedAt, setProofCodeCapturedAt] = useState<string | null>(null);
@@ -540,6 +546,9 @@ export default function CreateAlarmScreen() {
         maxAgeMs: ALARM_RUNTIME_CACHE_MAX_AGE_MS,
       }).catch(() => readAlarmStore());
       setSavedCodePresets(store.checkpointPresets);
+      void readNotificationPreferences()
+        .then((preferences) => setGlobalSoundId(preferences.soundId ?? 'default'))
+        .catch(() => null);
       setIsFirstCheckpoint(store.lifetimeAlarmCreations === 0 && store.successHistory.length === 0);
       setErrors({});
 
@@ -557,6 +566,7 @@ export default function CreateAlarmScreen() {
         setNotes('');
         setCompletionMethod(prefilledTemplate.completionMethod);
         setChecklistItems([]);
+        setSoundId(undefined);
         setExpectedQrPayload('');
         setLinkMode('scanQr');
         setProofCodeCapturedAt(null);
@@ -586,6 +596,7 @@ export default function CreateAlarmScreen() {
         setNotes('');
         setCompletionMethod('confirm');
         setChecklistItems([]);
+        setSoundId(undefined);
         setExpectedQrPayload('');
         setLinkMode('scanQr');
         setProofCodeCapturedAt(null);
@@ -612,6 +623,7 @@ export default function CreateAlarmScreen() {
       setNotes(alarm.notes ?? '');
       setCompletionMethod(alarm.completionMethod);
       setChecklistItems(alarm.checklistItems ?? []);
+      setSoundId(alarm.soundId);
       setExpectedQrPayload(alarm.expectedQrPayload);
       setLinkMode(getLinkModeFromProofCodeType(alarm.proofCodeType));
       setProofCodeCapturedAt(alarm.createdAt);
@@ -1119,6 +1131,7 @@ export default function CreateAlarmScreen() {
         expectedQrPayload: isScanCompletion ? trimmedExpectedQrPayload : '',
         proofCodeType: isScanCompletion ? getProofCodeTypeFromLinkMode(linkMode) : undefined,
         checklistItems: savedChecklistItems,
+        soundId,
         repeatSchedule,
         timezone: getDeviceTimezone(),
         scheduleRevision: isEditMode && sourceAlarm ? sourceAlarm.scheduleRevision + 1 : 1,
@@ -1258,6 +1271,7 @@ export default function CreateAlarmScreen() {
     shareMisses,
     shareSuccesses,
     socialMode,
+    soundId,
     sourceAlarm,
     time,
     useCaseType,
@@ -1435,6 +1449,9 @@ export default function CreateAlarmScreen() {
           }}
           onNameFocus={() => setExpandedField(null)}
           onNotesChange={setNotes}
+          globalSoundId={globalSoundId}
+          onSoundChange={setSoundId}
+          soundId={soundId}
           onPlaceObjectChange={setPlaceObject}
           onQuickTimeSelect={handleQuickTimeSelect}
           onRepeatScheduleChange={setRepeatSchedule}
@@ -1563,6 +1580,7 @@ function CreateDetailsStep({
   formattedTime,
   gracePeriodSeconds,
   gracePreviewSeconds,
+  globalSoundId,
   guidedFirstRun = false,
   hasLinkedProofCode,
   label,
@@ -1588,6 +1606,7 @@ function CreateDetailsStep({
   onShareMissesToggle,
   onShareSuccessesToggle,
   onSocialModeChange,
+  onSoundChange,
   onTemplateSelect,
   onTimeChange,
   placeObject,
@@ -1601,6 +1620,7 @@ function CreateDetailsStep({
   socialCirclesError,
   socialMode,
   socialSessionState,
+  soundId,
   time,
 }: {
   checklistItems: ChecklistItem[];
@@ -1611,6 +1631,7 @@ function CreateDetailsStep({
   formattedTime: string;
   gracePeriodSeconds: string;
   gracePreviewSeconds: number;
+  globalSoundId: NotificationSoundId;
   guidedFirstRun?: boolean;
   hasLinkedProofCode: boolean;
   label: string;
@@ -1636,6 +1657,7 @@ function CreateDetailsStep({
   onShareMissesToggle: () => void;
   onShareSuccessesToggle: () => void;
   onSocialModeChange: (value: SocialMode) => void;
+  onSoundChange: (value: NotificationSoundId | undefined) => void;
   onTemplateSelect: (value: UseCaseType) => void;
   onTimeChange: (event: DateTimePickerEvent, selectedDate?: Date) => void;
   placeObject: string;
@@ -1654,6 +1676,7 @@ function CreateDetailsStep({
     isProfileComplete: boolean;
     signedIn: boolean;
   };
+  soundId: NotificationSoundId | undefined;
   time: Date;
 }) {
   const [showMoreOptions, setShowMoreOptions] = useState(false);
@@ -1926,7 +1949,9 @@ function CreateDetailsStep({
           onDismissKeyboard();
           setShowMoreOptions((currentValue) => !currentValue);
         }}
-        subtitle={guidedFirstRun ? 'Category, location, and notes' : 'Category, sharing, location, and notes'}>
+        subtitle={
+          guidedFirstRun ? 'Category, sound, location, and notes' : 'Category, sound, sharing, location, and notes'
+        }>
         <View style={styles.optionalPanel}>
           <GlassMaterial material="sheet" />
           <CreateFieldRow
@@ -1946,6 +1971,16 @@ function CreateDetailsStep({
                 />
               ))}
             </View>
+          </CreateFieldRow>
+
+          <CreateFieldRow
+            description="Override your Soundscape for this checkpoint"
+            expanded={expandedField === 'sound'}
+            icon="musical-notes-outline"
+            onPress={() => onFieldToggle('sound')}
+            title="Sound"
+            value={soundId ? getNotificationSoundOption(soundId).label : 'Soundscape'}>
+            <SoundscapePicker inheritFrom={globalSoundId} onChange={onSoundChange} value={soundId} />
           </CreateFieldRow>
 
           {!guidedFirstRun ? (

@@ -1,0 +1,171 @@
+import type { Alarm } from '../types/alarm';
+
+/**
+ * Pure planning for the checkpoint Live Activity: which checkpoint to show and
+ * what to send to ActivityKit. No React Native imports so Deno can test it.
+ */
+
+/** Start the Live Activity this long before a checkpoint rings (app foregrounded). */
+export const LIVE_ACTIVITY_LEAD_MS = 15 * 60 * 1000;
+export const DEFAULT_APP_SCHEME = 'socialpressurealarm';
+
+export type CheckpointActivityBadgeKind = 'scan' | 'checklist' | 'confirm';
+export type CheckpointActivityPhase = 'upcoming' | 'live';
+
+/** Mirrors `CheckpointActivityPayload` in CheckpointLiveActivityModule.swift. */
+export type CheckpointActivityPayload = {
+  alarmId: string;
+  title: string;
+  badgeKind: CheckpointActivityBadgeKind;
+  badgeLabel: string;
+  placeHint: string;
+  firesAtMs: number;
+  deadlineMs: number;
+  ringingUrl: string;
+  homeUrl: string;
+};
+
+type PlannableAlarm = Pick<
+  Alarm,
+  | 'id'
+  | 'label'
+  | 'isActive'
+  | 'scheduledFor'
+  | 'gracePeriodSeconds'
+  | 'completionMethod'
+  | 'proofCodeType'
+  | 'checklistItems'
+  | 'placeObject'
+>;
+
+export function getCheckpointActivityWindow(alarm: PlannableAlarm) {
+  if (!alarm.scheduledFor) {
+    return null;
+  }
+
+  const firesAtMs = new Date(alarm.scheduledFor).getTime();
+
+  if (!Number.isFinite(firesAtMs)) {
+    return null;
+  }
+
+  return {
+    firesAtMs,
+    deadlineMs: firesAtMs + Math.max(0, alarm.gracePeriodSeconds) * 1000,
+  };
+}
+
+export function getCheckpointActivityPhase(
+  alarm: PlannableAlarm,
+  now: number
+): CheckpointActivityPhase | null {
+  if (!alarm.isActive) {
+    return null;
+  }
+
+  const window = getCheckpointActivityWindow(alarm);
+
+  if (!window) {
+    return null;
+  }
+
+  if (now < window.firesAtMs) {
+    return window.firesAtMs - now <= LIVE_ACTIVITY_LEAD_MS ? 'upcoming' : null;
+  }
+
+  return now <= window.deadlineMs ? 'live' : null;
+}
+
+/**
+ * The checkpoint the Live Activity should show: the earliest one that is
+ * ringing, otherwise the earliest one ringing within the next 15 minutes.
+ */
+export function selectLiveActivityAlarm<T extends PlannableAlarm>(alarms: T[], now: number) {
+  let best: { alarm: T; phase: CheckpointActivityPhase; firesAtMs: number } | null = null;
+
+  for (const alarm of alarms) {
+    const phase = getCheckpointActivityPhase(alarm, now);
+    const window = getCheckpointActivityWindow(alarm);
+
+    if (!phase || !window) {
+      continue;
+    }
+
+    const isBetter =
+      !best ||
+      (phase === 'live' && best.phase === 'upcoming') ||
+      (phase === best.phase && window.firesAtMs < best.firesAtMs);
+
+    if (isBetter) {
+      best = { alarm, phase, firesAtMs: window.firesAtMs };
+    }
+  }
+
+  return best ? { alarm: best.alarm, phase: best.phase } : null;
+}
+
+export function getCheckpointActivityBadge(
+  alarm: Pick<PlannableAlarm, 'completionMethod' | 'proofCodeType' | 'checklistItems'>
+): { kind: CheckpointActivityBadgeKind; label: string } {
+  if ((alarm.checklistItems?.length ?? 0) > 0) {
+    return { kind: 'checklist', label: 'Checklist' };
+  }
+
+  if (alarm.completionMethod === 'scan') {
+    return { kind: 'scan', label: alarm.proofCodeType === 'barcode' ? 'Barcode Scan' : 'QR Scan' };
+  }
+
+  return { kind: 'confirm', label: 'Hold to confirm' };
+}
+
+export function buildCheckpointDeepLinks(alarmId: string, scheme = DEFAULT_APP_SCHEME) {
+  return {
+    ringingUrl: `${scheme}://ringing?alarmId=${encodeURIComponent(alarmId)}`,
+    homeUrl: `${scheme}://`,
+  };
+}
+
+export function buildCheckpointActivityPayload(
+  alarm: PlannableAlarm,
+  scheme = DEFAULT_APP_SCHEME
+): CheckpointActivityPayload | null {
+  const window = getCheckpointActivityWindow(alarm);
+
+  if (!window) {
+    return null;
+  }
+
+  const badge = getCheckpointActivityBadge(alarm);
+
+  return {
+    alarmId: alarm.id,
+    title: alarm.label.trim() || 'Checkpoint',
+    badgeKind: badge.kind,
+    badgeLabel: badge.label,
+    placeHint: alarm.placeObject?.trim() ?? '',
+    firesAtMs: window.firesAtMs,
+    deadlineMs: window.deadlineMs,
+    ...buildCheckpointDeepLinks(alarm.id, scheme),
+  };
+}
+
+/**
+ * Stable key so identical payloads skip a redundant ActivityKit update. The
+ * phase is part of the key so the native side moves the stale date from
+ * `firesAt` to `deadline` once the checkpoint goes live.
+ */
+export function getCheckpointActivityPayloadKey(
+  payload: CheckpointActivityPayload,
+  phase: CheckpointActivityPhase
+) {
+  return [
+    phase,
+    payload.alarmId,
+    payload.title,
+    payload.badgeKind,
+    payload.badgeLabel,
+    payload.placeHint,
+    payload.firesAtMs,
+    payload.deadlineMs,
+  ].join('|');
+}

@@ -49,6 +49,64 @@ Before testing sign-in, configure both providers in the hosted Supabase project:
 - Apple auth uses native iOS authentication and exchanges the Apple identity token with Supabase.
 - Apple only shares name information on the first successful authorization, so test first-run profile hydration on a fresh Apple sign-in.
 
+## iOS Live Activities
+
+While a checkpoint is ringing, or within 15 minutes of ringing while the app is open, iOS 16.2+ shows its countdown on the Lock Screen and in the Dynamic Island. The countdown ticks natively in SwiftUI (`Text(timerInterval:)`), so the app does no background work.
+
+- `targets/checkpoint-live-activity/` holds the widget extension (SwiftUI). [`@bacons/apple-targets`](https://github.com/EvanBacon/expo-apple-targets) generates it into `ios/` during prebuild, with the bundle id `com.miraxhlika.socialpressurealarm.liveactivity`.
+- `modules/checkpoint-live-activity/` is a local Expo module that wraps ActivityKit for the app.
+- `lib/live-activity.ts` is the JS bridge. It does nothing on Android, on web, in Expo Go, on iOS below 16.2, or when Live Activities are turned off in Settings (in the app or in iOS).
+- `CheckpointActivityAttributes.swift` exists in both native folders and the two copies must match. `npm run test:scheduling` fails if they don't.
+
+Live Activities need a native build (they don't run in Expo Go):
+
+```bash
+npx expo prebuild --platform ios --clean
+```
+
+```bash
+npm run ios:dev
+```
+
+EAS builds register the extension's bundle id and provisioning profile automatically. Run `eas build -p ios` interactively once so EAS can create credentials for the new `.liveactivity` target.
+
+## iOS Home Screen & Lock Screen widgets
+
+The same widget extension also ships the WidgetKit widgets, so there is still only one extension target to sign:
+
+- **Next Checkpoint** (Home Screen, small and medium): next checkpoint time, title, streak, and on medium a live countdown plus today's `2 of 3 cleared` progress.
+- **Checkpoint** (Lock Screen, rectangular and circular): next checkpoint time and streak at a glance.
+
+Tapping a widget opens `socialpressurealarm://checkpoint/<id>`, or `socialpressurealarm://ringing?alarmId=<id>` while the check-in window is open, or the app's home screen when no checkpoint is set.
+
+How the data gets there:
+
+- `lib/widget-snapshot-plan.ts` builds a compact JSON snapshot from the alarm store (pure, tested by `npm run test:scheduling`).
+- `lib/widget-snapshot.ts` writes it to the App Group `UserDefaults` (`group.com.miraxhlika.socialpressurealarm`) through the local `modules/checkpoint-widget-bridge/` module, then calls `WidgetCenter.shared.reloadAllTimelines()`. It runs on every store write (create, edit, delete, clear, miss, Grace Pass, hydration), skips the write when nothing visible changed, and does nothing on Android, on web, in Expo Go, or in builds without the App Group.
+- `targets/checkpoint-live-activity/CheckpointWidgetSnapshot.swift` decodes the snapshot and builds a timeline with entries at each checkpoint's start and deadline and at midnight, so the widgets move on to the next checkpoint and reset today's count without the app running.
+- The snapshot keys, App Group id, and storage key are duplicated in TypeScript and Swift. `npm run test:scheduling` fails if they drift.
+
+### App Group provisioning (EAS)
+
+The App Group entitlement is set in `app.json` (`ios.entitlements["com.apple.security.application-groups"]`), and `expo-target.config.js` gives the widget extension the same group.
+
+1. Run an interactive build once so EAS can register the App Group and update the provisioning profiles for both the app and the `.liveactivity` extension:
+
+   ```bash
+   eas build -p ios --profile production
+   ```
+
+   When EAS asks to sync capabilities or regenerate the provisioning profiles, say yes.
+
+2. If EAS can't manage capabilities for your Apple account, do it by hand in the [Apple Developer portal](https://developer.apple.com/account/resources/identifiers/list):
+   - Identifiers → App Groups → register `group.com.miraxhlika.socialpressurealarm`.
+   - Enable **App Groups** on both `com.miraxhlika.socialpressurealarm` and `com.miraxhlika.socialpressurealarm.liveactivity`, and tick that group on each.
+   - Regenerate the provisioning profiles (or run `eas credentials -p ios` and remove the old profiles so EAS creates new ones).
+
+3. For local builds, run `npx expo prebuild --platform ios --clean`, open the workspace in Xcode, and check that both the `CheckpointAlarm` and `CheckpointWidgets` targets list the App Group under Signing & Capabilities.
+
+If the App Group is missing from a build, the app keeps working and the widgets just show their empty state ("No checkpoint set · Tap to schedule").
+
 ## Helpful commands
 
 ```bash

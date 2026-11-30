@@ -20,9 +20,18 @@ import {
   getCheckpointReadinessNotificationCopy,
   getWeeklyReviewNotificationCopy,
 } from '@/lib/checkpoint-templates';
+import {
+  ANDROID_CUSTOM_SOUND_CHANNELS,
+  DEFAULT_ALARM_CHANNEL_ID,
+  NotificationSoundId,
+  getAndroidChannelIdForSound,
+  getNotificationSoundFileName,
+  normalizeNotificationSoundId,
+  resolveNotificationSoundId,
+} from '@/lib/notification-sounds';
 import { readScopedStorageValue, writeScopedStorageValue } from '@/lib/storage';
 
-const ALARM_CHANNEL_ID = 'social-pressure-alarm';
+const ALARM_CHANNEL_ID = DEFAULT_ALARM_CHANNEL_ID;
 const SOCIAL_PUSH_CHANNEL_ID = 'social-pressure-social-alerts';
 const NOTIFICATION_PREFERENCES_STORAGE_KEY = 'social-pressure-alarm/notification-preferences';
 const WEEKLY_REVIEW_NOTIFICATION_STORAGE_KEY = 'social-pressure-alarm/weekly-review-notification';
@@ -43,6 +52,8 @@ export type NotificationPreferences = {
   urgencyRemindersEnabled: boolean;
   eveningReadinessRemindersEnabled: boolean;
   weeklyReviewRemindersEnabled: boolean;
+  /** Global soundscape. A checkpoint's own `soundId` overrides it. */
+  soundId?: NotificationSoundId;
 };
 
 export type NotificationPermissionState = 'granted' | 'provisional' | 'denied' | 'undetermined';
@@ -62,6 +73,7 @@ export const DEFAULT_NOTIFICATION_PREFERENCES: NotificationPreferences = {
   urgencyRemindersEnabled: false,
   eveningReadinessRemindersEnabled: false,
   weeklyReviewRemindersEnabled: false,
+  soundId: 'terracotta-chime',
 };
 
 Notifications.setNotificationHandler({
@@ -73,22 +85,71 @@ Notifications.setNotificationHandler({
   }),
 });
 
+let androidChannelsPromise: Promise<void> | null = null;
+
+async function createAndroidNotificationChannelsAsync() {
+  await Notifications.setNotificationChannelAsync(ALARM_CHANNEL_ID, {
+    name: 'Checkpoint reminders',
+    importance: Notifications.AndroidImportance.MAX,
+    sound: 'default',
+    vibrationPattern: [0, 300, 200, 300],
+    lockscreenVisibility: Notifications.AndroidNotificationVisibility.PUBLIC,
+  });
+  // Android fixes a channel's sound at creation, so each tone has its own.
+  await Promise.all(
+    ANDROID_CUSTOM_SOUND_CHANNELS.map((channel) =>
+      Notifications.setNotificationChannelAsync(channel.id, {
+        name: channel.name,
+        importance: Notifications.AndroidImportance.MAX,
+        sound: channel.sound,
+        vibrationPattern: [0, 300, 200, 300],
+        lockscreenVisibility: Notifications.AndroidNotificationVisibility.PUBLIC,
+      })
+    )
+  );
+  await Notifications.setNotificationChannelAsync(SOCIAL_PUSH_CHANNEL_ID, {
+    name: 'Circle alerts',
+    importance: Notifications.AndroidImportance.HIGH,
+    sound: 'default',
+    vibrationPattern: [0, 250, 200, 250],
+    lockscreenVisibility: Notifications.AndroidNotificationVisibility.PRIVATE,
+  });
+}
+
+/** Creates the Android channels once per launch; a no-op on other platforms. */
+function ensureAndroidNotificationChannelsAsync() {
+  if (Platform.OS !== 'android') {
+    return Promise.resolve();
+  }
+
+  androidChannelsPromise ??= createAndroidNotificationChannelsAsync().catch((error) => {
+    androidChannelsPromise = null;
+    throw error;
+  });
+  return androidChannelsPromise;
+}
+
+function getNotificationSound(alarm: Pick<Alarm, 'soundId'> | null, preferences: NotificationPreferences, kind: string) {
+  const soundId = resolveNotificationSoundId({
+    alarmSoundId: alarm?.soundId,
+    kind,
+    preferenceSoundId: preferences.soundId,
+  });
+
+  return {
+    soundId,
+    sound: getNotificationSoundFileName(soundId),
+    channelId: getAndroidChannelIdForSound(soundId),
+  };
+}
+
+function withChannelId(trigger: Notifications.SchedulableNotificationTriggerInput, channelId: string) {
+  return { ...trigger, channelId } as Notifications.SchedulableNotificationTriggerInput;
+}
+
 export async function configureNotificationsAsync() {
   if (Platform.OS === 'android') {
-    await Notifications.setNotificationChannelAsync(ALARM_CHANNEL_ID, {
-      name: 'Checkpoint reminders',
-      importance: Notifications.AndroidImportance.MAX,
-      sound: 'default',
-      vibrationPattern: [0, 300, 200, 300],
-      lockscreenVisibility: Notifications.AndroidNotificationVisibility.PUBLIC,
-    });
-    await Notifications.setNotificationChannelAsync(SOCIAL_PUSH_CHANNEL_ID, {
-      name: 'Circle alerts',
-      importance: Notifications.AndroidImportance.HIGH,
-      sound: 'default',
-      vibrationPattern: [0, 250, 200, 250],
-      lockscreenVisibility: Notifications.AndroidNotificationVisibility.PRIVATE,
-    });
+    await ensureAndroidNotificationChannelsAsync();
   }
 
   if (Platform.OS === 'ios' || Platform.OS === 'android') {
@@ -129,6 +190,7 @@ function normalizeNotificationPreferences(value: unknown): NotificationPreferenc
       typeof value.weeklyReviewRemindersEnabled === 'boolean'
         ? value.weeklyReviewRemindersEnabled
         : DEFAULT_NOTIFICATION_PREFERENCES.weeklyReviewRemindersEnabled,
+    soundId: normalizeNotificationSoundId(value.soundId) ?? DEFAULT_NOTIFICATION_PREFERENCES.soundId,
   };
 }
 
@@ -252,27 +314,32 @@ export function getAlarmNotificationStrategyKey(
   scheduledFor: Date
 ) {
   return [
-    'core:4',
+    'core:5',
     `schedule:${alarm.repeatSchedule}:${alarm.hour}:${alarm.minute}:${alarm.timezone}:${alarm.scheduleRevision}`,
     `category:${getCheckpointNotificationCategory(alarm)}`,
     `urgency:${preferences.urgencyRemindersEnabled && getUrgencyReminderDelaySeconds(alarm.gracePeriodSeconds) ? 1 : 0}`,
     `readiness:${
       preferences.eveningReadinessRemindersEnabled && shouldScheduleEveningReadinessReminder(alarm, scheduledFor) ? 1 : 0
     }`,
+    `sound:${resolveNotificationSoundId({ alarmSoundId: alarm.soundId, preferenceSoundId: preferences.soundId })}`,
   ].join('|');
 }
 
 function createPlanItem(
   alarm: Alarm,
+  preferences: NotificationPreferences,
   kind: AlarmNotificationKind,
   slot: string,
-  trigger: Notifications.SchedulableNotificationTriggerInput,
+  baseTrigger: Notifications.SchedulableNotificationTriggerInput,
   copy: { title: string; body: string },
   optional: boolean,
   weekday?: number
 ): NotificationPlanItem {
   const categoryIdentifier = getCheckpointNotificationCategoryForKind(alarm, kind);
-  const triggerSignature = JSON.stringify({ trigger, categoryIdentifier: categoryIdentifier ?? null });
+  const { channelId, sound, soundId } = getNotificationSound(alarm, preferences, kind);
+  const trigger = withChannelId(baseTrigger, channelId);
+  // The sound is part of the signature so a tone change reschedules on iOS too.
+  const triggerSignature = JSON.stringify({ trigger, categoryIdentifier: categoryIdentifier ?? null, soundId });
   const identifier = getCheckpointNotificationId(alarm.id, alarm.scheduleRevision, kind, slot);
 
   return {
@@ -286,7 +353,7 @@ function createPlanItem(
       content: {
         title: copy.title,
         body: copy.body,
-        sound: 'default',
+        sound,
         ...(categoryIdentifier ? { categoryIdentifier } : {}),
         data: {
           alarmId: alarm.id,
@@ -304,6 +371,7 @@ function createPlanItem(
 
 function buildRecurringItems(
   alarm: Alarm,
+  preferences: NotificationPreferences,
   kind: AlarmNotificationKind,
   hour: number,
   minute: number,
@@ -315,6 +383,7 @@ function buildRecurringItems(
     return [
       createPlanItem(
         alarm,
+        preferences,
         kind,
         'daily',
         {
@@ -332,6 +401,7 @@ function buildRecurringItems(
   return (weekdays ?? [2, 3, 4, 5, 6]).map((weekday) =>
     createPlanItem(
       alarm,
+      preferences,
       kind,
       `w${weekday}`,
       {
@@ -368,6 +438,7 @@ export function buildAlarmNotificationPlan(
   if (alarm.repeatSchedule === 'once') {
     const primary = createPlanItem(
       alarm,
+      preferences,
       'primary',
       scheduledFor.toISOString(),
       {
@@ -395,6 +466,7 @@ export function buildAlarmNotificationPlan(
       items.push(
         createPlanItem(
           alarm,
+          preferences,
           'urgency',
           reminderDate.toISOString(),
           {
@@ -413,6 +485,7 @@ export function buildAlarmNotificationPlan(
 
   const items = buildRecurringItems(
     alarm,
+    preferences,
     'primary',
     alarm.hour,
     alarm.minute,
@@ -435,13 +508,14 @@ export function buildAlarmNotificationPlan(
 
     if (alarm.repeatSchedule === 'daily') {
       const shifted = shiftWeekdayAndTime(1, alarm.hour, alarm.minute, urgencyDelayMinutes);
-      items.push(...buildRecurringItems(alarm, 'urgency', shifted.hour, shifted.minute, urgencyCopy, true));
+      items.push(...buildRecurringItems(alarm, preferences, 'urgency', shifted.hour, shifted.minute, urgencyCopy, true));
     } else {
       for (const sourceWeekday of [2, 3, 4, 5, 6]) {
         const shifted = shiftWeekdayAndTime(sourceWeekday, alarm.hour, alarm.minute, urgencyDelayMinutes);
         items.push(
           ...buildRecurringItems(
             alarm,
+            preferences,
             'urgency',
             shifted.hour,
             shifted.minute,
@@ -463,6 +537,7 @@ export function buildAlarmNotificationPlan(
     items.push(
       ...buildRecurringItems(
         alarm,
+        preferences,
         'readiness',
         20,
         0,
@@ -487,6 +562,7 @@ export async function reconcileAlarmNotificationPlanAsync(
   }
 
   const preferences = await readNotificationPreferences();
+  await ensureAndroidNotificationChannelsAsync().catch(() => null);
   const scheduledFor = options?.scheduledFor
     ? new Date(options.scheduledFor)
     : createNextAlarmDateForSchedule(alarm.hour, alarm.minute, alarm.repeatSchedule);
@@ -648,6 +724,11 @@ export async function scheduleCheckpointSnoozeAsync(alarm: Alarm, delaySeconds: 
   );
 
   const categoryIdentifier = getCheckpointNotificationCategoryForKind(alarm, 'snooze');
+  const [preferences] = await Promise.all([
+    readNotificationPreferences(),
+    ensureAndroidNotificationChannelsAsync().catch(() => null),
+  ]);
+  const { channelId, sound } = getNotificationSound(alarm, preferences, 'snooze');
   await cancelCheckpointSnoozeAsync(alarm.id);
   await scheduleLocalNotificationAsync(
     {
@@ -655,7 +736,7 @@ export async function scheduleCheckpointSnoozeAsync(alarm: Alarm, delaySeconds: 
       content: {
         title: copy.title,
         body: copy.body,
-        sound: 'default',
+        sound,
         ...(categoryIdentifier ? { categoryIdentifier } : {}),
         data: {
           alarmId: alarm.id,
@@ -668,7 +749,7 @@ export async function scheduleCheckpointSnoozeAsync(alarm: Alarm, delaySeconds: 
       trigger: {
         type: Notifications.SchedulableTriggerInputTypes.DATE,
         date: remindAt,
-        channelId: ALARM_CHANNEL_ID,
+        channelId,
       },
     },
     'The reminder could not be scheduled. Check in now instead.'
@@ -746,13 +827,16 @@ export async function syncWeeklyReviewReminderAsync(
     return null;
   }
 
+  const weeklyReviewSound = getNotificationSound(null, resolvedPreferences, 'weekly-review');
+  await ensureAndroidNotificationChannelsAsync().catch(() => null);
   const scheduledNotifications = await Notifications.getAllScheduledNotificationsAsync();
   const existingWeeklyReview = scheduledNotifications.find(
     (notification) => notification.identifier === WEEKLY_REVIEW_NOTIFICATION_ID
   );
   if (
     existingWeeklyReview &&
-    existingWeeklyReview.content.categoryIdentifier === NOTIFICATION_CATEGORY_IDS.WEEKLY_REVIEW
+    existingWeeklyReview.content.categoryIdentifier === NOTIFICATION_CATEGORY_IDS.WEEKLY_REVIEW &&
+    existingWeeklyReview.content.data?.soundId === weeklyReviewSound.soundId
   ) {
     await writeScopedStorageValue(WEEKLY_REVIEW_NOTIFICATION_STORAGE_KEY, WEEKLY_REVIEW_NOTIFICATION_ID);
     return {
@@ -771,10 +855,11 @@ export async function syncWeeklyReviewReminderAsync(
       content: {
         title: weeklyReviewContent.title,
         body: weeklyReviewContent.body,
-        sound: 'default',
+        sound: weeklyReviewSound.sound,
         categoryIdentifier: NOTIFICATION_CATEGORY_IDS.WEEKLY_REVIEW,
         data: {
           kind: 'weekly-review',
+          soundId: weeklyReviewSound.soundId,
         },
       },
       trigger: {
@@ -782,7 +867,7 @@ export async function syncWeeklyReviewReminderAsync(
         weekday: 1,
         hour: 18,
         minute: 0,
-        channelId: ALARM_CHANNEL_ID,
+        channelId: weeklyReviewSound.channelId,
       },
     },
     'The weekly review reminder could not be scheduled.'

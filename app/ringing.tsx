@@ -69,6 +69,7 @@ import {
 import { trackAnalyticsEvent } from '@/lib/analytics';
 import { getCheckpointLiveCopy, getCheckpointTemplate } from '@/lib/checkpoint-templates';
 import { haptics } from '@/lib/haptics';
+import { endCheckpointActivity, startOrUpdateCheckpointActivity } from '@/lib/live-activity';
 import {
   cancelAlarmNotificationAsync,
   cancelAlarmNotificationsForAlarmAsync,
@@ -938,6 +939,13 @@ export default function RingingScreen() {
     return getAlarmDeadlineTimestamp(alarm);
   }, [alarm]);
 
+  // Mirror the live grace countdown onto the Lock Screen / Dynamic Island.
+  useEffect(() => {
+    if (alarm) {
+      void startOrUpdateCheckpointActivity(alarm);
+    }
+  }, [alarm]);
+
   const liveCopy = useMemo(
     () => getCheckpointLiveCopy(alarm?.useCaseType ?? 'custom', alarm?.label ?? ''),
     [alarm?.label, alarm?.useCaseType]
@@ -1077,6 +1085,7 @@ export default function RingingScreen() {
         }
 
         accepted = true;
+        void endCheckpointActivity(alarm.id);
         const store = await readAlarmStore();
         const successEntry = store.successHistory.find(
           (entry) => entry.alarmId === alarm.id && entry.confirmedAt === confirmedAt
@@ -1242,6 +1251,7 @@ export default function RingingScreen() {
         scheduledFor: alarm.scheduledFor,
         capturedAt: new Date().toISOString(),
       });
+      void endCheckpointActivity(alarm.id);
       const store = await readAlarmStore();
       await trackAnalyticsEvent('checkpoint_missed', {
         checkpointId: alarm.id,

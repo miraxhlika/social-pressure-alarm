@@ -37,6 +37,7 @@ import {
 import { formatAlarmRuntimeTime, readAlarmStore } from '@/lib/alarms';
 import { getPrimaryAlarm } from '@/lib/dashboard';
 import { haptics } from '@/lib/haptics';
+import { endCheckpointActivity } from '@/lib/live-activity';
 import { ProgressBadge, getProgressSummary } from '@/lib/progress';
 import { listMySocialCircles } from '@/lib/social/circles';
 import { findCircleName, getOutcomeShareConfirmation } from '@/lib/social/settings';
@@ -49,6 +50,8 @@ type SuccessState = {
   completedToday: number;
   currentStreak: number;
   failuresToday: number;
+  gracePassBanked: boolean;
+  gracePassUnlocked: boolean;
   isFirstClear: boolean;
   nextAlarm: Alarm | null;
   successEntry: SuccessHistoryEntry | null;
@@ -330,6 +333,13 @@ export default function SuccessScreen() {
   const { reduceMotion } = useMaterialPreferences();
   const [isLoading, setIsLoading] = useState(true);
   const [successState, setSuccessState] = useState<SuccessState | null>(null);
+
+  // A cleared checkpoint should never linger on the Lock Screen.
+  useEffect(() => {
+    if (params.alarmId) {
+      void endCheckpointActivity(params.alarmId);
+    }
+  }, [params.alarmId]);
   const isSetupComplete = params.mode === 'setup_complete';
   const shouldPromptSecondCheckpoint = params.promptSecondCheckpoint === '1';
 
@@ -363,6 +373,12 @@ export default function SuccessScreen() {
           completedToday: todayProgress.completedToday,
           currentStreak: store.currentStreak,
           failuresToday: todayProgress.failuresToday,
+          gracePassBanked: !isSetupComplete && progressSummary.gracePass.banked > 0,
+          gracePassUnlocked:
+            !isSetupComplete &&
+            progressSummary.gracePass.banked > 0 &&
+            Boolean(successEntry) &&
+            progressSummary.gracePass.earnedAt === successEntry?.confirmedAt,
           isFirstClear: !isSetupComplete && store.successHistory.length === 1,
           nextAlarm: getPrimaryAlarm(store.alarms),
           successEntry,
@@ -499,6 +515,9 @@ export default function SuccessScreen() {
   const showAccountabilityAction = isFirstClear && !shouldPromptSecondCheckpoint;
   const hasBadges = !isSetupComplete && successState.activeBadges.length > 0;
   const nextRevealDelay = hasBadges ? 545 : 465;
+  const rhythmLabel = `${successState.currentStreak}-${
+    successState.alarm?.repeatSchedule === 'once' ? 'clear' : 'day'
+  } rhythm`;
 
   return (
     <AppScreen
@@ -597,6 +616,40 @@ export default function SuccessScreen() {
             ) : null}
           </GlassSurface>
         </StaggeredReveal>
+
+        {successState.gracePassBanked ? (
+          <StaggeredReveal delayMs={430} distance={10}>
+            <View
+              accessibilityLabel={
+                successState.gracePassUnlocked
+                  ? `${rhythmLabel} unlocked a Grace Pass`
+                  : 'Grace Pass banked. It can protect your streak from one miss.'
+              }
+              accessible
+              style={[
+                styles.gracePassRow,
+                successState.gracePassUnlocked && {
+                  backgroundColor: colors.warningSurface,
+                  borderColor: withAlpha(colors.warning, '45'),
+                },
+              ]}>
+              <Ionicons
+                color={successState.gracePassUnlocked ? colors.warning : colors.muted}
+                name="ticket-outline"
+                size={14}
+              />
+              <Text
+                style={[
+                  styles.gracePassText,
+                  { color: successState.gracePassUnlocked ? colors.warning : colors.textSoft },
+                ]}>
+                {successState.gracePassUnlocked
+                  ? `${rhythmLabel} unlocked a Grace Pass`
+                  : 'Grace Pass banked · covers one future miss'}
+              </Text>
+            </View>
+          </StaggeredReveal>
+        ) : null}
 
         {hasBadges ? (
           <StaggeredReveal delayMs={465} distance={12}>
@@ -894,6 +947,22 @@ function SummaryMetric({
 }
 
 const styles = StyleSheet.create({
+  gracePassRow: {
+    alignItems: 'center',
+    alignSelf: 'center',
+    borderColor: 'transparent',
+    borderRadius: Radius.pill,
+    borderWidth: 1,
+    flexDirection: 'row',
+    gap: 6,
+    paddingHorizontal: 12,
+    paddingVertical: 6,
+  },
+  gracePassText: {
+    ...TextPresets.label,
+    fontSize: 12,
+    lineHeight: 16,
+  },
   content: {
     flexGrow: 1,
     gap: 0,

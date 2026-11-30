@@ -20,6 +20,7 @@ function createProgressStore(progressState: ReturnType<typeof buildAccountProgre
     failureHistory: progressState.failureHistory,
     successHistory: progressState.successHistory,
     checkpointPresets: [],
+    gracePasses: 0,
   };
 }
 
