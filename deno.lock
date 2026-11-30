@@ -9,6 +9,7 @@
   "workspace": {
     "packageJson": {
       "dependencies": [
+        "npm:@bacons/apple-targets@~4.0.7",
         "npm:@expo/vector-icons@^15.0.3",
         "npm:@react-native-async-storage/async-storage@2.2.0",
         "npm:@react-native-community/datetimepicker@8.4.4",
@@ -20,6 +21,7 @@
         "npm:eslint-config-expo@10.0",
         "npm:eslint@^9.25.0",
         "npm:expo-apple-authentication@~8.0.8",
+        "npm:expo-audio@~1.1.1",
         "npm:expo-camera@~17.0.10",
         "npm:expo-clipboard@~8.0.8",
         "npm:expo-constants@~18.0.13",

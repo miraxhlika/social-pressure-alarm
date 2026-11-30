@@ -3,6 +3,11 @@ import {
   getFailureOccurrenceTimestamp,
   getSuccessOccurrenceTimestamp,
 } from '@/lib/alarm-history';
+import {
+  GRACE_PASS_STREAK_INTERVAL,
+  MAX_BANKED_GRACE_PASSES,
+  normalizeGracePassCount,
+} from '@/lib/grace-pass';
 import { AlarmOutcome, AlarmStore, SuccessHistoryEntry, UseCaseType } from '@/types/alarm';
 
 const WEEK_IN_MS = 7 * 24 * 60 * 60 * 1000;
@@ -82,6 +87,32 @@ export type MilestoneProgress = {
   remainingWins: number;
 };
 
+export {
+  GRACE_PASS_STREAK_INTERVAL,
+  getGracePassRecovery,
+  spendGracePass,
+  type GracePassRecovery,
+} from '@/lib/grace-pass';
+
+export type GracePassStatus = {
+  banked: number;
+  /** Clears until the next pass is earned; 0 while the bank is full. */
+  clearsUntilNext: number;
+  /** When the banked pass was earned (ISO), if known. */
+  earnedAt: string | null;
+};
+
+export function getGracePassStatus(store: AlarmStore): GracePassStatus {
+  const banked = normalizeGracePassCount(store.gracePasses);
+  const remainder = store.currentStreak % GRACE_PASS_STREAK_INTERVAL;
+
+  return {
+    banked,
+    clearsUntilNext: banked >= MAX_BANKED_GRACE_PASSES ? 0 : GRACE_PASS_STREAK_INTERVAL - remainder,
+    earnedAt: banked > 0 ? store.gracePassEarnedAt ?? null : null,
+  };
+}
+
 export type ProgressSummary = {
   checkpointTitle: string;
   currentStreakMilestone: (typeof STREAK_MILESTONES)[number] | null;
@@ -94,6 +125,7 @@ export type ProgressSummary = {
   recentWins: SuccessHistoryEntry[];
   latestSuccess: SuccessHistoryEntry | null;
   nextGoalCopy: string;
+  gracePass: GracePassStatus;
 };
 
 type AttemptRecord = {
@@ -438,5 +470,6 @@ export function getProgressSummary(store: AlarmStore, now = Date.now()): Progres
           milestoneProgress.remainingWins === 1 ? 'win' : 'wins'
         } to reach ${nextStreakMilestone.title}.`
       : 'You are in the highest streak tier.',
+    gracePass: getGracePassStatus(store),
   };
 }

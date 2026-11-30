@@ -96,7 +96,7 @@ export async function unregisterSignedInDevicePushToken() {
   }
 }
 
-async function invokeCircleAlert(action: 'missed_checkpoint' | 'nudge', alarmEventId: string) {
+async function invokeCircleAlert(action: 'missed_checkpoint' | 'nudge' | 'cheer', alarmEventId: string) {
   const client = getSupabaseClient();
   const session = await getSocialSession().catch(() => null);
 
@@ -128,4 +128,8 @@ export async function sendMissedCheckpointAlertForEvent(alarmEventId: string) {
 
 export async function sendCircleNudge(alarmEventId: string) {
   return invokeCircleAlert('nudge', alarmEventId);
+}
+
+export async function sendCircleCheerAlert(alarmEventId: string) {
+  return invokeCircleAlert('cheer', alarmEventId);
 }

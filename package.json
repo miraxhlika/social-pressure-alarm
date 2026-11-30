@@ -10,10 +10,11 @@
     "ios:dev": "expo run:ios",
     "web": "expo start --web",
     "lint": "expo lint",
-    "test:scheduling": "deno test --sloppy-imports lib/alarm-schedule.test.ts lib/notification-identity.test.ts lib/notification-categories.test.ts lib/checkpoint-completion.test.ts",
+    "test:scheduling": "deno test --sloppy-imports --allow-read=modules/checkpoint-live-activity,targets/checkpoint-live-activity,app.json lib/alarm-schedule.test.ts lib/notification-identity.test.ts lib/notification-categories.test.ts lib/checkpoint-completion.test.ts lib/notification-sounds.test.ts lib/grace-pass.test.ts lib/social/circle-engagement.test.ts lib/live-activity-plan.test.ts lib/widget-snapshot-plan.test.ts",
     "testflight:build": "eas build -p ios --profile production",
     "testflight:submit": "eas submit -p ios --latest",
-    "testflight:release": "npm run testflight:build && npm run testflight:submit"
+    "testflight:release": "npm run testflight:build && npm run testflight:submit",
+    "sounds:generate": "node scripts/generate-sounds.js"
   },
   "dependencies": {
     "@expo/vector-icons": "^15.0.3",
@@ -25,6 +26,7 @@
     "@supabase/supabase-js": "^2.100.1",
     "expo": "~54.0.33",
     "expo-apple-authentication": "~8.0.8",
+    "expo-audio": "~1.1.1",
     "expo-camera": "~17.0.10",
     "expo-clipboard": "~8.0.8",
     "expo-constants": "~18.0.13",
@@ -55,6 +57,7 @@
     "react-native-worklets": "0.5.1"
   },
   "devDependencies": {
+    "@bacons/apple-targets": "~4.0.7",
     "@types/react": "~19.1.0",
     "eslint": "^9.25.0",
     "eslint-config-expo": "~10.0.0",

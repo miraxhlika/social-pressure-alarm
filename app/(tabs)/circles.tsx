@@ -73,7 +73,14 @@ import {
   joinSocialCircleWithInviteCode,
   listMySocialCircles,
 } from '@/lib/social/circles';
-import { listVisibleSocialFeed } from '@/lib/social/feed';
+import {
+  CircleReactionType,
+  EventReactionState,
+  applyCheerToggle,
+  computeCircleStreak,
+  createEmptyReactionSummary,
+} from '@/lib/social/circle-engagement';
+import { listVisibleSocialFeed, toggleEventCheer } from '@/lib/social/feed';
 import { sendCircleNudge } from '@/lib/social/push';
 import { getSocialQueueSummary } from '@/lib/social/queue';
 import { SocialCircleSummary, SocialFeedItem } from '@/lib/social/types';
@@ -147,7 +154,7 @@ function getShortFirstName(label: string) {
   return trimmed.split(/\s+/)[0] ?? trimmed;
 }
 
-type CircleActivityItem = {
+type CircleActivityItem = EventReactionState & {
   id: string;
   actorId: string;
   isOwnEvent: boolean;
@@ -161,6 +168,7 @@ type CircleActivityItem = {
   checkpointLabel: string;
   resolvedAt: string;
   canSendNudge: boolean;
+  canCheer: boolean;
 };
 
 type PresenceStatus = 'cleared' | 'nudgeable' | 'nudged' | 'missed' | 'quiet';
@@ -271,6 +279,9 @@ function buildCircleActivityFeed(
       checkpointLabel: event.alarmLabel,
       resolvedAt: event.resolvedAt,
       canSendNudge: false,
+      canCheer: false,
+      reactions: createEmptyReactionSummary(),
+      viewerHasCheered: false,
     }));
   const queuedIds = new Set(queuedItems.map((item) => item.id));
   const deliveredItems: CircleActivityItem[] = remoteItems
@@ -289,6 +300,10 @@ function buildCircleActivityFeed(
       checkpointLabel: item.alarmLabel,
       resolvedAt: item.resolvedAt,
       canSendNudge: item.outcome === 'missed' && !item.isOwnEvent,
+      canCheer: item.outcome === 'confirmed' && !item.isOwnEvent,
+      reactions: item.reactions,
+      viewerHasCheered: item.viewerHasCheered,
+      viewerReactionType: item.viewerReactionType,
     }));
 
   return [...queuedItems, ...deliveredItems].sort(
@@ -466,6 +481,7 @@ export default function CirclesScreen() {
   const [visibleActivityLimit, setVisibleActivityLimit] = useState(ACTIVITY_VISIBLE_STEP);
   const [nudgingEventId, setNudgingEventId] = useState<string | null>(null);
   const [nudgedEventIds, setNudgedEventIds] = useState<Set<string>>(() => new Set());
+  const cheeringEventIdsRef = useRef<Set<string>>(new Set());
   const [statusFeedback, setStatusFeedback] = useState<string | undefined>(undefined);
   const statusFeedbackTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [hasFirstClear, setHasFirstClear] = useState(false);
@@ -852,6 +868,42 @@ export default function CirclesScreen() {
     }
   };
 
+  const handleToggleCheer = async (item: CircleActivityItem, reactionType: CircleReactionType = 'cheer') => {
+    if (!item.canCheer || cheeringEventIdsRef.current.has(item.id)) {
+      return;
+    }
+
+    const applyToItem = (update: (current: CircleActivityItem) => CircleActivityItem) =>
+      setActivityItems((currentItems) =>
+        currentItems.map((candidate) => (candidate.id === item.id ? update(candidate) : candidate))
+      );
+    const previousState: EventReactionState = {
+      reactions: item.reactions,
+      viewerHasCheered: item.viewerHasCheered,
+      viewerReactionType: item.viewerReactionType,
+    };
+    const willCheer = !(item.viewerHasCheered && item.viewerReactionType === reactionType);
+
+    cheeringEventIdsRef.current.add(item.id);
+    applyToItem((current) => applyCheerToggle(current, reactionType));
+
+    if (willCheer) {
+      haptics.success();
+    } else {
+      haptics.selection();
+    }
+
+    try {
+      await toggleEventCheer(item.id, item.circleId, reactionType);
+    } catch (error) {
+      haptics.error();
+      applyToItem((current) => ({ ...current, ...previousState }));
+      flashStatusFeedback(getErrorMessage(error, 'Cheer could not be sent'));
+    } finally {
+      cheeringEventIdsRef.current.delete(item.id);
+    }
+  };
+
   const handleLoadOlderActivity = async () => {
     if (isLoadingOlderActivity) {
       return;
@@ -935,6 +987,8 @@ export default function CirclesScreen() {
     () => buildCirclePulseSummary(filteredActivityItems, nudgedEventIds, profile?.displayName),
     [filteredActivityItems, nudgedEventIds, profile?.displayName]
   );
+
+  const circleStreak = useMemo(() => computeCircleStreak(filteredActivityItems), [filteredActivityItems]);
 
   const pulseScopeTitle = activeCircle
     ? `Today in ${activeCircle.name}`
@@ -1084,6 +1138,7 @@ export default function CirclesScreen() {
 
               <CircleReveal delayMs={0}>
                 <CirclePulseHero
+                  circleStreak={circleStreak}
                   clearedToday={pulseSummary.clearedToday}
                   colors={colors}
                   isDark={isDark}
@@ -1131,6 +1186,9 @@ export default function CirclesScreen() {
                           item={item}
                           key={item.id}
                           onSendNudge={handleSendNudge}
+                          onToggleCheer={(activityItem) => {
+                            void handleToggleCheer(activityItem);
+                          }}
                           showCircleName={circles.length > 1 && selectedActivityCircleId === 'all'}
                         />
                       ))}
@@ -1476,6 +1534,7 @@ function PulseBreathingDot({ color, pulse }: { color: string; pulse: boolean }) 
 }
 
 function CirclePulseHero({
+  circleStreak,
   clearedToday,
   colors,
   isDark,
@@ -1486,6 +1545,7 @@ function CirclePulseHero({
   participants,
   title,
 }: {
+  circleStreak: number;
   clearedToday: number;
   colors: AppColors;
   isDark: boolean;
@@ -1600,6 +1660,7 @@ function CirclePulseHero({
           <Text numberOfLines={2} style={[styles.pulseTitle, { color: colors.text }]}>
             {title}
           </Text>
+          {circleStreak >= 2 ? <CircleStreakBadge colors={colors} streak={circleStreak} /> : null}
         </View>
 
         {isRefreshing && totalToday === 0 ? (
@@ -1941,6 +2002,105 @@ function NudgePillButton({
   );
 }
 
+function CircleStreakBadge({ colors, streak }: { colors: AppColors; streak: number }) {
+  return (
+    <View
+      accessibilityLabel={`${streak}-day circle streak`}
+      style={[
+        styles.circleStreakBadge,
+        {
+          backgroundColor: withAlpha(colors.glow, '33'),
+          borderColor: withAlpha(colors.primary, '38'),
+        },
+      ]}>
+      <Ionicons color={colors.primary} name="flame" size={12} />
+      <Text style={[styles.circleStreakLabel, { color: colors.primaryStrong }]}>
+        {streak}-day circle streak
+      </Text>
+    </View>
+  );
+}
+
+function CheerPill({
+  cheered,
+  colors,
+  count,
+  interactive,
+  onPress,
+  person,
+}: {
+  cheered: boolean;
+  colors: AppColors;
+  count: number;
+  interactive: boolean;
+  onPress: () => void;
+  person: string;
+}) {
+  const { reduceMotion } = useMaterialPreferences();
+  const pressScale = useSharedValue(1);
+  const pop = useSharedValue(1);
+
+  useEffect(() => {
+    return () => {
+      cancelAnimation(pressScale);
+      cancelAnimation(pop);
+    };
+  }, [pop, pressScale]);
+
+  const animatedStyle = useAnimatedStyle(() => ({
+    transform: [{ scale: pressScale.get() * pop.get() }],
+  }));
+
+  const handlePress = () => {
+    if (!reduceMotion) {
+      cancelAnimation(pop);
+      pop.set(cheered ? 0.92 : 1.16);
+      pop.set(withSpring(1, checklistSpring));
+    }
+    onPress();
+  };
+
+  const label = count > 0 ? String(count) : 'Cheer';
+
+  return (
+    <AnimatedPressable
+      accessibilityLabel={
+        interactive
+          ? cheered
+            ? `Remove your cheer for ${person}. ${count} cheers.`
+            : `Cheer ${person}. ${count} cheers.`
+          : `${count} ${count === 1 ? 'cheer' : 'cheers'}`
+      }
+      accessibilityRole={interactive ? 'button' : 'text'}
+      accessibilityState={interactive ? { selected: cheered } : undefined}
+      disabled={!interactive}
+      hitSlop={6}
+      onPress={handlePress}
+      onPressIn={() => {
+        if (!reduceMotion && interactive) {
+          pressScale.set(withTiming(0.92, pressInTiming));
+        }
+      }}
+      onPressOut={() => {
+        if (!reduceMotion) {
+          pressScale.set(withSpring(1, dockSpring));
+        }
+      }}
+      style={[
+        styles.cheerPill,
+        cheered
+          ? { backgroundColor: colors.primary, borderColor: colors.primaryStrong }
+          : { backgroundColor: withAlpha(colors.glow, '24'), borderColor: withAlpha(colors.primary, '30') },
+        animatedStyle,
+      ]}>
+      <Text style={styles.cheerEmoji}>👏</Text>
+      <Text style={[styles.cheerLabel, { color: cheered ? colors.primaryText : colors.primary }]}>
+        {label}
+      </Text>
+    </AnimatedPressable>
+  );
+}
+
 function CircleActivityCard({
   colors,
   hasNudged,
@@ -1948,6 +2108,7 @@ function CircleActivityCard({
   isNudging,
   item,
   onSendNudge,
+  onToggleCheer,
   showCircleName,
 }: {
   colors: AppColors;
@@ -1956,6 +2117,7 @@ function CircleActivityCard({
   isNudging: boolean;
   item: CircleActivityItem;
   onSendNudge: (item: CircleActivityItem) => void;
+  onToggleCheer: (item: CircleActivityItem) => void;
   showCircleName: boolean;
 }) {
   const isMissed = item.outcome === 'missed';
@@ -2081,6 +2243,17 @@ function CircleActivityCard({
               {showCircleName ? ` · ${item.circleName}` : ''}
               {item.isPending ? ' · Syncing' : ''}
             </Text>
+
+            {!isMissed && (item.canCheer || item.reactions.total > 0) ? (
+              <CheerPill
+                cheered={item.viewerHasCheered}
+                colors={colors}
+                count={item.reactions.total}
+                interactive={item.canCheer}
+                onPress={() => onToggleCheer(item)}
+                person={item.person}
+              />
+            ) : null}
           </View>
 
           {item.canSendNudge ? (
@@ -2761,6 +2934,45 @@ const styles = StyleSheet.create({
     ...ClockType,
     fontSize: 12,
     lineHeight: 16,
+  },
+  circleStreakBadge: {
+    alignItems: 'center',
+    alignSelf: 'flex-start',
+    borderRadius: Radius.pill,
+    borderWidth: 1,
+    flexDirection: 'row',
+    gap: 4,
+    marginTop: 4,
+    paddingHorizontal: 9,
+    paddingVertical: 3,
+  },
+  circleStreakLabel: {
+    ...TextPresets.label,
+    fontSize: 11,
+    fontWeight: '800',
+    lineHeight: 14,
+  },
+  cheerPill: {
+    alignItems: 'center',
+    borderRadius: Radius.pill,
+    borderWidth: 1,
+    flexDirection: 'row',
+    gap: 4,
+    marginLeft: 'auto',
+    minHeight: 26,
+    paddingHorizontal: 9,
+    paddingVertical: 3,
+  },
+  cheerEmoji: {
+    fontSize: 12,
+    lineHeight: 15,
+  },
+  cheerLabel: {
+    ...TextPresets.label,
+    fontSize: 11,
+    fontVariant: ['tabular-nums'],
+    fontWeight: '800',
+    lineHeight: 14,
   },
   nudgeRow: {
     alignItems: 'center',

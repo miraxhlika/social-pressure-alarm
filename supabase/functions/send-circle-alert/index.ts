@@ -1,6 +1,6 @@
 import { createClient, type SupabaseClient } from 'https://esm.sh/@supabase/supabase-js@2';
 
-type AlertAction = 'missed_checkpoint' | 'nudge';
+type AlertAction = 'missed_checkpoint' | 'nudge' | 'cheer';
 
 type AlarmEventRow = {
   id: string;
@@ -9,6 +9,7 @@ type AlarmEventRow = {
   outcome: 'confirmed' | 'missed';
   circle_id: string | null;
   share_misses: boolean;
+  share_successes?: boolean;
 };
 
 type ProfileRow = {
@@ -39,6 +40,13 @@ const EXPO_PUSH_URL = 'https://exp.host/--/api/v2/push/send';
 const SOCIAL_PUSH_CHANNEL_ID = 'social-pressure-social-alerts';
 const NUDGE_MESSAGE_KEY = 'check_in';
 const NUDGE_COPY = 'Check back in and reset the next one.';
+/** Only fan out for a cheer that was just created, so stale toggles never re-notify. */
+const CHEER_ALERT_FRESHNESS_MS = 2 * 60 * 1000;
+const CHEER_TITLE_BY_TYPE: Record<string, string> = {
+  cheer: 'cheered your clear 👏',
+  fire: 'is fired up about your clear 🔥',
+  proud: 'is proud of your clear ✨',
+};
 
 const corsHeaders = {
   'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type',
@@ -350,6 +358,95 @@ async function handleNudge(alarmEventId: string, callerId: string) {
   });
 }
 
+async function handleCheer(alarmEventId: string, callerId: string) {
+  const admin = getAdminClient();
+
+  if (!admin) {
+    throw new Error('Function is missing Supabase environment configuration.');
+  }
+
+  const { data: eventData, error: eventError } = await admin
+    .from('alarm_events')
+    .select('id, user_id, alarm_label, outcome, circle_id, share_misses, share_successes')
+    .eq('id', alarmEventId)
+    .maybeSingle();
+
+  if (eventError) {
+    throw eventError;
+  }
+
+  const event = eventData as AlarmEventRow | null;
+
+  if (!event || event.outcome !== 'confirmed' || !event.share_successes || !event.circle_id) {
+    return jsonResponse({ delivered: 0, reason: 'not_shared_clear' });
+  }
+
+  if (event.user_id === callerId) {
+    return jsonResponse({ delivered: 0, reason: 'own_event' });
+  }
+
+  // The caller's reaction row is the authorization: RLS only lets circle members insert it.
+  const { data: reaction, error: reactionError } = await admin
+    .from('alarm_event_reactions')
+    .select('reaction_type, created_at')
+    .eq('event_id', event.id)
+    .eq('actor_id', callerId)
+    .maybeSingle();
+
+  if (reactionError) {
+    throw reactionError;
+  }
+
+  const typedReaction = reaction as { reaction_type: string; created_at: string } | null;
+
+  if (!typedReaction) {
+    return jsonResponse({ error: 'Cheer first, then notify.' }, 403);
+  }
+
+  if (Date.now() - new Date(typedReaction.created_at).getTime() > CHEER_ALERT_FRESHNESS_MS) {
+    return jsonResponse({ delivered: 0, reason: 'stale_cheer' });
+  }
+
+  const { data: recipientMembership, error: membershipError } = await admin
+    .from('circle_memberships')
+    .select('notifications_enabled')
+    .eq('circle_id', event.circle_id)
+    .eq('user_id', event.user_id)
+    .maybeSingle();
+
+  if (membershipError) {
+    throw membershipError;
+  }
+
+  const profileById = await getProfilesById([callerId, event.user_id]);
+  const recipientProfile = profileById.get(event.user_id);
+
+  if (
+    recipientProfile?.allow_circle_notifications !== true ||
+    (recipientMembership as { notifications_enabled: boolean } | null)?.notifications_enabled !== true
+  ) {
+    return jsonResponse({ delivered: 0, reason: 'recipient_opted_out' });
+  }
+
+  const senderName = getDisplayName(profileById.get(callerId));
+  const pushTokens = await getPushTokensForUsers([event.user_id]);
+  const messages = pushTokens.map<ExpoPushMessage>((token) => ({
+    to: token.expo_push_token,
+    sound: 'default',
+    title: `${senderName} ${CHEER_TITLE_BY_TYPE[typedReaction.reaction_type] ?? CHEER_TITLE_BY_TYPE.cheer}`,
+    body: `${event.alarm_label || 'Your checkpoint'} — your circle noticed.`,
+    channelId: SOCIAL_PUSH_CHANNEL_ID,
+    data: {
+      alarmEventId: event.id,
+      circleId: event.circle_id ?? '',
+      kind: 'circle-cheer',
+    },
+  }));
+  const result = await sendExpoPushes(messages);
+
+  return jsonResponse({ delivered: result.sent });
+}
+
 Deno.serve(async (req) => {
   if (req.method === 'OPTIONS') {
     return new Response('ok', {
@@ -382,6 +479,10 @@ Deno.serve(async (req) => {
 
     if (action === 'nudge') {
       return await handleNudge(alarmEventId, caller.id);
+    }
+
+    if (action === 'cheer') {
+      return await handleCheer(alarmEventId, caller.id);
     }
 
     return jsonResponse({ error: 'Unsupported alert action.' }, 400);

@@ -1,5 +1,12 @@
 import { normalizeSharedCompletionDetails } from '@/lib/checkpoint-completion';
 import { getSocialSession, getSupabaseClient } from '@/lib/social/client';
+import {
+  CircleReactionRow,
+  CircleReactionType,
+  createEmptyReactionSummary,
+  summarizeEventReactions,
+} from '@/lib/social/circle-engagement';
+import { sendCircleCheerAlert } from '@/lib/social/push';
 import { SocialFeedItem } from '@/lib/social/types';
 
 type VisibleAlarmEventRow = {
@@ -76,6 +83,8 @@ function mapVisibleAlarmEventRow(row: VisibleAlarmEventRow): SocialFeedItem | nu
     actorDisplayName: row.actor_display_name,
     actorHandle: row.actor_handle,
     isOwnEvent: row.is_own_event,
+    reactions: createEmptyReactionSummary(),
+    viewerHasCheered: false,
     sharePayload: {
       currentStreak,
       longestStreak,
@@ -127,19 +136,101 @@ async function listVisibleAlarmEventRows(limitCount: number, offsetCount: number
   return ((fallbackData ?? []) as VisibleAlarmEventRow[]).slice(boundedOffset, boundedOffset + boundedLimit);
 }
 
+async function listReactionRowsForEvents(eventIds: string[]) {
+  const client = getSupabaseClient();
+
+  if (!client || eventIds.length === 0) {
+    return [] as CircleReactionRow[];
+  }
+
+  const { data, error } = await client
+    .from('alarm_event_reactions')
+    .select('event_id, actor_id, reaction_type')
+    .in('event_id', eventIds);
+
+  if (error) {
+    throw error;
+  }
+
+  return (data ?? []) as CircleReactionRow[];
+}
+
 export async function listVisibleSocialFeed({ limitCount = 8, offsetCount = 0 }: ListVisibleSocialFeedOptions = {}) {
   const rows = await listVisibleAlarmEventRows(limitCount, offsetCount);
-
-  return rows
+  const items = rows
     .map(mapVisibleAlarmEventRow)
-    .filter((item): item is SocialFeedItem => item !== null)
-    .map((item) => ({
-      ...item,
-      alarmLabel: getTrimmedString(item.alarmLabel) || 'Checkpoint',
-      circleName: getTrimmedString(item.circleName) || 'Accountability circle',
-      actorDisplayName: getTrimmedString(item.actorDisplayName) || 'Circle member',
-      actorHandle: getTrimmedString(item.actorHandle) || 'member',
-      resolvedAt: getOptionalIsoString(item.resolvedAt) ?? new Date().toISOString(),
-      scheduledFor: getOptionalIsoString(item.scheduledFor),
-    }));
+    .filter((item): item is SocialFeedItem => item !== null);
+  const session = await getSocialSession().catch(() => null);
+  // Reactions are additive: a backend without the reactions table still returns the feed.
+  const reactionRows = await listReactionRowsForEvents(
+    items.filter((item) => item.outcome === 'confirmed').map((item) => item.id)
+  ).catch(() => [] as CircleReactionRow[]);
+  const reactionStateByEventId = summarizeEventReactions(reactionRows, session?.user?.id);
+
+  return items.map((item) => ({
+    ...item,
+    ...reactionStateByEventId.get(item.id),
+    alarmLabel: getTrimmedString(item.alarmLabel) || 'Checkpoint',
+    circleName: getTrimmedString(item.circleName) || 'Accountability circle',
+    actorDisplayName: getTrimmedString(item.actorDisplayName) || 'Circle member',
+    actorHandle: getTrimmedString(item.actorHandle) || 'member',
+    resolvedAt: getOptionalIsoString(item.resolvedAt) ?? new Date().toISOString(),
+    scheduledFor: getOptionalIsoString(item.scheduledFor),
+  }));
+}
+
+const cheerAlertedEventIds = new Set<string>();
+
+/**
+ * Toggle the viewer's reaction on a shared clear. Same type removes it, another type swaps it.
+ * Pair with `applyCheerToggle` for the optimistic UI; the resolved value is the server truth.
+ */
+export async function toggleEventCheer(
+  eventId: string,
+  circleId: string,
+  reactionType: CircleReactionType = 'cheer'
+) {
+  const client = getSupabaseClient();
+  const session = await getSocialSession().catch(() => null);
+
+  if (!client || !session?.user) {
+    throw new Error('Sign in to cheer your circle.');
+  }
+
+  const actorId = session.user.id;
+  const { data: removedRows, error: deleteError } = await client
+    .from('alarm_event_reactions')
+    .delete()
+    .eq('event_id', eventId)
+    .eq('actor_id', actorId)
+    .select('reaction_type');
+
+  if (deleteError) {
+    throw deleteError;
+  }
+
+  const removedType = (removedRows as { reaction_type: string }[] | null)?.[0]?.reaction_type;
+
+  if (removedType === reactionType) {
+    return { cheered: false as const, reactionType: undefined };
+  }
+
+  const { error: insertError } = await client.from('alarm_event_reactions').insert({
+    actor_id: actorId,
+    circle_id: circleId,
+    event_id: eventId,
+    reaction_type: reactionType,
+  });
+
+  if (insertError) {
+    throw insertError;
+  }
+
+  // One push per event per app session, so toggling can't spam the owner.
+  if (!cheerAlertedEventIds.has(eventId)) {
+    cheerAlertedEventIds.add(eventId);
+    void sendCircleCheerAlert(eventId).catch(() => null);
+  }
+
+  return { cheered: true as const, reactionType };
 }

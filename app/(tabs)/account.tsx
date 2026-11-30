@@ -12,19 +12,27 @@ import { AppCard } from '@/components/ui/app-card';
 import { AppInput } from '@/components/ui/app-input';
 import { AppScreen } from '@/components/ui/app-screen';
 import { FlowTopBar } from '@/components/ui/flow-primitives';
+import { SoundscapePicker } from '@/components/soundscape-picker';
 import { LoadingBlock } from '@/components/ui/loading-block';
 import { StateCard } from '@/components/ui/state-card';
 import { StatusPill } from '@/components/ui/status-pill';
 import { disclosureCloseTiming, disclosureOpenTiming } from '@/constants/motion';
 import { Fonts, Radius, Spacing, TextPresets, Type, getAppColors } from '@/constants/theme';
 import { useColorScheme } from '@/hooks/use-color-scheme';
-import { readAlarmStore, resetAlarmStore } from '@/lib/alarms';
+import { readAlarmStore, readLocalAlarmStore, resetAlarmStore } from '@/lib/alarms';
 import {
   ExactAlarmAccessState,
   getExactAlarmAccessState,
   openExactAlarmSettingsAsync,
 } from '@/lib/exact-alarm-access';
 import { haptics } from '@/lib/haptics';
+import {
+  LiveActivityAvailability,
+  getLiveActivityAvailability,
+  readLiveActivityPreference,
+  saveLiveActivityPreference,
+  syncCheckpointLiveActivity,
+} from '@/lib/live-activity';
 import {
   DEFAULT_NOTIFICATION_PREFERENCES,
   NotificationPermissionState,
@@ -208,6 +216,9 @@ export default function AccountScreen() {
   const [notificationPermissionState, setNotificationPermissionState] =
     useState<NotificationPermissionState>('undetermined');
   const [exactAlarmAccessState, setExactAlarmAccessState] = useState<ExactAlarmAccessState>('unsupported');
+  const [liveActivityAvailability, setLiveActivityAvailability] =
+    useState<LiveActivityAvailability>('unsupported');
+  const [liveActivitiesEnabled, setLiveActivitiesEnabled] = useState(true);
   const [reminderPreferences, setReminderPreferences] = useState(DEFAULT_NOTIFICATION_PREFERENCES);
   const [isReminderPreferencesLoading, setIsReminderPreferencesLoading] = useState(true);
   const [isReminderPreferencesSubmitting, setIsReminderPreferencesSubmitting] = useState(false);
@@ -272,15 +283,19 @@ export default function AccountScreen() {
     setIsReminderPreferencesLoading(true);
 
     try {
-      const [storedPreferences, permissionState, exactAlarmState] = await Promise.all([
+      const [storedPreferences, permissionState, exactAlarmState, liveActivityPreference] = await Promise.all([
         readNotificationPreferences(),
         getNotificationPermissionState(),
         getExactAlarmAccessState(),
+        readLiveActivityPreference(),
       ]);
 
       setReminderPreferences(storedPreferences);
       setNotificationPermissionState(permissionState);
       setExactAlarmAccessState(exactAlarmState);
+      // Re-read on every return to the app so an iOS Settings change shows up.
+      setLiveActivityAvailability(getLiveActivityAvailability());
+      setLiveActivitiesEnabled(liveActivityPreference);
       setReminderFeedback(null);
     } finally {
       setIsReminderPreferencesLoading(false);
@@ -398,6 +413,28 @@ export default function AccountScreen() {
         ? 'Camera access is ready for proof-code scanning.'
         : 'Camera access is still unavailable. Enable it in device settings before linking or clearing a checkpoint.',
     });
+  };
+
+  const handleToggleLiveActivities = async (enabled: boolean) => {
+    if (enabled && getLiveActivityAvailability() === 'disabled-by-system') {
+      // iOS owns this switch; send the user to Checkpoint Alarm's settings page.
+      void Linking.openSettings();
+      return;
+    }
+
+    setLiveActivitiesEnabled(enabled);
+
+    try {
+      await saveLiveActivityPreference(enabled);
+
+      if (enabled) {
+        const store = await readLocalAlarmStore();
+        await syncCheckpointLiveActivity(store.alarms);
+      }
+    } catch {
+      setLiveActivitiesEnabled(!enabled);
+      haptics.error();
+    }
   };
 
   const handleRequestNotificationAccess = async () => {
@@ -776,6 +813,20 @@ export default function AccountScreen() {
                   variant="secondary"
                 />
               ) : null}
+              {Platform.OS === 'ios' && liveActivityAvailability !== 'unsupported' ? (
+                <PreferenceSwitch
+                  description={
+                    liveActivityAvailability === 'disabled-by-system'
+                      ? 'Turned off in iOS Settings. Allow Live Activities for Checkpoint Alarm to see the countdown.'
+                      : 'Show the live grace countdown on the Lock Screen and in the Dynamic Island.'
+                  }
+                  label="Live Activities (Lock Screen)"
+                  onValueChange={(value) => {
+                    void handleToggleLiveActivities(value);
+                  }}
+                  value={liveActivitiesEnabled && liveActivityAvailability === 'available'}
+                />
+              ) : null}
               {reminderFeedback && reminderFeedbackColors ? (
                 <FeedbackMessage colors={reminderFeedbackColors} message={reminderFeedback.message} />
               ) : null}
@@ -829,7 +880,7 @@ export default function AccountScreen() {
         <SettingsRow
           icon="time-outline"
           isExpanded={activeSettingsPanel === 'reminders'}
-          subtitle="Extra nudges and weekly review"
+          subtitle="Soundscape, extra nudges, and weekly review"
           title="Reminder behavior"
           onPress={() => setActiveSettingsPanel(activeSettingsPanel === 'reminders' ? null : 'reminders')}
         />
@@ -867,6 +918,22 @@ export default function AccountScreen() {
                       setReminderFeedback(null);
                     }}
                   />
+                  <View style={styles.soundscapeSection}>
+                    <View style={styles.preferenceCopy}>
+                      <Text style={[styles.preferenceLabel, { color: colors.text }]}>Soundscape</Text>
+                      <Text style={[styles.preferenceDescription, { color: colors.textSoft }]}>
+                        The tone your checkpoints ring with. Tap to preview.
+                      </Text>
+                    </View>
+                    <SoundscapePicker
+                      showUrgencyHint={reminderPreferences.urgencyRemindersEnabled}
+                      value={reminderPreferences.soundId ?? 'default'}
+                      onChange={(soundId) => {
+                        setReminderPreferences((current) => ({ ...current, soundId: soundId ?? 'default' }));
+                        setReminderFeedback(null);
+                      }}
+                    />
+                  </View>
                   {reminderFeedback && reminderFeedbackColors ? (
                     <FeedbackMessage colors={reminderFeedbackColors} message={reminderFeedback.message} />
                   ) : null}
@@ -1446,6 +1513,10 @@ const styles = StyleSheet.create({
     ...TextPresets.body,
     fontSize: 12,
     lineHeight: 17,
+  },
+  soundscapeSection: {
+    gap: Spacing.sm,
+    paddingTop: Spacing.xs,
   },
   preferenceSwitch: {
     marginRight: -3,

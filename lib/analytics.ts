@@ -66,7 +66,7 @@ export type AnalyticsPayloadMap = {
   };
   first_miss: BaseCheckpointPayload;
   miss_recovery_action: BaseCheckpointPayload & {
-    action: 'reschedule' | 'edit' | 'retry';
+    action: 'reschedule' | 'edit' | 'retry' | 'grace_pass';
   };
   second_checkpoint_created: BaseCheckpointPayload;
   invite_sent: {

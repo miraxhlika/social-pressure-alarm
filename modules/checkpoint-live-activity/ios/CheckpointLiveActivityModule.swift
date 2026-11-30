@@ -1,0 +1,135 @@
+import ExpoModulesCore
+import Foundation
+
+#if canImport(ActivityKit)
+import ActivityKit
+#endif
+
+struct CheckpointActivityPayload: Record {
+  @Field var alarmId: String = ""
+  @Field var title: String = ""
+  @Field var badgeKind: String = "confirm"
+  @Field var badgeLabel: String = "Hold to confirm"
+  @Field var placeHint: String = ""
+  @Field var firesAtMs: Double = 0
+  @Field var deadlineMs: Double = 0
+  @Field var ringingUrl: String = ""
+  @Field var homeUrl: String = ""
+}
+
+final class LiveActivitiesDisabledException: Exception {
+  override var reason: String {
+    "Live Activities are turned off for this app in iOS Settings."
+  }
+}
+
+public class CheckpointLiveActivityModule: Module {
+  public func definition() -> ModuleDefinition {
+    Name("CheckpointLiveActivity")
+
+    /// ActivityKit with `ActivityContent` and stale dates needs iOS 16.2.
+    Function("isSupported") { () -> Bool in
+      if #available(iOS 16.2, *) {
+        return true
+      }
+      return false
+    }
+
+    /// False when the user switched Live Activities off in iOS Settings.
+    Function("areActivitiesEnabled") { () -> Bool in
+      if #available(iOS 16.2, *) {
+        return ActivityAuthorizationInfo().areActivitiesEnabled
+      }
+      return false
+    }
+
+    Function("getActiveAlarmIds") { () -> [String] in
+      if #available(iOS 16.2, *) {
+        return CheckpointActivityController.activeAlarmIds()
+      }
+      return []
+    }
+
+    /// Updates this checkpoint's activity in place, or requests a new one.
+    /// Any activity for a different checkpoint is ended first so the Lock
+    /// Screen only ever shows the most urgent checkpoint.
+    AsyncFunction("startOrUpdate") { (payload: CheckpointActivityPayload) async throws -> String? in
+      if #available(iOS 16.2, *) {
+        return try await CheckpointActivityController.startOrUpdate(payload)
+      }
+      return nil
+    }
+
+    /// Ends the activity for `alarmId`, or every checkpoint activity when nil.
+    AsyncFunction("end") { (alarmId: String?) async -> Void in
+      if #available(iOS 16.2, *) {
+        await CheckpointActivityController.end(alarmId: alarmId)
+      }
+    }
+  }
+}
+
+@available(iOS 16.2, *)
+enum CheckpointActivityController {
+  typealias CheckpointActivity = Activity<CheckpointActivityAttributes>
+
+  static func activeAlarmIds() -> [String] {
+    CheckpointActivity.activities
+      .filter { isLive($0) }
+      .map { $0.attributes.alarmId }
+  }
+
+  static func startOrUpdate(_ payload: CheckpointActivityPayload) async throws -> String {
+    let firesAt = Date(timeIntervalSince1970: payload.firesAtMs / 1000)
+    let deadline = Date(timeIntervalSince1970: max(payload.deadlineMs, payload.firesAtMs) / 1000)
+    let state = CheckpointActivityAttributes.ContentState(
+      title: payload.title,
+      badgeKind: payload.badgeKind,
+      badgeLabel: payload.badgeLabel,
+      placeHint: payload.placeHint,
+      firesAt: firesAt,
+      deadline: deadline
+    )
+    // Going stale makes the system re-render the widget, which is how the
+    // UI flips from "Rings in" to the live grace countdown, and then to
+    // "Window closed", without the app running.
+    let staleDate = Date() < firesAt ? firesAt : deadline
+    let content = ActivityContent(state: state, staleDate: staleDate, relevanceScore: 100)
+
+    var existing: CheckpointActivity?
+    for activity in CheckpointActivity.activities {
+      if existing == nil, isLive(activity), activity.attributes.alarmId == payload.alarmId {
+        existing = activity
+      } else {
+        await activity.end(nil, dismissalPolicy: .immediate)
+      }
+    }
+
+    if let existing {
+      await existing.update(content)
+      return existing.id
+    }
+
+    guard ActivityAuthorizationInfo().areActivitiesEnabled else {
+      throw LiveActivitiesDisabledException()
+    }
+
+    let attributes = CheckpointActivityAttributes(
+      alarmId: payload.alarmId,
+      ringingURL: payload.ringingUrl,
+      homeURL: payload.homeUrl
+    )
+    let activity = try CheckpointActivity.request(attributes: attributes, content: content, pushType: nil)
+    return activity.id
+  }
+
+  static func end(alarmId: String?) async {
+    for activity in CheckpointActivity.activities where alarmId == nil || activity.attributes.alarmId == alarmId {
+      await activity.end(nil, dismissalPolicy: .immediate)
+    }
+  }
+
+  private static func isLive(_ activity: CheckpointActivity) -> Bool {
+    activity.activityState == .active || activity.activityState == .stale
+  }
+}

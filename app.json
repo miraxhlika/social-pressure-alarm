@@ -15,8 +15,14 @@
       "bundleIdentifier": "com.miraxhlika.socialpressurealarm",
       "backgroundColor": "#FEF4E8",
       "appleTeamId": "2U2TF6G3Z8",
+      "entitlements": {
+        "com.apple.security.application-groups": [
+          "group.com.miraxhlika.socialpressurealarm"
+        ]
+      },
       "infoPlist": {
-        "ITSAppUsesNonExemptEncryption": false
+        "ITSAppUsesNonExemptEncryption": false,
+        "NSSupportsLiveActivities": true
       }
     },
     "android": {
@@ -39,7 +45,16 @@
     "plugins": [
       "expo-router",
       "expo-apple-authentication",
-      "expo-notifications",
+      [
+        "expo-notifications",
+        {
+          "sounds": [
+            "./assets/sounds/terracotta_chime.wav",
+            "./assets/sounds/sunrise_pulse.wav",
+            "./assets/sounds/crisp_beacon.wav"
+          ]
+        }
+      ],
       [
         "expo-camera",
         {
@@ -59,7 +74,16 @@
           }
         }
       ],
-      "@react-native-community/datetimepicker"
+      "@react-native-community/datetimepicker",
+      [
+        "expo-audio",
+        {
+          "microphonePermission": false,
+          "recordAudioAndroid": false
+        }
+      ],
+      "@bacons/apple-targets",
+      "./plugins/with-min-pod-deployment-target"
     ],
     "experiments": {
       "typedRoutes": true,
