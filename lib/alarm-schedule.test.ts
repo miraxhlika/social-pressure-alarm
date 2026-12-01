@@ -2,7 +2,9 @@ import {
   advanceRecurringOccurrence,
   createAlarmOccurrenceKey,
   createNextOccurrenceDate,
+  createOneTimeOccurrenceDate,
   enumerateElapsedOccurrences,
+  rezoneOneTimeOccurrence,
   shiftWeekdayAndTime,
 } from './alarm-schedule';
 
@@ -88,4 +90,38 @@ Deno.test('urgency reminder shifts across midnight and weekday boundaries', () =
     hour: 0,
     minute: 20,
   });
+});
+
+Deno.test('one-time checkpoint resolves a picked future date in its timezone', () => {
+  const date = createOneTimeOccurrenceDate({ year: 2026, month: 12, day: 18 }, 15, 0, 'America/New_York');
+  assertEquals(date.toISOString(), '2026-12-18T20:00:00.000Z');
+});
+
+Deno.test('one-time checkpoint picked across a DST change keeps its wall-clock time', () => {
+  const date = createOneTimeOccurrenceDate({ year: 2027, month: 3, day: 15 }, 9, 0, 'America/New_York');
+  assertEquals(date.toISOString(), '2027-03-15T13:00:00.000Z');
+});
+
+Deno.test('timezone change keeps a one-time checkpoint on its picked date', () => {
+  const next = rezoneOneTimeOccurrence({
+    scheduledFor: '2026-12-18T20:00:00.000Z',
+    hour: 15,
+    minute: 0,
+    fromTimezone: 'America/New_York',
+    toTimezone: 'Europe/Berlin',
+    now: new Date('2026-12-01T12:00:00.000Z'),
+  });
+  assertEquals(next.toISOString(), '2026-12-18T14:00:00.000Z');
+});
+
+Deno.test('timezone change falls back to the next occurrence when the re-zoned date passed', () => {
+  const next = rezoneOneTimeOccurrence({
+    scheduledFor: '2026-12-01T13:00:00.000Z',
+    hour: 8,
+    minute: 0,
+    fromTimezone: 'America/New_York',
+    toTimezone: 'Europe/Berlin',
+    now: new Date('2026-12-01T12:00:00.000Z'),
+  });
+  assertEquals(next.toISOString(), '2026-12-02T07:00:00.000Z');
 });

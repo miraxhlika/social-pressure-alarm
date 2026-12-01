@@ -134,6 +134,7 @@ type FormErrors = {
   label?: string;
   expectedQrPayload?: string;
   gracePeriodSeconds?: string;
+  schedule?: string;
 };
 
 type CreateStep = 0 | 1 | 2;
@@ -183,6 +184,56 @@ function createInitialTime() {
   const now = new Date();
   now.setHours(now.getHours() + 1, 0, 0, 0);
   return now;
+}
+
+const MAX_ONE_TIME_DAYS_AHEAD = 365;
+
+function startOfLocalDay(date: Date) {
+  const nextDate = new Date(date);
+  nextDate.setHours(0, 0, 0, 0);
+  return nextDate;
+}
+
+function addLocalDays(date: Date, days: number) {
+  const nextDate = startOfLocalDay(date);
+  nextDate.setDate(nextDate.getDate() + days);
+  return nextDate;
+}
+
+function isSameLocalDay(left: Date, right: Date) {
+  return (
+    left.getFullYear() === right.getFullYear() &&
+    left.getMonth() === right.getMonth() &&
+    left.getDate() === right.getDate()
+  );
+}
+
+function combineDateAndTime(date: Date, time: Date) {
+  return new Date(date.getFullYear(), date.getMonth(), date.getDate(), time.getHours(), time.getMinutes(), 0, 0);
+}
+
+// Without an explicit date, a one-time checkpoint runs at the next occurrence of
+// its time: today if that is still ahead, otherwise tomorrow.
+function getDefaultScheduleDate(time: Date, now = new Date()) {
+  const today = startOfLocalDay(now);
+  return combineDateAndTime(today, time).getTime() > now.getTime() ? today : addLocalDays(today, 1);
+}
+
+function formatScheduleDateLabel(date: Date, now = new Date()) {
+  if (isSameLocalDay(date, now)) {
+    return 'Today';
+  }
+
+  if (isSameLocalDay(date, addLocalDays(now, 1))) {
+    return 'Tomorrow';
+  }
+
+  return date.toLocaleDateString([], {
+    weekday: 'short',
+    month: 'short',
+    day: 'numeric',
+    ...(date.getFullYear() !== now.getFullYear() ? { year: 'numeric' } : {}),
+  });
 }
 
 function createFirstRunTime(useCaseType: UseCaseType = 'custom') {
@@ -328,6 +379,8 @@ export default function CreateAlarmScreen() {
     user,
   } = useSocialSession();
   const [time, setTime] = useState(createInitialTime);
+  // null = no explicit date; the one-time date follows the time (today/tomorrow).
+  const [pickedScheduleDate, setPickedScheduleDate] = useState<Date | null>(null);
   const [label, setLabel] = useState('');
   const [useCaseType, setUseCaseType] = useState<UseCaseType>('custom');
   const [placeObject, setPlaceObject] = useState('');
@@ -422,6 +475,11 @@ export default function CreateAlarmScreen() {
         ? 'Next you will scan a code. Notifications are asked when you save.'
         : '';
   }
+  const scheduleDate = useMemo(
+    () => pickedScheduleDate ?? getDefaultScheduleDate(time),
+    [pickedScheduleDate, time]
+  );
+  const scheduleDateLabel = formatScheduleDateLabel(scheduleDate);
   const formattedTime = useMemo(
     () =>
       time.toLocaleTimeString([], {
@@ -482,11 +540,32 @@ export default function CreateAlarmScreen() {
     }
 
     setTime(selectedDate);
+    setErrors((currentErrors) => ({ ...currentErrors, schedule: undefined }));
   };
 
-  const handleQuickTimeSelect = useCallback((nextDate: Date) => {
+  const handleQuickTimeSelect = useCallback((nextDate: Date, options?: { relative?: boolean }) => {
     setTime(nextDate);
+    // "+15m" means from now, so drop any explicitly picked date.
+    if (options?.relative) {
+      setPickedScheduleDate(null);
+    }
+    setErrors((currentErrors) => ({ ...currentErrors, schedule: undefined }));
   }, []);
+
+  const handleScheduleDateChange = useCallback((nextDate: Date) => {
+    setPickedScheduleDate(startOfLocalDay(nextDate));
+    setErrors((currentErrors) => ({ ...currentErrors, schedule: undefined }));
+  }, []);
+
+  const getOneTimeScheduleError = useCallback(() => {
+    if (repeatSchedule !== 'once' || isOnboardingConversion) {
+      return undefined;
+    }
+
+    return combineDateAndTime(scheduleDate, time).getTime() <= Date.now()
+      ? 'That time has already passed. Pick a later time or date.'
+      : undefined;
+  }, [isOnboardingConversion, repeatSchedule, scheduleDate, time]);
 
   useEffect(() => {
     let isMounted = true;
@@ -580,6 +659,7 @@ export default function CreateAlarmScreen() {
             : String(shouldGuideFirstRun ? FIRST_RUN_GRACE_SECONDS : prefilledTemplate.gracePeriodSeconds)
         );
         setTime(shouldGuideFirstRun ? createFirstRunTime(prefilledTemplate.useCaseType) : createInitialTime());
+        setPickedScheduleDate(null);
         setActiveStep(shouldGuideFirstRun && !hasPrefillUseCase ? 0 : 1);
         setExpandedField(shouldGuideFirstRun ? 'schedule' : null);
         return;
@@ -617,6 +697,14 @@ export default function CreateAlarmScreen() {
 
       setSourceAlarm(alarm);
       setTime(nextTime);
+      setPickedScheduleDate(
+        alarm.repeatSchedule === 'once' &&
+          activeScheduledDate &&
+          !Number.isNaN(activeScheduledDate.getTime()) &&
+          activeScheduledDate.getTime() > Date.now()
+          ? startOfLocalDay(activeScheduledDate)
+          : null
+      );
       setLabel(alarm.label);
       setUseCaseType(alarm.useCaseType);
       setPlaceObject(alarm.placeObject ?? '');
@@ -701,6 +789,7 @@ export default function CreateAlarmScreen() {
     setRepeatSchedule(defaults.repeatSchedule === 'once' ? 'daily' : defaults.repeatSchedule);
     setGracePeriodSeconds(String(FIRST_RUN_GRACE_SECONDS));
     setTime(createFirstRunTime(defaults.useCaseType));
+    setPickedScheduleDate(null);
     setErrors({});
     setActiveStep(1);
     setExpandedField('schedule');
@@ -721,6 +810,12 @@ export default function CreateAlarmScreen() {
       nextErrors.gracePeriodSeconds = 'Use at least 15 seconds.';
     }
 
+    const scheduleError = getOneTimeScheduleError();
+    if (scheduleError) {
+      nextErrors.schedule = scheduleError;
+      setExpandedField('schedule');
+    }
+
     if (Object.keys(nextErrors).length > 0) {
       setErrors((currentErrors) => ({
         ...currentErrors,
@@ -730,7 +825,7 @@ export default function CreateAlarmScreen() {
     }
 
     return true;
-  }, [label, parsedGracePeriod]);
+  }, [getOneTimeScheduleError, label, parsedGracePeriod]);
 
   const handleReturnToDetailsStep = useCallback(() => {
     setActiveStep(1);
@@ -1058,12 +1153,20 @@ export default function CreateAlarmScreen() {
       nextErrors.gracePeriodSeconds = 'Use 15 seconds or more.';
     }
 
+    const scheduleError = getOneTimeScheduleError();
+    if (scheduleError) {
+      nextErrors.schedule = scheduleError;
+    }
+
     if (Object.keys(nextErrors).length > 0) {
       saveInFlightRef.current = false;
       haptics.warning();
       setErrors(nextErrors);
-      if (nextErrors.label || nextErrors.gracePeriodSeconds) {
+      if (nextErrors.label || nextErrors.gracePeriodSeconds || nextErrors.schedule) {
         setActiveStep(1);
+        if (nextErrors.schedule && !nextErrors.label) {
+          setExpandedField('schedule');
+        }
       } else if (nextErrors.expectedQrPayload) {
         setActiveStep(2);
       }
@@ -1154,7 +1257,12 @@ export default function CreateAlarmScreen() {
             strategyKey: undefined,
             omittedKinds: [],
           }
-        : await scheduleAlarmNotificationAsync(baseAlarm);
+        : await scheduleAlarmNotificationAsync(
+            baseAlarm,
+            repeatSchedule === 'once'
+              ? { scheduledFor: combineDateAndTime(scheduleDate, time).toISOString() }
+              : undefined
+          );
       scheduledNotificationIds = scheduled.notificationIds;
 
       if (isEditMode && sourceAlarm?.notificationIds) {
@@ -1254,6 +1362,7 @@ export default function CreateAlarmScreen() {
     completionMethod,
     expectedQrPayload,
     focusNameField,
+    getOneTimeScheduleError,
     gracePeriodSeconds,
     isEditMode,
     isOnboardingConversion,
@@ -1267,6 +1376,7 @@ export default function CreateAlarmScreen() {
     returnTo,
     router,
     navigation,
+    scheduleDate,
     selectedCircleId,
     shareMisses,
     shareSuccesses,
@@ -1315,14 +1425,15 @@ export default function CreateAlarmScreen() {
       : checklistItems.length > 0
         ? `Confirm · ${checklistItems.length}`
         : 'Confirm';
-  const previewSummary = `${previewName} · ${formattedTime} ${getRepeatLabel(repeatSchedule)} · ${previewMethod}`;
+  const previewWhen = repeatSchedule === 'once' ? scheduleDateLabel : getRepeatLabel(repeatSchedule);
+  const previewSummary = `${previewName} · ${formattedTime} ${previewWhen} · ${previewMethod}`;
   const previewIcon: keyof typeof Ionicons.glyphMap =
     completionMethod === 'scan'
       ? linkMode === 'scanBarcode'
         ? 'barcode-outline'
         : 'qr-code-outline'
       : 'checkmark-done-outline';
-  const isPreviewReady = hasCheckpointName && canSaveCheckpoint;
+  const isPreviewReady = hasCheckpointName && canSaveCheckpoint && !getOneTimeScheduleError();
 
   return (
     <View style={styles.createRoot} pointerEvents={isSaving && isOnboardingConversion ? 'none' : 'auto'}>
@@ -1454,7 +1565,11 @@ export default function CreateAlarmScreen() {
           soundId={soundId}
           onPlaceObjectChange={setPlaceObject}
           onQuickTimeSelect={handleQuickTimeSelect}
-          onRepeatScheduleChange={setRepeatSchedule}
+          onRepeatScheduleChange={(nextValue) => {
+            setRepeatSchedule(nextValue);
+            setErrors((currentErrors) => ({ ...currentErrors, schedule: undefined }));
+          }}
+          onScheduleDateChange={handleScheduleDateChange}
           onSelectedCircleChange={setSelectedCircleId}
           onShareMissesToggle={handleShareMissesToggle}
           onShareSuccessesToggle={handleShareSuccessesToggle}
@@ -1477,6 +1592,8 @@ export default function CreateAlarmScreen() {
           onTimeChange={handleTimeChange}
           placeObject={placeObject}
           repeatSchedule={repeatSchedule}
+          scheduleDate={scheduleDate}
+          scheduleDateLabel={scheduleDateLabel}
           selectedTemplate={selectedTemplate}
           selectedCircleId={selectedCircleId}
           shareMisses={shareMisses}
@@ -1602,6 +1719,7 @@ function CreateDetailsStep({
   onPlaceObjectChange,
   onQuickTimeSelect,
   onRepeatScheduleChange,
+  onScheduleDateChange,
   onSelectedCircleChange,
   onShareMissesToggle,
   onShareSuccessesToggle,
@@ -1612,6 +1730,8 @@ function CreateDetailsStep({
   placeObject,
   proofCodeVerifiedAt,
   repeatSchedule,
+  scheduleDate,
+  scheduleDateLabel,
   selectedCircleId,
   selectedTemplate,
   shareMisses,
@@ -1651,8 +1771,9 @@ function CreateDetailsStep({
   onNameFocus: () => void;
   onNotesChange: (value: string) => void;
   onPlaceObjectChange: (value: string) => void;
-  onQuickTimeSelect: (date: Date) => void;
+  onQuickTimeSelect: (date: Date, options?: { relative?: boolean }) => void;
   onRepeatScheduleChange: (value: RepeatSchedule) => void;
+  onScheduleDateChange: (date: Date) => void;
   onSelectedCircleChange: (value: string) => void;
   onShareMissesToggle: () => void;
   onShareSuccessesToggle: () => void;
@@ -1663,6 +1784,8 @@ function CreateDetailsStep({
   placeObject: string;
   proofCodeVerifiedAt: string | null;
   repeatSchedule: RepeatSchedule;
+  scheduleDate: Date;
+  scheduleDateLabel: string;
   selectedCircleId: string | null;
   selectedTemplate: ReturnType<typeof getCheckpointTemplate>;
   shareMisses: boolean;
@@ -1680,7 +1803,35 @@ function CreateDetailsStep({
   time: Date;
 }) {
   const [showMoreOptions, setShowMoreOptions] = useState(false);
+  const [isDateCalendarVisible, setIsDateCalendarVisible] = useState(false);
   const colorScheme = useColorScheme();
+  const today = startOfLocalDay(new Date());
+  const tomorrow = addLocalDays(today, 1);
+  const maximumScheduleDate = addLocalDays(today, MAX_ONE_TIME_DAYS_AHEAD);
+  const isCustomScheduleDate = !isSameLocalDay(scheduleDate, today) && !isSameLocalDay(scheduleDate, tomorrow);
+  // The iOS inline calendar stays open after a pick on purpose: unmounting it in
+  // the same tap leaves the recycled native view with a stale selection (its
+  // date prop never catches up), so the next open could not re-pick that day.
+  // It closes via the Today/Tomorrow chips or by tapping the date chip again.
+  const handleScheduleDatePicked = (event: DateTimePickerEvent, selectedDate?: Date) => {
+    if (event.type !== 'set' || !selectedDate) {
+      return;
+    }
+    onScheduleDateChange(selectedDate);
+  };
+  const openScheduleDatePicker = () => {
+    if (Platform.OS === 'android') {
+      DateTimePickerAndroid.open({
+        maximumDate: maximumScheduleDate,
+        minimumDate: today,
+        mode: 'date',
+        onChange: handleScheduleDatePicked,
+        value: scheduleDate,
+      });
+      return;
+    }
+    setIsDateCalendarVisible((isVisible) => !isVisible);
+  };
   const selectedCircleName = findCircleName(socialCircles, selectedCircleId ?? undefined);
   const accountabilityValue =
     socialMode === 'circle' && selectedCircleId
@@ -1723,12 +1874,21 @@ function CreateDetailsStep({
       <View style={styles.corePanel}>
         <GlassMaterial material="sheet" />
         <CreateFieldRow
-          description={`${getRepeatLabel(repeatSchedule)} · reach window ${formatGracePeriodLabel(gracePreviewSeconds || 0)}`}
+          description={`${repeatSchedule === 'once' ? scheduleDateLabel : getRepeatLabel(repeatSchedule)} · reach window ${formatGracePeriodLabel(gracePreviewSeconds || 0)}`}
           expanded={expandedField === 'schedule'}
           icon="alarm-outline"
           onPress={() => onFieldToggle('schedule')}
           title="When"
           value={formattedTime}>
+          {errors.schedule ? (
+            <View
+              accessibilityLiveRegion="polite"
+              accessibilityRole="alert"
+              style={[styles.scheduleErrorBanner, { backgroundColor: withAlpha(colors.danger, '14'), borderColor: withAlpha(colors.danger, '40') }]}>
+              <Ionicons color={colors.danger} name="alert-circle-outline" size={18} />
+              <Text style={[styles.errorText, styles.scheduleErrorText, { color: colors.danger }]}>{errors.schedule}</Text>
+            </View>
+          ) : null}
           <View style={[styles.pickerPanel, { backgroundColor: colors.panelMuted }]}>
             <Text style={[TextPresets.label, { color: colors.text }]}>
               {guidedFirstRun ? 'Usual time after practice' : 'Time'}
@@ -1762,7 +1922,7 @@ function CreateDetailsStep({
                       if (preset.kind === 'relative') {
                         const nextDate = new Date(Date.now() + preset.offsetMinutes * 60_000);
                         nextDate.setSeconds(0, 0);
-                        onQuickTimeSelect(nextDate);
+                        onQuickTimeSelect(nextDate, { relative: true });
                       } else {
                         const nextDate = new Date(time);
                         nextDate.setHours(preset.hour, preset.minute, 0, 0);
@@ -1832,6 +1992,46 @@ function CreateDetailsStep({
               />
             ))}
           </View>
+          {repeatSchedule === 'once' ? (
+            <>
+              <Text style={[styles.editorLabel, { color: colors.textSoft }]}>DATE</Text>
+              <View style={styles.optionGrid}>
+                <OptionChip
+                  onPress={() => {
+                    setIsDateCalendarVisible(false);
+                    onScheduleDateChange(today);
+                  }}
+                  selected={isSameLocalDay(scheduleDate, today)}
+                  title="Today"
+                />
+                <OptionChip
+                  onPress={() => {
+                    setIsDateCalendarVisible(false);
+                    onScheduleDateChange(tomorrow);
+                  }}
+                  selected={isSameLocalDay(scheduleDate, tomorrow)}
+                  title="Tomorrow"
+                />
+                <OptionChip
+                  onPress={openScheduleDatePicker}
+                  selected={isCustomScheduleDate}
+                  title={isCustomScheduleDate ? scheduleDateLabel : 'Pick date…'}
+                />
+              </View>
+              {Platform.OS === 'ios' && isDateCalendarVisible ? (
+                <DateTimePicker
+                  accentColor={colors.primary}
+                  display="inline"
+                  maximumDate={maximumScheduleDate}
+                  minimumDate={today}
+                  mode="date"
+                  onChange={handleScheduleDatePicked}
+                  themeVariant={colorScheme === 'dark' ? 'dark' : 'light'}
+                  value={scheduleDate}
+                />
+              ) : null}
+            </>
+          ) : null}
         </CreateFieldRow>
 
         <CreateFieldRow
@@ -3497,6 +3697,19 @@ const styles = StyleSheet.create({
     fontSize: 12,
     lineHeight: 16,
     textAlign: 'center',
+  },
+  scheduleErrorBanner: {
+    alignItems: 'center',
+    borderRadius: 12,
+    borderWidth: 1,
+    flexDirection: 'row',
+    gap: Spacing.sm,
+    paddingHorizontal: Spacing.md,
+    paddingVertical: Spacing.sm,
+  },
+  scheduleErrorText: {
+    flex: 1,
+    textAlign: 'left',
   },
   pressed: {
     opacity: 0.86,
