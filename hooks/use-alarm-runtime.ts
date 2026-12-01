@@ -11,7 +11,7 @@ import {
   readLocalAlarmStore,
   updateAlarm,
 } from '@/lib/alarms';
-import { advanceRecurringOccurrence, createNextOccurrenceDate } from '@/lib/alarm-schedule';
+import { advanceRecurringOccurrence, createNextOccurrenceDate, getRepeatRule } from '@/lib/alarm-schedule';
 import { trackAnalyticsEvent } from '@/lib/analytics';
 import { getExactAlarmAccessState } from '@/lib/exact-alarm-access';
 import { isLiveActivitySupported, syncCheckpointLiveActivity } from '@/lib/live-activity';
@@ -109,7 +109,7 @@ function getOccurrenceAtOrBeforeDelivery(
   let occurrence = createNextOccurrenceDate(
     alarm.hour,
     alarm.minute,
-    alarm.repeatSchedule,
+    getRepeatRule(alarm),
     new Date(deliveredAt - 8 * 24 * 60 * 60 * 1000),
     alarm.timezone
   );
@@ -119,7 +119,7 @@ function getOccurrenceAtOrBeforeDelivery(
       occurrence,
       alarm.hour,
       alarm.minute,
-      alarm.repeatSchedule,
+      getRepeatRule(alarm),
       alarm.timezone
     );
 

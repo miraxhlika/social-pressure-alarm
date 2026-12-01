@@ -3,7 +3,12 @@ import * as Notifications from 'expo-notifications';
 
 import { Alarm, AlarmNotificationKind, AlarmNotificationRegistration } from '@/types/alarm';
 import { createNextAlarmDateForSchedule, formatAlarmTime } from '@/lib/alarms';
-import { shiftWeekdayAndTime } from '@/lib/alarm-schedule';
+import {
+  getRepeatRule,
+  getRepeatRuleDays,
+  getRepeatRuleKey,
+  shiftWeekdayAndTime,
+} from '@/lib/alarm-schedule';
 import {
   getNotificationAlarmId,
   getNotificationIdsForAlarms,
@@ -315,7 +320,7 @@ export function getAlarmNotificationStrategyKey(
 ) {
   return [
     'core:5',
-    `schedule:${alarm.repeatSchedule}:${alarm.hour}:${alarm.minute}:${alarm.timezone}:${alarm.scheduleRevision}`,
+    `schedule:${getRepeatRuleKey(getRepeatRule(alarm))}:${alarm.hour}:${alarm.minute}:${alarm.timezone}:${alarm.scheduleRevision}`,
     `category:${getCheckpointNotificationCategory(alarm)}`,
     `urgency:${preferences.urgencyRemindersEnabled && getUrgencyReminderDelaySeconds(alarm.gracePeriodSeconds) ? 1 : 0}`,
     `readiness:${
@@ -379,7 +384,9 @@ function buildRecurringItems(
   optional: boolean,
   weekdays?: number[]
 ) {
-  if (alarm.repeatSchedule === 'daily') {
+  const rule = getRepeatRule(alarm);
+
+  if (rule === 'daily') {
     return [
       createPlanItem(
         alarm,
@@ -398,7 +405,7 @@ function buildRecurringItems(
     ];
   }
 
-  return (weekdays ?? [2, 3, 4, 5, 6]).map((weekday) =>
+  return (weekdays ?? getExpoRepeatWeekdays(alarm)).map((weekday) =>
     createPlanItem(
       alarm,
       preferences,
@@ -416,6 +423,11 @@ function buildRecurringItems(
       weekday
     )
   );
+}
+
+/** Expo weekly triggers number days 1 (Sunday) … 7 (Saturday). */
+function getExpoRepeatWeekdays(alarm: Alarm) {
+  return (getRepeatRuleDays(getRepeatRule(alarm)) ?? []).map((day) => day + 1);
 }
 
 export function buildAlarmNotificationPlan(
@@ -506,11 +518,11 @@ export function buildAlarmNotificationPlan(
       alarm.completionMethod
     );
 
-    if (alarm.repeatSchedule === 'daily') {
+    if (getRepeatRule(alarm) === 'daily') {
       const shifted = shiftWeekdayAndTime(1, alarm.hour, alarm.minute, urgencyDelayMinutes);
       items.push(...buildRecurringItems(alarm, preferences, 'urgency', shifted.hour, shifted.minute, urgencyCopy, true));
     } else {
-      for (const sourceWeekday of [2, 3, 4, 5, 6]) {
+      for (const sourceWeekday of getExpoRepeatWeekdays(alarm)) {
         const shifted = shiftWeekdayAndTime(sourceWeekday, alarm.hour, alarm.minute, urgencyDelayMinutes);
         items.push(
           ...buildRecurringItems(
@@ -543,7 +555,10 @@ export function buildAlarmNotificationPlan(
         0,
         readinessCopy,
         true,
-        alarm.repeatSchedule === 'weekdays' ? [1, 2, 3, 4, 5] : undefined
+        // The evening before each repeat day; daily alarms keep a single daily trigger.
+        getRepeatRule(alarm) === 'daily'
+          ? undefined
+          : getExpoRepeatWeekdays(alarm).map((weekday) => ((weekday + 5) % 7) + 1)
       )
     );
   }
@@ -565,7 +580,7 @@ export async function reconcileAlarmNotificationPlanAsync(
   await ensureAndroidNotificationChannelsAsync().catch(() => null);
   const scheduledFor = options?.scheduledFor
     ? new Date(options.scheduledFor)
-    : createNextAlarmDateForSchedule(alarm.hour, alarm.minute, alarm.repeatSchedule);
+    : createNextAlarmDateForSchedule(alarm.hour, alarm.minute, getRepeatRule(alarm));
 
   if (Number.isNaN(scheduledFor.getTime()) || scheduledFor.getTime() <= Date.now()) {
     throw new Error('The checkpoint time has already passed. Choose a future time and try again.');

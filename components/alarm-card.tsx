@@ -419,7 +419,7 @@ function AlarmCardComponent({
           <Text style={[styles.time, { color: colors.text }]}>{formatAlarmRuntimeTime(alarm)}</Text>
           <View style={styles.scheduleCopy}>
             <Text numberOfLines={1} style={[styles.repeatText, { color: colors.textSoft }]}>
-              {formatRepeatSchedule(alarm.repeatSchedule)}
+              {formatRepeatSchedule(alarm)}
             </Text>
             <Text numberOfLines={1} style={[styles.nextRunText, { color: colors.muted }]}>
               {alarm.isActive ? `Next ${formatScheduledFor(alarm.scheduledFor)}` : 'Ready to schedule again'}

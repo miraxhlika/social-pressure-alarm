@@ -12,6 +12,7 @@ import {
   MAX_FAILURE_HISTORY,
   MAX_SUCCESS_HISTORY,
   RepeatSchedule,
+  RepeatWeekday,
   SuccessHistoryEntry,
 } from '@/types/alarm';
 import {
@@ -23,9 +24,14 @@ import {
   createAlarmOccurrenceKey,
   createNextOccurrenceDate,
   enumerateElapsedOccurrences,
+  formatRepeatDays,
   getDeviceTimezone,
+  getRepeatRule,
+  getRepeatRuleKey,
   getZonedParts,
   isValidTimezone,
+  normalizeRepeat,
+  RepeatRule,
   rezoneOneTimeOccurrence,
 } from '@/lib/alarm-schedule';
 import { normalizeChecklistItems, normalizeCompletionMethod } from '@/lib/checkpoint-completion';
@@ -195,10 +201,6 @@ function getRequiredIsoString(value: unknown, fallback: string) {
   return getOptionalIsoString(value) ?? fallback;
 }
 
-function getRepeatSchedule(value: unknown): RepeatSchedule {
-  return value === 'daily' || value === 'weekdays' ? value : 'once';
-}
-
 function normalizeSocialSettings(value: unknown): AlarmSocialSettings | undefined {
   if (!isRecord(value)) {
     return undefined;
@@ -264,7 +266,7 @@ function normalizeAlarm(rawAlarm: unknown): Alarm | null {
         : undefined,
     checklistItems: normalizeChecklistItems(legacyAlarm.checklistItems),
     soundId: normalizeNotificationSoundId(legacyAlarm.soundId),
-    repeatSchedule: getRepeatSchedule(legacyAlarm.repeatSchedule),
+    ...normalizeRepeat(legacyAlarm.repeatSchedule, legacyAlarm.repeatDays),
     timezone:
       getTrimmedString(legacyAlarm.timezone) && isValidTimezone(getTrimmedString(legacyAlarm.timezone) as string)
         ? (getTrimmedString(legacyAlarm.timezone) as string)
@@ -542,7 +544,7 @@ export function resolveAlarmOutcomeInStore(
           scheduledFor,
           alarm.hour,
           alarm.minute,
-          alarm.repeatSchedule,
+          getRepeatRule(alarm),
           alarm.timezone
         ).toISOString()
   );
@@ -692,7 +694,7 @@ export function reconcileOverdueAlarmOutcomesInStore(
         scheduledFor: cursor,
         hour: alarm.hour,
         minute: alarm.minute,
-        repeatSchedule: alarm.repeatSchedule,
+        repeat: getRepeatRule(alarm),
         timezone: alarm.timezone,
         gracePeriodSeconds: alarm.gracePeriodSeconds,
         now,
@@ -711,7 +713,7 @@ export function reconcileOverdueAlarmOutcomesInStore(
                   occurrence,
                   alarm.hour,
                   alarm.minute,
-                  alarm.repeatSchedule,
+                  getRepeatRule(alarm),
                   alarm.timezone
                 ).toISOString(),
           isActive: alarm.repeatSchedule !== 'once',
@@ -1163,7 +1165,7 @@ async function reconcileAlarmOutcomesAndSchedules(store: AlarmStore, runtimeStor
           : createNextOccurrenceDate(
               alarm.hour,
               alarm.minute,
-              alarm.repeatSchedule,
+              getRepeatRule(alarm),
               new Date(),
               currentTimezone
             )
@@ -1322,7 +1324,7 @@ function getAlarmSemanticKey(alarm: AlarmDefinition) {
     alarm.expectedQrPayload.trim(),
     alarm.hour,
     alarm.minute,
-    alarm.repeatSchedule,
+    getRepeatRuleKey(getRepeatRule(alarm)),
     getOneTimeWallDateKey(alarm),
   ].join('::');
 }
@@ -2222,10 +2224,10 @@ export function createNextAlarmDate(hour: number, minute: number, now = new Date
 export function createNextAlarmDateForSchedule(
   hour: number,
   minute: number,
-  repeatSchedule: RepeatSchedule,
+  repeat: RepeatRule,
   now = new Date()
 ) {
-  return createNextOccurrenceDate(hour, minute, repeatSchedule, now, getDeviceTimezone());
+  return createNextOccurrenceDate(hour, minute, repeat, now, getDeviceTimezone());
 }
 
 export function getAlarmDeadlineTimestamp(alarm: Alarm) {
@@ -2311,16 +2313,22 @@ export function formatScheduledFor(scheduledFor?: string) {
   });
 }
 
-export function formatRepeatSchedule(repeatSchedule: RepeatSchedule) {
-  if (repeatSchedule === 'daily') {
+export function formatRepeatSchedule(alarm: { repeatSchedule: RepeatSchedule; repeatDays?: readonly RepeatWeekday[] }) {
+  const rule = getRepeatRule(alarm);
+
+  if (rule === 'once') {
+    return 'One time';
+  }
+
+  if (rule === 'daily') {
     return 'Every day';
   }
 
-  if (repeatSchedule === 'weekdays') {
+  if (rule === 'weekdays') {
     return 'Weekdays';
   }
 
-  return 'One time';
+  return formatRepeatDays(rule.days);
 }
 
 export function sortAlarms(alarms: Alarm[]) {

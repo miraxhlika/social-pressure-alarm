@@ -21,6 +21,7 @@ import {
   deleteAlarm,
   formatAlarmRuntimeTime,
   formatAlarmTime,
+  formatRepeatSchedule,
   getAlarmPhase,
   getCachedHydratedAlarmStoreForScope,
   hydrateAlarmRuntimeForCurrentUser,
@@ -124,8 +125,8 @@ function formatScheduleLine(alarm: Alarm) {
     return `Mon - Fri · ${time}`;
   }
 
-  if (alarm.repeatSchedule === 'daily') {
-    return `Every day · ${time}`;
+  if (alarm.repeatSchedule !== 'once') {
+    return `${formatRepeatSchedule(alarm)} · ${time}`;
   }
 
   return alarm.isActive && alarm.scheduledFor

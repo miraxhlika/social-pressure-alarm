@@ -16,10 +16,12 @@ import {
   Platform,
   Pressable,
   ScrollView,
+  StyleProp,
   StyleSheet,
   Text,
   TextInput,
   View,
+  ViewStyle,
 } from 'react-native';
 import Animated, {
   useAnimatedStyle,
@@ -62,7 +64,14 @@ import {
   saveNewAlarm,
   updateAlarm,
 } from '@/lib/alarms';
-import { getDeviceTimezone } from '@/lib/alarm-schedule';
+import {
+  canonicalizeRepeatDays,
+  DISPLAY_WEEKDAY_ORDER,
+  formatRepeatDays,
+  getDeviceTimezone,
+  getRepeatRule,
+  getRepeatRuleDays,
+} from '@/lib/alarm-schedule';
 import { createChecklistItemId, normalizeChecklistItems } from '@/lib/checkpoint-completion';
 import { getExactAlarmAccessState } from '@/lib/exact-alarm-access';
 import { haptics } from '@/lib/haptics';
@@ -109,6 +118,7 @@ import {
   MAX_CHECKLIST_ITEMS,
   MAX_CHECKLIST_ITEM_LENGTH,
   RepeatSchedule,
+  RepeatWeekday,
   UseCaseType,
 } from '@/types/alarm';
 
@@ -143,7 +153,21 @@ const REPEAT_OPTIONS: { value: RepeatSchedule; label: string; help: string }[] =
   { value: 'once', label: 'One-time', help: 'Runs once' },
   { value: 'daily', label: 'Daily', help: 'Every day' },
   { value: 'weekdays', label: 'Weekdays', help: 'Mon to Fri' },
+  { value: 'custom', label: 'Custom days', help: 'Pick days' },
 ];
+
+// Starting point the first time someone switches to custom days.
+const DEFAULT_CUSTOM_REPEAT_DAYS: RepeatWeekday[] = [1, 3, 5];
+const WEEKDAY_TOGGLE_LETTERS: Record<RepeatWeekday, string> = { 0: 'S', 1: 'M', 2: 'T', 3: 'W', 4: 'T', 5: 'F', 6: 'S' };
+const WEEKDAY_FULL_NAMES: Record<RepeatWeekday, string> = {
+  0: 'Sunday',
+  1: 'Monday',
+  2: 'Tuesday',
+  3: 'Wednesday',
+  4: 'Thursday',
+  5: 'Friday',
+  6: 'Saturday',
+};
 
 const GRACE_PRESET_OPTIONS = [
   { value: 120, label: '2 min', help: 'Nearby' },
@@ -286,12 +310,14 @@ function normalizeReturnToParam(value: string | undefined): Href {
   return isAllowedReturn ? (value as Href) : '/';
 }
 
-function getRepeatLabel(repeatSchedule: RepeatSchedule) {
+function getRepeatLabel(repeatSchedule: RepeatSchedule, repeatDays: readonly RepeatWeekday[]) {
   switch (repeatSchedule) {
     case 'daily':
       return 'Daily';
     case 'weekdays':
       return 'Weekdays';
+    case 'custom':
+      return formatRepeatDays(repeatDays);
     default:
       return 'Once';
   }
@@ -394,6 +420,8 @@ export default function CreateAlarmScreen() {
   const [proofCodeCapturedAt, setProofCodeCapturedAt] = useState<string | null>(null);
   const [proofCodeVerifiedAt, setProofCodeVerifiedAt] = useState<string | null>(null);
   const [repeatSchedule, setRepeatSchedule] = useState<RepeatSchedule>('once');
+  // The custom day set; kept while a preset is selected so switching back restores it.
+  const [repeatDays, setRepeatDays] = useState<RepeatWeekday[]>(DEFAULT_CUSTOM_REPEAT_DAYS);
   const [gracePeriodSeconds, setGracePeriodSeconds] = useState('120');
   const [isSaving, setIsSaving] = useState(false);
   const [isScannerVisible, setIsScannerVisible] = useState(false);
@@ -557,6 +585,28 @@ export default function CreateAlarmScreen() {
     setErrors((currentErrors) => ({ ...currentErrors, schedule: undefined }));
   }, []);
 
+  // Toggling days snaps to the matching preset: all seven is Daily, Mon–Fri is Weekdays.
+  const handleRepeatDayToggle = useCallback(
+    (day: RepeatWeekday) => {
+      const currentDays = getRepeatRuleDays(getRepeatRule({ repeatSchedule, repeatDays })) ?? [];
+      const nextDays = currentDays.includes(day)
+        ? currentDays.filter((candidate) => candidate !== day)
+        : [...currentDays, day];
+
+      if (nextDays.length === 0) {
+        return;
+      }
+
+      const canonical = canonicalizeRepeatDays(nextDays);
+      setRepeatSchedule(canonical.repeatSchedule);
+
+      if (canonical.repeatDays) {
+        setRepeatDays(canonical.repeatDays);
+      }
+    },
+    [repeatDays, repeatSchedule]
+  );
+
   const getOneTimeScheduleError = useCallback(() => {
     if (repeatSchedule !== 'once' || isOnboardingConversion) {
       return undefined;
@@ -719,6 +769,9 @@ export default function CreateAlarmScreen() {
       setSelectedSavedCodePresetId(null);
       applySocialSettingsToForm(alarm.socialSettings);
       setRepeatSchedule(alarm.repeatSchedule);
+      setRepeatDays(
+        alarm.repeatSchedule === 'custom' && alarm.repeatDays?.length ? alarm.repeatDays : DEFAULT_CUSTOM_REPEAT_DAYS
+      );
       setGracePeriodSeconds(String(alarm.gracePeriodSeconds));
     };
 
@@ -1236,6 +1289,7 @@ export default function CreateAlarmScreen() {
         checklistItems: savedChecklistItems,
         soundId,
         repeatSchedule,
+        repeatDays: repeatSchedule === 'custom' ? repeatDays : undefined,
         timezone: getDeviceTimezone(),
         scheduleRevision: isEditMode && sourceAlarm ? sourceAlarm.scheduleRevision + 1 : 1,
         gracePeriodSeconds: gracePeriod,
@@ -1372,6 +1426,7 @@ export default function CreateAlarmScreen() {
     linkMode,
     notes,
     placeObject,
+    repeatDays,
     repeatSchedule,
     returnTo,
     router,
@@ -1425,7 +1480,7 @@ export default function CreateAlarmScreen() {
       : checklistItems.length > 0
         ? `Confirm · ${checklistItems.length}`
         : 'Confirm';
-  const previewWhen = repeatSchedule === 'once' ? scheduleDateLabel : getRepeatLabel(repeatSchedule);
+  const previewWhen = repeatSchedule === 'once' ? scheduleDateLabel : getRepeatLabel(repeatSchedule, repeatDays);
   const previewSummary = `${previewName} · ${formattedTime} ${previewWhen} · ${previewMethod}`;
   const previewIcon: keyof typeof Ionicons.glyphMap =
     completionMethod === 'scan'
@@ -1569,6 +1624,7 @@ export default function CreateAlarmScreen() {
             setRepeatSchedule(nextValue);
             setErrors((currentErrors) => ({ ...currentErrors, schedule: undefined }));
           }}
+          onRepeatDayToggle={handleRepeatDayToggle}
           onScheduleDateChange={handleScheduleDateChange}
           onSelectedCircleChange={setSelectedCircleId}
           onShareMissesToggle={handleShareMissesToggle}
@@ -1591,6 +1647,7 @@ export default function CreateAlarmScreen() {
           }}
           onTimeChange={handleTimeChange}
           placeObject={placeObject}
+          repeatDays={repeatDays}
           repeatSchedule={repeatSchedule}
           scheduleDate={scheduleDate}
           scheduleDateLabel={scheduleDateLabel}
@@ -1718,6 +1775,7 @@ function CreateDetailsStep({
   onNotesChange,
   onPlaceObjectChange,
   onQuickTimeSelect,
+  onRepeatDayToggle,
   onRepeatScheduleChange,
   onScheduleDateChange,
   onSelectedCircleChange,
@@ -1729,6 +1787,7 @@ function CreateDetailsStep({
   onTimeChange,
   placeObject,
   proofCodeVerifiedAt,
+  repeatDays,
   repeatSchedule,
   scheduleDate,
   scheduleDateLabel,
@@ -1772,6 +1831,7 @@ function CreateDetailsStep({
   onNotesChange: (value: string) => void;
   onPlaceObjectChange: (value: string) => void;
   onQuickTimeSelect: (date: Date, options?: { relative?: boolean }) => void;
+  onRepeatDayToggle: (day: RepeatWeekday) => void;
   onRepeatScheduleChange: (value: RepeatSchedule) => void;
   onScheduleDateChange: (date: Date) => void;
   onSelectedCircleChange: (value: string) => void;
@@ -1783,6 +1843,7 @@ function CreateDetailsStep({
   onTimeChange: (event: DateTimePickerEvent, selectedDate?: Date) => void;
   placeObject: string;
   proofCodeVerifiedAt: string | null;
+  repeatDays: RepeatWeekday[];
   repeatSchedule: RepeatSchedule;
   scheduleDate: Date;
   scheduleDateLabel: string;
@@ -1809,6 +1870,7 @@ function CreateDetailsStep({
   const tomorrow = addLocalDays(today, 1);
   const maximumScheduleDate = addLocalDays(today, MAX_ONE_TIME_DAYS_AHEAD);
   const isCustomScheduleDate = !isSameLocalDay(scheduleDate, today) && !isSameLocalDay(scheduleDate, tomorrow);
+  const activeRepeatDays = getRepeatRuleDays(getRepeatRule({ repeatSchedule, repeatDays }));
   // The iOS inline calendar stays open after a pick on purpose: unmounting it in
   // the same tap leaves the recycled native view with a stale selection (its
   // date prop never catches up), so the next open could not re-pick that day.
@@ -1848,7 +1910,11 @@ function CreateDetailsStep({
         <View style={[styles.guidedBanner, { backgroundColor: colors.primarySurface, borderColor: colors.ring }]}>
           <Ionicons color={colors.primary} name="flash-outline" size={18} />
           <Text style={[styles.guidedBannerText, { color: colors.text }]}>
-            Practice clear starts as soon as you save. Your regular {getRepeatLabel(repeatSchedule).toLowerCase()} time stays for later.
+            Practice clear starts as soon as you save. Your regular{' '}
+            {repeatSchedule === 'custom'
+              ? getRepeatLabel(repeatSchedule, repeatDays)
+              : getRepeatLabel(repeatSchedule, repeatDays).toLowerCase()}{' '}
+            time stays for later.
           </Text>
         </View>
       ) : null}
@@ -1874,7 +1940,7 @@ function CreateDetailsStep({
       <View style={styles.corePanel}>
         <GlassMaterial material="sheet" />
         <CreateFieldRow
-          description={`${repeatSchedule === 'once' ? scheduleDateLabel : getRepeatLabel(repeatSchedule)} · reach window ${formatGracePeriodLabel(gracePreviewSeconds || 0)}`}
+          description={`${repeatSchedule === 'once' ? scheduleDateLabel : getRepeatLabel(repeatSchedule, repeatDays)} · reach window ${formatGracePeriodLabel(gracePreviewSeconds || 0)}`}
           expanded={expandedField === 'schedule'}
           icon="alarm-outline"
           onPress={() => onFieldToggle('schedule')}
@@ -1988,10 +2054,53 @@ function CreateDetailsStep({
                 key={option.value}
                 onPress={() => onRepeatScheduleChange(option.value)}
                 selected={repeatSchedule === option.value}
+                style={styles.repeatOptionChip}
                 title={option.label}
               />
             ))}
           </View>
+          {activeRepeatDays ? (
+            <>
+              <Text style={[styles.editorLabel, { color: colors.textSoft }]}>ON THESE DAYS</Text>
+              <View accessibilityRole="toolbar" style={styles.weekdayRow}>
+                {DISPLAY_WEEKDAY_ORDER.map((day) => {
+                  const isOn = activeRepeatDays.includes(day);
+                  const isLastOn = isOn && activeRepeatDays.length === 1;
+
+                  return (
+                    <Pressable
+                      accessibilityHint={isLastOn ? 'At least one day stays selected' : undefined}
+                      accessibilityLabel={WEEKDAY_FULL_NAMES[day]}
+                      accessibilityRole="checkbox"
+                      accessibilityState={{ checked: isOn, disabled: isLastOn }}
+                      key={day}
+                      onPress={() => {
+                        if (isLastOn) {
+                          haptics.warning();
+                          return;
+                        }
+
+                        Keyboard.dismiss();
+                        haptics.selection();
+                        onRepeatDayToggle(day);
+                      }}
+                      style={({ pressed }) => [
+                        styles.weekdayToggle,
+                        {
+                          backgroundColor: isOn ? colors.primary : colors.elevated,
+                          borderColor: isOn ? colors.primary : colors.line,
+                        },
+                        pressed && styles.pressed,
+                      ]}>
+                      <Text style={[styles.weekdayToggleText, { color: isOn ? colors.primaryText : colors.text }]}>
+                        {WEEKDAY_TOGGLE_LETTERS[day]}
+                      </Text>
+                    </Pressable>
+                  );
+                })}
+              </View>
+            </>
+          ) : null}
           {repeatSchedule === 'once' ? (
             <>
               <Text style={[styles.editorLabel, { color: colors.textSoft }]}>DATE</Text>
@@ -3015,11 +3124,13 @@ function OptionChip({
   description,
   onPress,
   selected,
+  style,
   title,
 }: {
   description?: string;
   onPress: () => void;
   selected: boolean;
+  style?: StyleProp<ViewStyle>;
   title: string;
 }) {
   const colors = getAppColors(useColorScheme());
@@ -3039,6 +3150,7 @@ function OptionChip({
           backgroundColor: selected ? colors.primarySurface : colors.elevated,
           borderColor: selected ? colors.primary : colors.line,
         },
+        style,
         pressed && styles.pressed,
       ]}>
       <Text style={[styles.optionChipTitle, { color: selected ? colors.primary : colors.text }]}>{title}</Text>
@@ -3525,6 +3637,29 @@ const styles = StyleSheet.create({
     minHeight: 54,
     paddingHorizontal: Spacing.md,
     paddingVertical: Spacing.sm,
+  },
+  repeatOptionChip: {
+    // Two per row keeps the four repeat options in a tidy 2×2 grid.
+    flexBasis: '40%',
+  },
+  weekdayRow: {
+    flexDirection: 'row',
+    gap: Spacing.xs,
+    justifyContent: 'space-between',
+  },
+  weekdayToggle: {
+    alignItems: 'center',
+    aspectRatio: 1,
+    borderRadius: 999,
+    borderWidth: 1,
+    flex: 1,
+    justifyContent: 'center',
+    maxWidth: 46,
+  },
+  weekdayToggleText: {
+    ...TextPresets.label,
+    fontSize: 15,
+    lineHeight: 20,
   },
   optionChipTitle: {
     ...TextPresets.label,
