@@ -138,6 +138,50 @@ export function createNextOccurrenceDate(
   return candidate;
 }
 
+export type WallDate = Pick<ZonedParts, 'year' | 'month' | 'day'>;
+
+/**
+ * Resolves a one-time checkpoint picked for a specific calendar date to the
+ * instant that wall-clock date and time occur in `timezone`.
+ */
+export function createOneTimeOccurrenceDate(
+  wallDate: WallDate,
+  hour: number,
+  minute: number,
+  timezone = getDeviceTimezone()
+) {
+  const resolvedTimezone = isValidTimezone(timezone) ? timezone : 'UTC';
+  return zonedWallTimeToDate({ ...wallDate, hour, minute }, resolvedTimezone);
+}
+
+/**
+ * Keeps a one-time checkpoint on the same wall-clock date and time after the
+ * device timezone changes. Falls back to the next occurrence of hour:minute when
+ * the re-zoned instant has already passed (or the stored date is unusable).
+ */
+export function rezoneOneTimeOccurrence(input: {
+  scheduledFor?: string;
+  hour: number;
+  minute: number;
+  fromTimezone: string;
+  toTimezone: string;
+  now?: Date;
+}) {
+  const now = input.now ?? new Date();
+  const previous = input.scheduledFor ? new Date(input.scheduledFor) : null;
+
+  if (previous && !Number.isNaN(previous.getTime())) {
+    const wallDate = getZonedParts(previous, isValidTimezone(input.fromTimezone) ? input.fromTimezone : 'UTC');
+    const candidate = createOneTimeOccurrenceDate(wallDate, input.hour, input.minute, input.toTimezone);
+
+    if (candidate.getTime() > now.getTime()) {
+      return candidate;
+    }
+  }
+
+  return createNextOccurrenceDate(input.hour, input.minute, 'once', now, input.toTimezone);
+}
+
 export function advanceRecurringOccurrence(
   scheduledFor: string | Date,
   hour: number,

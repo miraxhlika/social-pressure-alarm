@@ -24,7 +24,9 @@ import {
   createNextOccurrenceDate,
   enumerateElapsedOccurrences,
   getDeviceTimezone,
+  getZonedParts,
   isValidTimezone,
+  rezoneOneTimeOccurrence,
 } from '@/lib/alarm-schedule';
 import { normalizeChecklistItems, normalizeCompletionMethod } from '@/lib/checkpoint-completion';
 import { normalizeUseCaseType } from '@/lib/checkpoint-templates';
@@ -1150,12 +1152,21 @@ async function reconcileAlarmOutcomesAndSchedules(store: AlarmStore, runtimeStor
         ...alarm,
         timezone: currentTimezone,
         scheduleRevision: alarm.scheduleRevision + 1,
-        scheduledFor: createNextOccurrenceDate(
-          alarm.hour,
-          alarm.minute,
-          alarm.repeatSchedule,
-          new Date(),
-          currentTimezone
+        scheduledFor: (alarm.repeatSchedule === 'once'
+          ? rezoneOneTimeOccurrence({
+              scheduledFor: alarm.scheduledFor,
+              hour: alarm.hour,
+              minute: alarm.minute,
+              fromTimezone: alarm.timezone,
+              toTimezone: currentTimezone,
+            })
+          : createNextOccurrenceDate(
+              alarm.hour,
+              alarm.minute,
+              alarm.repeatSchedule,
+              new Date(),
+              currentTimezone
+            )
         ).toISOString(),
         updatedAt: new Date().toISOString(),
       };
@@ -1289,6 +1300,22 @@ function getAlarmUpdatedTimestamp(alarm: AlarmDefinition) {
   return new Date(alarm.updatedAt ?? alarm.scheduledFor ?? alarm.createdAt).getTime();
 }
 
+// Two one-time checkpoints at the same time on different dates are distinct.
+function getOneTimeWallDateKey(alarm: AlarmDefinition) {
+  if (alarm.repeatSchedule !== 'once' || !alarm.scheduledFor) {
+    return '';
+  }
+
+  const scheduledDate = new Date(alarm.scheduledFor);
+
+  if (Number.isNaN(scheduledDate.getTime())) {
+    return '';
+  }
+
+  const { year, month, day } = getZonedParts(scheduledDate, alarm.timezone);
+  return `${year}-${month}-${day}`;
+}
+
 function getAlarmSemanticKey(alarm: AlarmDefinition) {
   return [
     alarm.label.trim().toLowerCase(),
@@ -1296,6 +1323,7 @@ function getAlarmSemanticKey(alarm: AlarmDefinition) {
     alarm.hour,
     alarm.minute,
     alarm.repeatSchedule,
+    getOneTimeWallDateKey(alarm),
   ].join('::');
 }
 
@@ -2271,8 +2299,13 @@ export function formatScheduledFor(scheduledFor?: string) {
     return 'Not scheduled';
   }
 
-  return new Date(scheduledFor).toLocaleString([], {
+  const scheduledDate = new Date(scheduledFor);
+  // Within the coming week a weekday is unambiguous; further out, add the date.
+  const isBeyondThisWeek = scheduledDate.getTime() - Date.now() > 6 * 24 * 60 * 60 * 1000;
+
+  return scheduledDate.toLocaleString([], {
     weekday: 'short',
+    ...(isBeyondThisWeek ? { month: 'short', day: 'numeric' } : {}),
     hour: 'numeric',
     minute: '2-digit',
   });
