@@ -42,6 +42,7 @@ import {
 import {
   ALARM_RUNTIME_CACHE_MAX_AGE_MS,
   formatAlarmRuntimeTime,
+  formatRepeatSchedule,
   hydrateAlarmRuntimeForCurrentUser,
 } from '@/lib/alarms';
 import { getAlarmPhaseLabel, getPrimaryAlarm } from '@/lib/dashboard';
@@ -116,16 +117,12 @@ function getLocalDayOffset(date: Date, now = new Date()) {
   return Math.round((startOfTarget - startOfToday) / 86_400_000);
 }
 
-function getRepeatShortLabel(repeatSchedule: Alarm['repeatSchedule']) {
-  if (repeatSchedule === 'daily') {
-    return 'Daily';
+function getRepeatShortLabel(alarm: Pick<Alarm, 'repeatSchedule' | 'repeatDays'>) {
+  if (alarm.repeatSchedule === 'once') {
+    return 'One-time';
   }
 
-  if (repeatSchedule === 'weekdays') {
-    return 'Weekdays';
-  }
-
-  return 'One-time';
+  return alarm.repeatSchedule === 'daily' ? 'Daily' : formatRepeatSchedule(alarm);
 }
 
 function formatDueDistance(timestamp: string | number | Date, now = new Date()) {
@@ -193,7 +190,7 @@ function getHeroPresentation(alarm: Alarm | null, phaseLabel: string, now = new 
   const scheduledAt = alarm.scheduledFor ? new Date(alarm.scheduledFor) : null;
   const hasValidSchedule = Boolean(scheduledAt && !Number.isNaN(scheduledAt.getTime()));
   const reachWindow = formatReachWindow(alarm);
-  const repeatLabel = getRepeatShortLabel(alarm.repeatSchedule);
+  const repeatLabel = getRepeatShortLabel(alarm);
 
   if (phaseLabel === 'Check in now') {
     let remainingRatio = 0.72;

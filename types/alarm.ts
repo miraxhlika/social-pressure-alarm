@@ -6,7 +6,9 @@ export const MAX_CHECKLIST_ITEM_LENGTH = 60;
 
 export type AlarmOutcome = 'confirmed' | 'missed';
 export type CompletionMethod = 'confirm' | 'scan';
-export type RepeatSchedule = 'once' | 'daily' | 'weekdays';
+export type RepeatSchedule = 'once' | 'daily' | 'weekdays' | 'custom';
+/** Day of week as returned by `Date#getDay()`: 0 = Sunday … 6 = Saturday. */
+export type RepeatWeekday = 0 | 1 | 2 | 3 | 4 | 5 | 6;
 export type AlarmNotificationKind = 'primary' | 'urgency' | 'readiness';
 export type AlarmProofCodeType = 'qr' | 'barcode';
 export const NOTIFICATION_SOUND_IDS = ['default', 'terracotta-chime', 'sunrise-pulse', 'crisp-beacon'] as const;
@@ -111,6 +113,8 @@ export type AlarmDefinition = {
   /** Per-checkpoint tone. Unset means the global Soundscape preference. */
   soundId?: NotificationSoundId;
   repeatSchedule: RepeatSchedule;
+  /** Chosen days when `repeatSchedule` is `custom`; ignored otherwise. */
+  repeatDays?: RepeatWeekday[];
   timezone: string;
   scheduleRevision: number;
   gracePeriodSeconds: number;

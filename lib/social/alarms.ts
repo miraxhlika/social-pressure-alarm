@@ -2,7 +2,7 @@ import { getSocialSession, getSupabaseClient } from '@/lib/social/client';
 import { normalizeChecklistItems, normalizeCompletionMethod } from '@/lib/checkpoint-completion';
 import { normalizeUseCaseType } from '@/lib/checkpoint-templates';
 import { normalizeNotificationSoundId } from '@/lib/notification-sounds';
-import { getDeviceTimezone, isValidTimezone } from '@/lib/alarm-schedule';
+import { getDeviceTimezone, isValidTimezone, normalizeRepeat } from '@/lib/alarm-schedule';
 import { AlarmDefinition, AlarmSocialSettings, RepeatSchedule } from '@/types/alarm';
 
 type RemoteAlarmRow = {
@@ -20,6 +20,7 @@ type RemoteAlarmRow = {
   checklist_items?: unknown;
   sound_id?: string | null;
   repeat_schedule: RepeatSchedule;
+  repeat_days?: number[] | null;
   timezone?: string | null;
   schedule_revision?: number | null;
   grace_period_seconds: number;
@@ -79,7 +80,7 @@ function mapRemoteAlarmRow(row: RemoteAlarmRow): AlarmDefinition {
         : undefined,
     checklistItems: normalizeChecklistItems(row.checklist_items),
     soundId: normalizeNotificationSoundId(row.sound_id),
-    repeatSchedule: row.repeat_schedule,
+    ...normalizeRepeat(row.repeat_schedule, row.repeat_days),
     timezone: row.timezone && isValidTimezone(row.timezone) ? row.timezone : getDeviceTimezone(),
     scheduleRevision: Math.max(1, Math.trunc(row.schedule_revision ?? 1)),
     gracePeriodSeconds: row.grace_period_seconds,
@@ -108,6 +109,7 @@ function mapAlarmDefinitionForWrite(alarm: AlarmDefinition, userId: string) {
     minute: alarm.minute,
     use_case_type: alarm.useCaseType,
     repeat_schedule: alarm.repeatSchedule,
+    repeat_days: alarm.repeatSchedule === 'custom' ? alarm.repeatDays ?? [] : null,
     timezone: alarm.timezone,
     schedule_revision: alarm.scheduleRevision,
     grace_period_seconds: alarm.gracePeriodSeconds,
@@ -138,7 +140,7 @@ export async function listMyRemoteAlarms() {
   const { data, error } = await client
     .from('user_alarms')
     .select(
-      'id, user_id, label, expected_qr_payload, completion_method, proof_code_type, checklist_items, sound_id, place_object, notes, hour, minute, use_case_type, repeat_schedule, timezone, schedule_revision, grace_period_seconds, is_active, scheduled_for, last_outcome, social_settings, created_at, updated_at'
+      'id, user_id, label, expected_qr_payload, completion_method, proof_code_type, checklist_items, sound_id, place_object, notes, hour, minute, use_case_type, repeat_schedule, repeat_days, timezone, schedule_revision, grace_period_seconds, is_active, scheduled_for, last_outcome, social_settings, created_at, updated_at'
     )
     .eq('user_id', user.id)
     .order('created_at', { ascending: false });
@@ -158,7 +160,7 @@ export async function upsertMyRemoteAlarm(alarm: AlarmDefinition) {
       onConflict: 'user_id,id',
     })
     .select(
-      'id, user_id, label, expected_qr_payload, completion_method, proof_code_type, checklist_items, sound_id, place_object, notes, hour, minute, use_case_type, repeat_schedule, timezone, schedule_revision, grace_period_seconds, is_active, scheduled_for, last_outcome, social_settings, created_at, updated_at'
+      'id, user_id, label, expected_qr_payload, completion_method, proof_code_type, checklist_items, sound_id, place_object, notes, hour, minute, use_case_type, repeat_schedule, repeat_days, timezone, schedule_revision, grace_period_seconds, is_active, scheduled_for, last_outcome, social_settings, created_at, updated_at'
     )
     .single();
 
@@ -184,7 +186,7 @@ export async function upsertMyRemoteAlarms(alarms: AlarmDefinition[]) {
       }
     )
     .select(
-      'id, user_id, label, expected_qr_payload, completion_method, proof_code_type, checklist_items, sound_id, place_object, notes, hour, minute, use_case_type, repeat_schedule, timezone, schedule_revision, grace_period_seconds, is_active, scheduled_for, last_outcome, social_settings, created_at, updated_at'
+      'id, user_id, label, expected_qr_payload, completion_method, proof_code_type, checklist_items, sound_id, place_object, notes, hour, minute, use_case_type, repeat_schedule, repeat_days, timezone, schedule_revision, grace_period_seconds, is_active, scheduled_for, last_outcome, social_settings, created_at, updated_at'
     );
 
   if (error) {

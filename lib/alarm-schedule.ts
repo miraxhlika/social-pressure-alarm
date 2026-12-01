@@ -1,4 +1,139 @@
-import type { RepeatSchedule } from '../types/alarm';
+import type { RepeatSchedule, RepeatWeekday } from '../types/alarm';
+
+/**
+ * What the occurrence math needs to know about a repeat: a preset, or the
+ * explicit set of days for a `custom` schedule. Build it with `getRepeatRule`.
+ */
+export type RepeatRule = Exclude<RepeatSchedule, 'custom'> | { days: readonly RepeatWeekday[] };
+
+export const ALL_WEEKDAYS: readonly RepeatWeekday[] = [0, 1, 2, 3, 4, 5, 6];
+export const WORK_WEEKDAYS: readonly RepeatWeekday[] = [1, 2, 3, 4, 5];
+
+function isRepeatWeekday(value: unknown): value is RepeatWeekday {
+  return typeof value === 'number' && Number.isInteger(value) && value >= 0 && value <= 6;
+}
+
+/** Sorted, de-duplicated, valid weekdays (unknown input is dropped). */
+export function normalizeRepeatDays(days: unknown): RepeatWeekday[] {
+  if (!Array.isArray(days)) {
+    return [];
+  }
+
+  return [...new Set(days.filter(isRepeatWeekday))].sort((a, b) => a - b);
+}
+
+function sameDays(a: readonly RepeatWeekday[], b: readonly RepeatWeekday[]) {
+  return a.length === b.length && a.every((day, index) => day === b[index]);
+}
+
+/**
+ * Collapses a picked set of days into the canonical schedule: every day is
+ * `daily`, Mon–Fri is `weekdays`, anything else is `custom`.
+ */
+export function canonicalizeRepeatDays(days: unknown): { repeatSchedule: RepeatSchedule; repeatDays?: RepeatWeekday[] } {
+  const normalized = normalizeRepeatDays(days);
+
+  if (sameDays(normalized, ALL_WEEKDAYS)) {
+    return { repeatSchedule: 'daily' };
+  }
+
+  if (sameDays(normalized, WORK_WEEKDAYS)) {
+    return { repeatSchedule: 'weekdays' };
+  }
+
+  return { repeatSchedule: 'custom', repeatDays: normalized };
+}
+
+/**
+ * Normalizes a stored schedule (local store or Supabase row). Custom days are
+ * canonicalized; a custom schedule with no usable days falls back to every day
+ * rather than going silent, and unknown values become one-time.
+ */
+export function normalizeRepeat(
+  repeatSchedule: unknown,
+  repeatDays: unknown
+): { repeatSchedule: RepeatSchedule; repeatDays?: RepeatWeekday[] } {
+  if (repeatSchedule === 'custom') {
+    const canonical = canonicalizeRepeatDays(repeatDays);
+    return canonical.repeatDays?.length === 0 ? { repeatSchedule: 'daily' } : canonical;
+  }
+
+  return { repeatSchedule: repeatSchedule === 'daily' || repeatSchedule === 'weekdays' ? repeatSchedule : 'once' };
+}
+
+export function getRepeatRule(input: { repeatSchedule: RepeatSchedule; repeatDays?: readonly unknown[] }): RepeatRule {
+  if (input.repeatSchedule !== 'custom') {
+    return input.repeatSchedule;
+  }
+
+  const days = normalizeRepeatDays(input.repeatDays);
+  // A custom schedule that lost its days would never fire; treat it as daily.
+  return days.length > 0 ? { days } : 'daily';
+}
+
+/** The days a recurring rule fires on, or `null` for a one-time checkpoint. */
+export function getRepeatRuleDays(rule: RepeatRule): readonly RepeatWeekday[] | null {
+  if (rule === 'once') {
+    return null;
+  }
+
+  if (rule === 'daily') {
+    return ALL_WEEKDAYS;
+  }
+
+  if (rule === 'weekdays') {
+    return WORK_WEEKDAYS;
+  }
+
+  return rule.days;
+}
+
+const WEEKDAY_SHORT_NAMES = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'] as const;
+// Weeks read Monday-first in labels and pickers.
+export const DISPLAY_WEEKDAY_ORDER: readonly RepeatWeekday[] = [1, 2, 3, 4, 5, 6, 0];
+
+export function getWeekdayShortName(day: RepeatWeekday) {
+  return WEEKDAY_SHORT_NAMES[day];
+}
+
+/**
+ * Human label for a set of repeat days: "Every day", "Weekdays", "Weekends",
+ * a Monday-first run such as "Mon–Thu", or a list such as "Mon, Wed, Fri".
+ */
+export function formatRepeatDays(days: readonly RepeatWeekday[]) {
+  const normalized = normalizeRepeatDays(days);
+
+  if (normalized.length === 0) {
+    return 'No days';
+  }
+
+  if (sameDays(normalized, ALL_WEEKDAYS)) {
+    return 'Every day';
+  }
+
+  if (sameDays(normalized, WORK_WEEKDAYS)) {
+    return 'Weekdays';
+  }
+
+  if (sameDays(normalized, [0, 6])) {
+    return 'Weekends';
+  }
+
+  const ordered = DISPLAY_WEEKDAY_ORDER.filter((day) => normalized.includes(day));
+  const firstIndex = DISPLAY_WEEKDAY_ORDER.indexOf(ordered[0]);
+  const isRun = ordered.every((day, index) => DISPLAY_WEEKDAY_ORDER[firstIndex + index] === day);
+
+  if (isRun && ordered.length >= 3) {
+    return `${getWeekdayShortName(ordered[0])}–${getWeekdayShortName(ordered[ordered.length - 1])}`;
+  }
+
+  return ordered.map(getWeekdayShortName).join(', ');
+}
+
+/** Stable string form of a rule for cache and strategy keys. */
+export function getRepeatRuleKey(rule: RepeatRule) {
+  return typeof rule === 'string' ? rule : `days-${rule.days.join('')}`;
+}
 
 type ZonedParts = {
   year: number;
@@ -106,7 +241,7 @@ function getWallWeekday(parts: Pick<ZonedParts, 'year' | 'month' | 'day'>) {
 export function createNextOccurrenceDate(
   hour: number,
   minute: number,
-  repeatSchedule: RepeatSchedule,
+  repeat: RepeatRule,
   after = new Date(),
   timezone = getDeviceTimezone()
 ) {
@@ -125,8 +260,11 @@ export function createNextOccurrenceDate(
     );
   }
 
-  if (repeatSchedule === 'weekdays') {
-    while ([0, 6].includes(getWallWeekday(wallDate))) {
+  const days = getRepeatRuleDays(repeat);
+
+  if (days && days.length > 0 && days.length < 7) {
+    // At most six skips reach any day of the week.
+    for (let skipped = 0; skipped < 7 && !days.includes(getWallWeekday(wallDate) as RepeatWeekday); skipped += 1) {
       wallDate = { ...wallDate, ...addWallDays(wallDate, 1) };
       candidate = zonedWallTimeToDate(
         { year: wallDate.year, month: wallDate.month, day: wallDate.day, hour, minute },
@@ -186,11 +324,11 @@ export function advanceRecurringOccurrence(
   scheduledFor: string | Date,
   hour: number,
   minute: number,
-  repeatSchedule: RepeatSchedule,
+  repeat: RepeatRule,
   timezone: string
 ) {
   const occurrence = typeof scheduledFor === 'string' ? new Date(scheduledFor) : scheduledFor;
-  return createNextOccurrenceDate(hour, minute, repeatSchedule, new Date(occurrence.getTime() + 1), timezone);
+  return createNextOccurrenceDate(hour, minute, repeat, new Date(occurrence.getTime() + 1), timezone);
 }
 
 export function createAlarmOccurrenceKey(alarmId: string, scheduledFor?: string) {
@@ -215,7 +353,7 @@ export function enumerateElapsedOccurrences(input: {
   scheduledFor: string;
   hour: number;
   minute: number;
-  repeatSchedule: RepeatSchedule;
+  repeat: RepeatRule;
   timezone: string;
   gracePeriodSeconds: number;
   now?: number;
@@ -233,7 +371,7 @@ export function enumerateElapsedOccurrences(input: {
   ) {
     occurrences.push(occurrence.toISOString());
 
-    if (input.repeatSchedule === 'once') {
+    if (input.repeat === 'once') {
       break;
     }
 
@@ -241,7 +379,7 @@ export function enumerateElapsedOccurrences(input: {
       occurrence,
       input.hour,
       input.minute,
-      input.repeatSchedule,
+      input.repeat,
       input.timezone
     );
   }

@@ -66,6 +66,7 @@ import {
   resolveAlarm,
   updateAlarm,
 } from '@/lib/alarms';
+import { getRepeatRule } from '@/lib/alarm-schedule';
 import { trackAnalyticsEvent } from '@/lib/analytics';
 import { getCheckpointLiveCopy, getCheckpointTemplate } from '@/lib/checkpoint-templates';
 import { haptics } from '@/lib/haptics';
@@ -110,14 +111,14 @@ async function scheduleNextRecurringAlarm(alarm: Alarm) {
   const normalNextDate = createNextAlarmDateForSchedule(
     alarm.hour,
     alarm.minute,
-    alarm.repeatSchedule,
+    getRepeatRule(alarm),
     now
   );
   const nextDate = alarm.isPracticeRun
     ? createNextAlarmDateForSchedule(
         alarm.hour,
         alarm.minute,
-        alarm.repeatSchedule,
+        getRepeatRule(alarm),
         new Date(now.getTime() + PRACTICE_TO_FIRST_REMINDER_BUFFER_MS)
       )
     : normalNextDate;
