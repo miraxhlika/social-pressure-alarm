@@ -19,6 +19,9 @@ import { useColorScheme } from '@/hooks/use-color-scheme';
 import { useMaterialPreferences } from '@/providers/material-preferences';
 import type { Alarm } from '@/types/alarm';
 
+// Wide enough for "NOW" at the capped text size; the label is centered over the needle.
+const NOW_LABEL_WIDTH = 40;
+
 export type DayScaleEventStatus = 'completed' | 'missed' | 'upcoming' | 'ringing';
 
 export type DayScaleEvent = {
@@ -180,7 +183,7 @@ export function DayScale({
   });
 
   const nowX = trackWidth * nowRatio;
-  const nowLabelOffset = Math.max(0, Math.min(Math.max(0, trackWidth - 28), nowX - 14));
+  const nowLabelOffset = Math.max(0, Math.min(Math.max(0, trackWidth - NOW_LABEL_WIDTH), nowX - NOW_LABEL_WIDTH / 2));
   const needleAccent = isLive ? colors.warning : colors.primary;
 
   // Render spans between Now and focused next checkpoint
@@ -221,7 +224,9 @@ export function DayScale({
       <View style={styles.nowCaptionRow}>
         {trackWidth > 0 ? (
           <View style={[styles.nowCaptionWrap, { transform: [{ translateX: nowLabelOffset }] }]}>
-            <Text style={[styles.nowCaption, { color: colors.textSoft }]}>NOW</Text>
+            <Text maxFontSizeMultiplier={1.2} numberOfLines={1} style={[styles.nowCaption, { color: colors.textSoft }]}>
+              NOW
+            </Text>
           </View>
         ) : null}
       </View>
@@ -404,7 +409,7 @@ export function DayScale({
       {/* Hour labels (11px tabular numerals) */}
       <View style={styles.labelsRow}>
         {HOUR_LABELS.map((label) => (
-          <Text key={label} style={[styles.label, { color: colors.textSoft }]}>
+          <Text key={label} maxFontSizeMultiplier={1.2} style={[styles.label, { color: colors.textSoft }]}>
             {label}
           </Text>
         ))}
@@ -427,7 +432,7 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     position: 'absolute',
     top: 0,
-    width: 28,
+    width: NOW_LABEL_WIDTH,
   },
   nowCaption: {
     ...ClockType,

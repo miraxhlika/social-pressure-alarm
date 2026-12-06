@@ -72,7 +72,9 @@ export function FlowTopBar({
       </View>
 
       <View style={styles.topBarCopy}>
-        <Text style={[styles.topBarTitle, { color: colors.text }]}>{title}</Text>
+        <Text accessibilityRole="header" numberOfLines={2} style={[styles.topBarTitle, { color: colors.text }]}>
+          {title}
+        </Text>
         {(statusMessage || subtitle) ? (
           <Text
             accessibilityLiveRegion={statusMessage ? 'polite' : 'none'}

@@ -54,12 +54,19 @@ export function GlassMaterial({
       {reduceTransparency ? (
         <View style={[StyleSheet.absoluteFill, { backgroundColor: fill }]} />
       ) : supportsGlass ? (
-        <GlassView
-          colorScheme={camera ? 'dark' : 'auto'}
-          glassEffectStyle="regular"
-          style={shape}
-          tintColor={withAlpha(fill, camera ? 'CD' : treatment.tint)}
-        />
+        <>
+          {material === 'sheet' && !camera ? (
+            // Sheets hold dialog and form copy over busy content. Liquid Glass cannot sample what sits
+            // behind a Modal window, so without a backing fill the text reads straight through.
+            <View style={[StyleSheet.absoluteFill, { backgroundColor: withAlpha(fill, 'FA') }]} />
+          ) : null}
+          <GlassView
+            colorScheme={camera ? 'dark' : 'auto'}
+            glassEffectStyle="regular"
+            style={shape}
+            tintColor={withAlpha(fill, camera ? 'CD' : treatment.tint)}
+          />
+        </>
       ) : (
         <LinearGradient
           colors={[withAlpha(fill, 'FA'), withAlpha(fill, camera ? 'EF' : treatment.fill)]}

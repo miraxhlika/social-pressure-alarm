@@ -60,7 +60,7 @@ const CHECKPOINT_TEMPLATE_MAP: Record<UseCaseType, CheckpointTemplate> = {
     repeatSchedule: 'daily',
     gracePeriodSeconds: 600,
     defaultCompletionMethod: 'confirm',
-    confirmPrompt: 'Take your medication, then tap Done.',
+    confirmPrompt: 'Take your medication, then check in.',
     checklistSuggestions: [],
     coaching: 'A scan only confirms a check-in near the medication; it does not confirm that a dose was taken.',
   },
@@ -74,7 +74,7 @@ const CHECKPOINT_TEMPLATE_MAP: Record<UseCaseType, CheckpointTemplate> = {
     repeatSchedule: 'weekdays',
     gracePeriodSeconds: 300,
     defaultCompletionMethod: 'confirm',
-    confirmPrompt: 'Sit down and start the session, then tap Done.',
+    confirmPrompt: 'Sit down and start the session, then check in.',
     checklistSuggestions: ['Phone away', 'Materials out'],
     coaching: 'Place the code where starting work means you are really in position.',
   },
@@ -88,7 +88,7 @@ const CHECKPOINT_TEMPLATE_MAP: Record<UseCaseType, CheckpointTemplate> = {
     repeatSchedule: 'weekdays',
     gracePeriodSeconds: 300,
     defaultCompletionMethod: 'confirm',
-    confirmPrompt: 'Start the focus block, then tap Done.',
+    confirmPrompt: 'Start the focus block, then check in.',
     checklistSuggestions: ['Notifications off', 'Task chosen'],
     coaching: 'Choose a checkpoint that marks the start of a no-distraction session.',
   },
@@ -102,7 +102,7 @@ const CHECKPOINT_TEMPLATE_MAP: Record<UseCaseType, CheckpointTemplate> = {
     repeatSchedule: 'weekdays',
     gracePeriodSeconds: 300,
     defaultCompletionMethod: 'confirm',
-    confirmPrompt: 'Get ready to head out, then tap Done.',
+    confirmPrompt: 'Get ready to head out, then check in.',
     checklistSuggestions: ['Keys', 'Wallet', 'Phone', 'Badge'],
     coaching: 'Keep the code at the exit so leaving and scanning stay in one motion.',
   },
@@ -116,7 +116,7 @@ const CHECKPOINT_TEMPLATE_MAP: Record<UseCaseType, CheckpointTemplate> = {
     repeatSchedule: 'daily',
     gracePeriodSeconds: 600,
     defaultCompletionMethod: 'confirm',
-    confirmPrompt: 'Start moving, then tap Done.',
+    confirmPrompt: 'Start moving, then check in.',
     checklistSuggestions: ['Shoes', 'Water bottle', 'Headphones'],
     coaching: 'Use the bag, mat, or door so the checkpoint proves you started moving.',
   },
@@ -130,7 +130,7 @@ const CHECKPOINT_TEMPLATE_MAP: Record<UseCaseType, CheckpointTemplate> = {
     repeatSchedule: 'daily',
     gracePeriodSeconds: 300,
     defaultCompletionMethod: 'confirm',
-    confirmPrompt: 'Do it, then tap Done.',
+    confirmPrompt: 'Do it, then check in.',
     checklistSuggestions: [],
     coaching: 'Useful when your commitment does not fit the standard templates yet.',
   },
@@ -309,7 +309,7 @@ export function getConfirmNotificationCopy(
   if (typeof secondsRemaining === 'number') {
     return {
       title: `${formatGracePeriodLabel(secondsRemaining)} left: ${checkpointLabel}`,
-      body: `${template.confirmPrompt} It only counts once you check in.`,
+      body: `${template.confirmPrompt} Snoozing does not count.`,
     };
   }
 

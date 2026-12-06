@@ -31,6 +31,7 @@ import { getCompletionMethodLabel } from '@/lib/checkpoint-completion';
 import { haptics } from '@/lib/haptics';
 import { useMaterialPreferences } from '@/providers/material-preferences';
 import { AlarmStore } from '@/types/alarm';
+import { useGoBack } from '@/hooks/use-go-back';
 
 type TodayActivityEvent = {
   id: string;
@@ -93,6 +94,7 @@ function getTodayActivityEvents(store: AlarmStore): TodayActivityEvent[] {
 
 export default function TodayActivityScreen() {
   const router = useRouter();
+  const goBack = useGoBack();
   const colors = getAppColors(useColorScheme());
   const { reduceMotion } = useMaterialPreferences();
   const hasLoadedActivityRef = useRef(false);
@@ -182,7 +184,7 @@ export default function TodayActivityScreen() {
       <FlowTopBar
         leftAccessibilityLabel="Go back"
         leftIcon="chevron-back"
-        onLeftPress={() => router.back()}
+        onLeftPress={goBack}
         title="Today's Activity"
       />
 

@@ -28,6 +28,7 @@ import {
   rescheduleAlarm,
   updateAlarm,
 } from '@/lib/alarms';
+import { getCheckpointStreaks } from '@/lib/checkpoint-streak';
 import { formatGracePeriodLabel, getUseCaseLabel } from '@/lib/checkpoint-templates';
 import { haptics } from '@/lib/haptics';
 import { getProgressSummary, ProgressSummary } from '@/lib/progress';
@@ -36,6 +37,7 @@ import { GUEST_STORAGE_SCOPE } from '@/lib/storage';
 import { useAppDialog } from '@/providers/app-dialog-provider';
 import { useSocialSession } from '@/providers/social-session-provider';
 import { Alarm, AlarmProofCodeType, AlarmStore, FailureHistoryEntry, SuccessHistoryEntry } from '@/types/alarm';
+import { useGoBack } from '@/hooks/use-go-back';
 
 type CheckpointDetailsState = {
   alarm: Alarm | null;
@@ -67,9 +69,17 @@ function getCheckpointDetailsState(store: AlarmStore, checkpointId: string): Che
     progressSummary: getProgressSummary(store),
     successes: store.successHistory.filter((entry) => entry.alarmId === checkpointId),
     failures: store.failureHistory.filter((entry) => entry.alarmId === checkpointId),
-    currentStreak: store.currentStreak,
-    longestStreak: store.longestStreak,
+    ...getCheckpointStreakState(store, checkpointId),
   };
+}
+
+function getCheckpointStreakState(store: AlarmStore, checkpointId: string) {
+  const streaks = getCheckpointStreaks(
+    store.successHistory.filter((entry) => entry.alarmId === checkpointId),
+    store.failureHistory.filter((entry) => entry.alarmId === checkpointId)
+  );
+
+  return { currentStreak: streaks.current, longestStreak: streaks.longest };
 }
 
 function getCachedCheckpointDetailsState(checkpointId: string, storageScope: string) {
@@ -134,14 +144,41 @@ function formatScheduleLine(alarm: Alarm) {
     : `One-time · ${time}`;
 }
 
-function getHeroCategory(phase: ReturnType<typeof getAlarmPhase>) {
+// The hero shows only a clock time, so name the day: right after a daily run clears,
+// "NEXT RUN 00:23" would otherwise read as if it were due again now.
+function getRunDayLabel(scheduledFor?: string, now = new Date()) {
+  const date = scheduledFor ? new Date(scheduledFor) : null;
+
+  if (!date || Number.isNaN(date.getTime())) {
+    return null;
+  }
+
+  const startOfDay = (value: Date) => new Date(value.getFullYear(), value.getMonth(), value.getDate()).getTime();
+  const dayOffset = Math.round((startOfDay(date) - startOfDay(now)) / (24 * 60 * 60 * 1000));
+
+  if (dayOffset === 0) {
+    return 'TODAY';
+  }
+
+  if (dayOffset === 1) {
+    return 'TOMORROW';
+  }
+
+  return date
+    .toLocaleDateString([], dayOffset > 1 && dayOffset < 7 ? { weekday: 'long' } : { month: 'short', day: 'numeric' })
+    .toUpperCase();
+}
+
+function getHeroCategory(phase: ReturnType<typeof getAlarmPhase>, scheduledFor?: string) {
   switch (phase) {
     case 'ringing':
       return 'LIVE NOW';
     case 'missed':
       return 'MISSED RUN';
-    case 'scheduled':
-      return 'NEXT RUN';
+    case 'scheduled': {
+      const day = getRunDayLabel(scheduledFor);
+      return day ? `NEXT RUN · ${day}` : 'NEXT RUN';
+    }
     default:
       return 'SAVED TIME';
   }
@@ -158,6 +195,7 @@ function formatScheduledForCompact(timestamp: string) {
 
 export default function CheckpointDetailsScreen() {
   const router = useRouter();
+  const goBack = useGoBack();
   const { alert, confirm } = useAppDialog();
   const params = useLocalSearchParams<{ id?: string }>();
   const colors = getAppColors(useColorScheme());
@@ -361,7 +399,7 @@ export default function CheckpointDetailsScreen() {
         <FlowTopBar
           leftAccessibilityLabel="Go back"
           leftIcon="chevron-back"
-          onLeftPress={() => router.back()}
+          onLeftPress={goBack}
           title="Checkpoint"
         />
         <EmptyState
@@ -381,7 +419,7 @@ export default function CheckpointDetailsScreen() {
         <FlowTopBar
           leftAccessibilityLabel="Go back"
           leftIcon="chevron-back"
-          onLeftPress={() => router.back()}
+          onLeftPress={goBack}
           title="Checkpoint"
         />
         <EmptyState
@@ -400,7 +438,7 @@ export default function CheckpointDetailsScreen() {
       <FlowTopBar
         leftAccessibilityLabel="Go back"
         leftIcon="chevron-back"
-        onLeftPress={() => router.back()}
+        onLeftPress={goBack}
         onRightPress={() => handleEdit()}
         rightAccessibilityLabel="Edit checkpoint"
         rightHaptic="none"
@@ -411,10 +449,16 @@ export default function CheckpointDetailsScreen() {
 
       <GlassSurface tone="primary" style={styles.heroPanel}>
         <View style={styles.heroHeader}>
-          <Text style={[styles.heroCategory, { color: colors.textSoft }]}>{getHeroCategory(alarmPhase)}</Text>
+          <Text style={[styles.heroCategory, { color: colors.textSoft }]}>{getHeroCategory(alarmPhase, alarm.scheduledFor)}</Text>
           <StatusPill label={phase.label} tone={phase.tone} />
         </View>
-        <Text style={[styles.heroTime, { color: colors.text }]}>{formatAlarmRuntimeTime(alarm)}</Text>
+        <Text
+          adjustsFontSizeToFit
+          maxFontSizeMultiplier={1.3}
+          numberOfLines={1}
+          style={[styles.heroTime, { color: colors.text }]}>
+          {formatAlarmRuntimeTime(alarm)}
+        </Text>
         <View style={styles.heroMeta}>
           <Ionicons color={colors.primary} name="repeat-outline" size={15} />
           <Text style={[styles.heroMetaText, { color: colors.textSoft }]}>
@@ -637,12 +681,16 @@ const styles = StyleSheet.create({
   },
   heroHeader: {
     alignItems: 'center',
+    columnGap: Spacing.sm,
     flexDirection: 'row',
+    flexWrap: 'wrap',
     justifyContent: 'space-between',
     marginBottom: Spacing.sm,
+    rowGap: Spacing.xs,
   },
   heroCategory: {
     ...TextPresets.eyebrow,
+    flexShrink: 1,
     fontSize: 11,
     lineHeight: 15,
   },

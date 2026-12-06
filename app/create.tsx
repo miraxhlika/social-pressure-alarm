@@ -117,6 +117,7 @@ import {
   CompletionMethod,
   MAX_CHECKLIST_ITEMS,
   MAX_CHECKLIST_ITEM_LENGTH,
+  MAX_CHECKPOINT_NAME_LENGTH,
   RepeatSchedule,
   RepeatWeekday,
   UseCaseType,
@@ -493,10 +494,10 @@ export default function CreateAlarmScreen() {
       : (isSaving ? 'Saving…' : isEditMode ? 'Save Changes' : 'Save Checkpoint');
     footerHelperCopy =
       notificationPermissionState === 'denied'
-        ? 'Notifications are blocked in Settings. Re-enable them before saving.'
+        ? 'Notifications are blocked in Settings. Turn them on before saving.'
         : notificationPermissionState === 'undetermined'
           ? 'We ask for notifications when you save, so the reminder can go live.'
-          : `Reminders open the app so you can ${isScanCompletion ? 'scan' : 'check in'}. Keep notifications on.`;
+          : `Reminders open the app to ${isScanCompletion ? 'scan' : 'check in'}. Keep notifications on.`;
   } else if (activeStep === 1) {
     footerHelperCopy =
       notificationPermissionState === 'undetermined'
@@ -1245,7 +1246,7 @@ export default function CreateAlarmScreen() {
       if (!hasNotificationPermission) {
         setNotificationPermissionState(nextNotificationPermissionState);
         const openSettings = await confirm({
-          title: 'Turn notifications back on',
+          title: 'Turn on notifications',
           description: 'Enable notifications in Settings, then return here to save this checkpoint.',
           confirmLabel: 'Open Settings',
           cancelLabel: 'Not now',
@@ -1553,7 +1554,9 @@ export default function CreateAlarmScreen() {
                 ? isScanCompletion
                   ? 'Then link a code and clear it once.'
                   : 'Then clear it once to see how it works.'
-                : 'Set it up in a minute.'
+                : isEditMode
+                  ? 'Change what you need, then save.'
+                  : 'Set it up in a minute.'
               : isOnboardingConversion
                 ? 'Link a code, then clear it once.'
                 : 'Choose the code that proves completion.'
@@ -1910,11 +1913,7 @@ function CreateDetailsStep({
         <View style={[styles.guidedBanner, { backgroundColor: colors.primarySurface, borderColor: colors.ring }]}>
           <Ionicons color={colors.primary} name="flash-outline" size={18} />
           <Text style={[styles.guidedBannerText, { color: colors.text }]}>
-            Practice clear starts as soon as you save. Your regular{' '}
-            {repeatSchedule === 'custom'
-              ? getRepeatLabel(repeatSchedule, repeatDays)
-              : getRepeatLabel(repeatSchedule, repeatDays).toLowerCase()}{' '}
-            time stays for later.
+            Practice clear starts as soon as you save. After that, your usual schedule takes over.
           </Text>
         </View>
       ) : null}
@@ -1922,10 +1921,11 @@ function CreateDetailsStep({
       <View style={styles.nameSection}>
         <Text style={[styles.fieldLabel, { color: colors.textSoft }]}>WHAT DO YOU NEED TO DO?</Text>
         <AppInput
-          autoCapitalize="words"
+          autoCapitalize="sentences"
           error={errors.label}
           inputStyle={styles.nameInput}
           label="Checkpoint name"
+          maxLength={MAX_CHECKPOINT_NAME_LENGTH}
           onChangeText={onLabelChange}
           onFocus={() => {
             onNameFocus();
@@ -2179,7 +2179,7 @@ function CreateDetailsStep({
           description={
             completionMethod === 'scan'
               ? 'Walk to a linked code and scan it'
-              : 'Tap Done in the app when it is done'
+              : 'Check in from the app when it is done'
           }
           expanded={expandedField === 'completion'}
           icon={completionMethod === 'scan' ? 'scan-outline' : 'checkmark-done-outline'}
@@ -2188,7 +2188,7 @@ function CreateDetailsStep({
           value={completionMethod === 'scan' ? 'Scan a code' : 'Confirm'}>
           <View style={styles.optionGrid}>
             <OptionChip
-              description="Tap Done when it is done"
+              description="Check in from the app"
               onPress={() => onCompletionMethodChange('confirm')}
               selected={completionMethod === 'confirm'}
               title="Confirm"

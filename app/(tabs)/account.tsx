@@ -220,6 +220,8 @@ export default function AccountScreen() {
     useState<LiveActivityAvailability>('unsupported');
   const [liveActivitiesEnabled, setLiveActivitiesEnabled] = useState(true);
   const [reminderPreferences, setReminderPreferences] = useState(DEFAULT_NOTIFICATION_PREFERENCES);
+  // What is actually persisted, so the form can tell the user when a change still needs saving.
+  const [savedReminderPreferences, setSavedReminderPreferences] = useState(DEFAULT_NOTIFICATION_PREFERENCES);
   const [isReminderPreferencesLoading, setIsReminderPreferencesLoading] = useState(true);
   const [isReminderPreferencesSubmitting, setIsReminderPreferencesSubmitting] = useState(false);
   const [reminderFeedback, setReminderFeedback] = useState<FormFeedback | null>(null);
@@ -291,6 +293,7 @@ export default function AccountScreen() {
       ]);
 
       setReminderPreferences(storedPreferences);
+      setSavedReminderPreferences(storedPreferences);
       setNotificationPermissionState(permissionState);
       setExactAlarmAccessState(exactAlarmState);
       // Re-read on every return to the app so an iOS Settings change shows up.
@@ -504,10 +507,16 @@ export default function AccountScreen() {
       };
       const serializedData = JSON.stringify(exportedData, null, 2);
 
-      await Share.share({
+      const shareResult = await Share.share({
         title: 'Checkpoint Alarm export',
         message: serializedData,
       });
+
+      // Closing the share sheet resolves too; don't report an export that never left the device.
+      if (shareResult.action === Share.dismissedAction) {
+        return;
+      }
+
       haptics.success();
       setDataFeedback({
         tone: 'success',
@@ -569,6 +578,9 @@ export default function AccountScreen() {
     }
   };
 
+  const hasUnsavedReminderChanges =
+    JSON.stringify(reminderPreferences) !== JSON.stringify(savedReminderPreferences);
+
   const handleSaveReminderPreferences = async () => {
     const wantsOptionalReminder =
       reminderPreferences.urgencyRemindersEnabled ||
@@ -586,6 +598,7 @@ export default function AccountScreen() {
 
         if (!hasPermission) {
           await saveNotificationPreferences(reminderPreferences);
+          setSavedReminderPreferences(reminderPreferences);
           await syncWeeklyReviewReminderAsync(reminderPreferences, {
             requestPermissions: false,
           });
@@ -599,6 +612,7 @@ export default function AccountScreen() {
       }
 
       await syncNotificationStrategyAsync(reminderPreferences);
+      setSavedReminderPreferences(reminderPreferences);
       void registerSignedInDevicePushToken().catch(() => null);
       setNotificationPermissionState(await getNotificationPermissionState());
       haptics.success();
@@ -892,6 +906,7 @@ export default function AccountScreen() {
               ) : (
                 <>
                   <PreferenceSwitch
+                    isFirst
                     label="Urgency reminder"
                     description="One follow-up during a live checkpoint."
                     value={reminderPreferences.urgencyRemindersEnabled}
@@ -938,10 +953,16 @@ export default function AccountScreen() {
                     <FeedbackMessage colors={reminderFeedbackColors} message={reminderFeedback.message} />
                   ) : null}
                   <AppButton
-                    disabled={isReminderPreferencesSubmitting}
-                    label={isReminderPreferencesSubmitting ? 'Saving...' : 'Save'}
+                    disabled={isReminderPreferencesSubmitting || !hasUnsavedReminderChanges}
+                    label={
+                      isReminderPreferencesSubmitting
+                        ? 'Saving...'
+                        : hasUnsavedReminderChanges
+                          ? 'Save changes'
+                          : 'Saved'
+                    }
                     onPress={handleSaveReminderPreferences}
-                    variant="secondary"
+                    variant={hasUnsavedReminderChanges ? 'primary' : 'secondary'}
                   />
                 </>
               )}
@@ -974,7 +995,7 @@ export default function AccountScreen() {
       <GlassSurface style={styles.localFooter}>
         <Ionicons color={colors.primary} name="lock-closed-outline" size={18} />
         <Text style={[styles.helperCaption, styles.localFooterText, { color: colors.textSoft }]}>
-          Stored on this device unless you choose to sync.
+          Stays on this device unless you turn on sync.
         </Text>
       </GlassSurface>
     </AppScreen>
@@ -1120,11 +1141,13 @@ function AccountSettingsGroup({
 
 function PreferenceSwitch({
   description,
+  isFirst = false,
   label,
   onValueChange,
   value,
 }: {
   description: string;
+  isFirst?: boolean;
   label: string;
   onValueChange: (value: boolean) => void;
   value: boolean;
@@ -1132,7 +1155,13 @@ function PreferenceSwitch({
   const colors = getAppColors(useColorScheme());
 
   return (
-    <View style={[styles.preferenceRow, { borderColor: colors.border }]}>
+    <View
+      style={[
+        styles.preferenceRow,
+        { borderColor: colors.border },
+        // The disclosure row above already draws the divider.
+        isFirst && styles.preferenceRowFirst,
+      ]}>
       <View style={styles.preferenceCopy}>
         <Text style={[styles.preferenceLabel, { color: colors.text }]}>{label}</Text>
         <Text style={[styles.preferenceDescription, { color: colors.textSoft }]}>{description}</Text>
@@ -1395,8 +1424,8 @@ const styles = StyleSheet.create({
     gap: Spacing.sm,
     marginTop: Spacing.md,
     maxWidth: 360,
-    paddingHorizontal: Spacing.xs,
-    paddingVertical: Spacing.xs,
+    paddingHorizontal: Spacing.md,
+    paddingVertical: Spacing.sm,
     width: '100%',
   },
   localFooterText: {
@@ -1498,6 +1527,10 @@ const styles = StyleSheet.create({
     gap: Spacing.md,
     minHeight: 62,
     paddingTop: Spacing.md,
+  },
+  preferenceRowFirst: {
+    borderTopWidth: 0,
+    paddingTop: 0,
   },
   preferenceCopy: {
     flex: 1,

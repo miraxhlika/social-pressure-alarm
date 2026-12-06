@@ -10,7 +10,7 @@
     "ios:dev": "expo run:ios",
     "web": "expo start --web",
     "lint": "expo lint",
-    "test:scheduling": "deno test --sloppy-imports --allow-read=modules/checkpoint-live-activity,targets/checkpoint-live-activity,app.json lib/alarm-schedule.test.ts lib/notification-identity.test.ts lib/notification-categories.test.ts lib/checkpoint-completion.test.ts lib/notification-sounds.test.ts lib/grace-pass.test.ts lib/social/circle-engagement.test.ts lib/live-activity-plan.test.ts lib/widget-snapshot-plan.test.ts",
+    "test:scheduling": "deno test --sloppy-imports --allow-read=modules/checkpoint-live-activity,targets/checkpoint-live-activity,app.json lib/alarm-schedule.test.ts lib/notification-identity.test.ts lib/notification-categories.test.ts lib/checkpoint-completion.test.ts lib/checkpoint-streak.test.ts lib/notification-sounds.test.ts lib/grace-pass.test.ts lib/social/circle-engagement.test.ts lib/live-activity-plan.test.ts lib/widget-snapshot-plan.test.ts",
     "testflight:build": "eas build -p ios --profile production",
     "testflight:submit": "eas submit -p ios --latest",
     "testflight:release": "npm run testflight:build && npm run testflight:submit",

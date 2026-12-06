@@ -61,6 +61,7 @@ import {
   createNextAlarmDateForSchedule,
   getAlarmById,
   getAlarmDeadlineTimestamp,
+  getAlarmPhase,
   hydrateAlarmRuntimeForCurrentUser,
   readAlarmStore,
   resolveAlarm,
@@ -803,6 +804,17 @@ function HoldToConfirmButton({
   );
 }
 
+// Allows for a notification that fires a moment before the device clock reaches the run.
+const EARLY_OPEN_TOLERANCE_MS = 60_000;
+
+function isNotYetDue(alarm: Alarm, now = Date.now()) {
+  if (getAlarmPhase(alarm, now) !== 'scheduled' || !alarm.scheduledFor) {
+    return false;
+  }
+
+  return new Date(alarm.scheduledFor).getTime() - now > EARLY_OPEN_TOLERANCE_MS;
+}
+
 export default function RingingScreen() {
   const router = useRouter();
   const { alert } = useAppDialog();
@@ -873,7 +885,14 @@ export default function RingingScreen() {
     };
     void loadAlarm()
       .then((result) => {
-        if (mounted) setAlarm(result);
+        if (!mounted) return;
+        // A stale or hand-typed link can land here before the run starts. Confirming then would
+        // record a clear for a check-in that has not opened, so show the checkpoint instead.
+        if (result && isNotYetDue(result)) {
+          router.replace(`/checkpoint/${result.id}`);
+          return;
+        }
+        setAlarm(result);
       })
       .catch(() => {
         if (mounted) setAlarm(null);
@@ -884,7 +903,7 @@ export default function RingingScreen() {
     return () => {
       mounted = false;
     };
-  }, [params.alarmId]);
+  }, [params.alarmId, router]);
 
   useEffect(() => {
     return () => {
@@ -1548,7 +1567,13 @@ export default function RingingScreen() {
 
             <View style={styles.activeHeroCopy}>
               <Text style={[styles.activeEyebrow, { color: toneAccent }]}>{eyebrowLabel}</Text>
-              <Text style={[styles.activeTitle, { color: urgentText }]}>{alarm.label}</Text>
+              <Text
+                adjustsFontSizeToFit
+                minimumFontScale={0.7}
+                numberOfLines={3}
+                style={[styles.activeTitle, { color: urgentText }]}>
+                {alarm.label}
+              </Text>
               <Text style={[styles.activeDescription, { color: urgentTextSoft }]}>
                 {liveInstructionCopy}
               </Text>
