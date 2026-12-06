@@ -239,7 +239,10 @@ function DockTabItem({
       style={({ pressed }) => [styles.dockButton, pressed && styles.dockButtonPressed]}>
       <View style={[styles.dockItemContent, { backgroundColor: highlightColor }]}>
         <Animated.View style={iconAnimatedStyle}>{icon}</Animated.View>
-        <Text style={[styles.dockLabel, styles[focused ? 'dockLabelActive' : 'dockLabelInactive'], { color }]}>
+        <Text
+          maxFontSizeMultiplier={1.3}
+          numberOfLines={1}
+          style={[styles.dockLabel, styles[focused ? 'dockLabelActive' : 'dockLabelInactive'], { color }]}>
           {label}
         </Text>
       </View>

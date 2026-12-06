@@ -36,6 +36,7 @@ import { haptics } from '@/lib/haptics';
 import { getProgressSummary, ProgressSummary } from '@/lib/progress';
 import { useMaterialPreferences } from '@/providers/material-preferences';
 import { AlarmStore, UseCaseType } from '@/types/alarm';
+import { useGoBack } from '@/hooks/use-go-back';
 
 type HistoryState = {
   store: AlarmStore | null;
@@ -247,7 +248,7 @@ function getReliabilityDelta(current: PeriodStats, previous: PeriodStats, compar
 
   return {
     tone: delta > 0 ? ('success' as const) : ('danger' as const),
-    value: `${Math.abs(delta)}% ${delta > 0 ? 'higher' : 'lower'} than ${comparisonLabel}`,
+    value: `${Math.abs(delta)} pts ${delta > 0 ? 'higher' : 'lower'} than ${comparisonLabel}`,
   };
 }
 
@@ -288,6 +289,7 @@ function buildConsistencyShareMessage({
 
 export default function HistoryScreen() {
   const router = useRouter();
+  const goBack = useGoBack();
   const colors = getAppColors(useColorScheme());
   const { reduceMotion } = useMaterialPreferences();
   const hasLoadedHistoryRef = useRef(false);
@@ -396,7 +398,7 @@ export default function HistoryScreen() {
         <FlowTopBar
           leftAccessibilityLabel="Go back"
           leftIcon="chevron-back"
-          onLeftPress={() => router.back()}
+          onLeftPress={goBack}
           title="Progress"
         />
         <EmptyState
@@ -415,7 +417,7 @@ export default function HistoryScreen() {
       <FlowTopBar
         leftAccessibilityLabel="Go back"
         leftIcon="chevron-back"
-        onLeftPress={() => router.back()}
+        onLeftPress={goBack}
         onRightPress={handleShareSummary}
         rightAccessibilityLabel="Share consistency summary"
         rightHaptic="none"

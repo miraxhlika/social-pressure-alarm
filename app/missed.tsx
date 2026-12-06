@@ -52,6 +52,7 @@ import { findCircleName, getOutcomeShareConfirmation } from '@/lib/social/settin
 import { useAppDialog } from '@/providers/app-dialog-provider';
 import { useMaterialPreferences } from '@/providers/material-preferences';
 import { Alarm, FailureHistoryEntry } from '@/types/alarm';
+import { useGoBack } from '@/hooks/use-go-back';
 
 type MissedScreenState = {
   alarm: Alarm | null;
@@ -194,6 +195,7 @@ function RecoveryConfirmationBanner({
 
 export default function MissedScreen() {
   const router = useRouter();
+  const goBack = useGoBack();
   const { alert } = useAppDialog();
   const params = useLocalSearchParams<{ alarmId?: string }>();
   const colorScheme = useColorScheme();
@@ -484,7 +486,7 @@ export default function MissedScreen() {
         <FlowTopBar
           leftAccessibilityLabel="Go back"
           leftIcon="chevron-back"
-          onLeftPress={() => router.back()}
+          onLeftPress={goBack}
           title="Missed Checkpoint"
         />
         <EmptyState

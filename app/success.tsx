@@ -34,7 +34,7 @@ import {
   getFailureOccurrenceTimestamp,
   getSuccessOccurrenceTimestamp,
 } from '@/lib/alarm-history';
-import { formatAlarmRuntimeTime, readAlarmStore } from '@/lib/alarms';
+import { formatAlarmRuntimeTime, formatScheduledFor, readAlarmStore } from '@/lib/alarms';
 import { getPrimaryAlarm } from '@/lib/dashboard';
 import { haptics } from '@/lib/haptics';
 import { endCheckpointActivity } from '@/lib/live-activity';
@@ -145,7 +145,20 @@ function getNextDueLabel(nextAlarm: Alarm | null) {
   }
 
   if (nextAlarm.scheduledFor) {
-    return `Due around ${new Date(nextAlarm.scheduledFor).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}`;
+    const scheduledDate = new Date(nextAlarm.scheduledFor);
+    const time = scheduledDate.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+
+    if (isSameLocalDay(nextAlarm.scheduledFor)) {
+      return `Due around ${time}`;
+    }
+
+    // Right after clearing a daily checkpoint the next run is tomorrow at the same clock time;
+    // a bare time would read as if it were due again now.
+    const tomorrow = new Date();
+    tomorrow.setDate(tomorrow.getDate() + 1);
+    return isSameLocalDay(nextAlarm.scheduledFor, tomorrow)
+      ? `Due tomorrow around ${time}`
+      : `Due ${formatScheduledFor(nextAlarm.scheduledFor)}`;
   }
 
   return `Due around ${formatAlarmRuntimeTime(nextAlarm)}`;

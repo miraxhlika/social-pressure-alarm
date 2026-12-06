@@ -87,7 +87,7 @@ const HOW_STEPS = [
     icon: 'qr-code-outline',
     number: '3',
     title: 'Check in',
-    description: 'Tap Done, or scan a code you placed somewhere for a stricter check.',
+    description: 'Confirm in the app, or scan a code you placed somewhere for a stricter check.',
   },
 ] as const;
 
@@ -408,6 +408,10 @@ export default function OnboardingScreen() {
 
 function WelcomeStep({ onNext, onSkipIntro, width }: { onNext: () => void; onSkipIntro: () => void; width: number }) {
   const { styles, colors } = useOnboardingTheme();
+  const { height: windowHeight } = useWindowDimensions();
+  // On short phones (iPhone SE) the width-driven art pushes "Skip intro" below the fold; size it by height there.
+  const compactArtStyle =
+    windowHeight < 700 ? { height: Math.round(windowHeight * 0.33), width: undefined } : null;
   return (
     <ScrollView style={{ width }} contentContainerStyle={styles.screen} showsVerticalScrollIndicator={false}>
       <View style={styles.wordmark}>
@@ -423,7 +427,7 @@ function WelcomeStep({ onNext, onSkipIntro, width }: { onNext: () => void; onSki
         description="Reminders that ask you to check in, with an optional code to scan when you need it stricter."
       />
 
-      <View style={styles.heroArt}>
+      <View style={[styles.heroArt, compactArtStyle]}>
         <GlassMaterial tone="primary" radius={Radius.xl} />
         <View style={styles.artInset}>
           <Image

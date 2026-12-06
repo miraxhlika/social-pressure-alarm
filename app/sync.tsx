@@ -11,6 +11,7 @@ import { haptics } from '@/lib/haptics';
 import { writeScopedStorageValue } from '@/lib/storage';
 import { useAppDialog } from '@/providers/app-dialog-provider';
 import { useSocialSession } from '@/providers/social-session-provider';
+import { useGoBack } from '@/hooks/use-go-back';
 
 const SYNC_CHOICE_STORAGE_KEY = 'social-pressure-alarm/sync-choice';
 
@@ -18,6 +19,7 @@ export default function SyncScreen() {
   const router = useRouter();
   const { alert } = useAppDialog();
   const params = useLocalSearchParams<{ next?: string }>();
+  const goBack = useGoBack();
   const colors = getAppColors(useColorScheme());
   const { authProviderInFlight, configured, continueWithApple, continueWithGoogle } = useSocialSession();
   const supportsAppleSignIn = Platform.OS === 'ios';
@@ -58,16 +60,14 @@ export default function SyncScreen() {
 
   const handleKeepLocalOnly = async () => {
     await writeScopedStorageValue(SYNC_CHOICE_STORAGE_KEY, 'local-only');
-    router.replace(
-      params.next === 'first-checkpoint'
-        ? {
-            pathname: '/create',
-            params: {
-              onboardingMode: 'convert_demo',
-            },
-          }
-        : '/'
-    );
+
+    if (params.next === 'first-checkpoint') {
+      router.replace({ pathname: '/create', params: { onboardingMode: 'convert_demo' } });
+      return;
+    }
+
+    // Opened from Settings or Circles: return there rather than jumping to Today.
+    goBack();
   };
 
   return (

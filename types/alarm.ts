@@ -3,6 +3,7 @@ export const MAX_SUCCESS_HISTORY = 20;
 export const MAX_CHECKPOINT_PRESETS = 8;
 export const MAX_CHECKLIST_ITEMS = 6;
 export const MAX_CHECKLIST_ITEM_LENGTH = 60;
+export const MAX_CHECKPOINT_NAME_LENGTH = 80;
 
 export type AlarmOutcome = 'confirmed' | 'missed';
 export type CompletionMethod = 'confirm' | 'scan';

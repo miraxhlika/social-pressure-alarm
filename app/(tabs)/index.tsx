@@ -136,6 +136,12 @@ function formatDueDistance(timestamp: string | number | Date, now = new Date()) 
   const hours = Math.floor(totalMinutes / 60);
   const minutes = totalMinutes % 60;
 
+  if (hours >= 24) {
+    const days = Math.floor(hours / 24);
+    const remainingHours = hours % 24;
+    return remainingHours === 0 ? `Due in ${days}d` : `Due in ${days}d ${remainingHours}h`;
+  }
+
   if (hours === 0) {
     return `Due in ${minutes}m`;
   }
@@ -253,7 +259,8 @@ function getHeroPresentation(alarm: Alarm | null, phaseLabel: string, now = new 
     return {
       badgeLabel: isSoon ? 'Soon' : 'Tomorrow',
       countdownReadout: formatDueDistance(scheduledAt, now),
-      dayHeadline: 'Tomorrow',
+      // The status pill already says "Tomorrow"; a second headline would repeat it.
+      dayHeadline: null,
       detail: `${scheduledAt.toLocaleDateString([], {
         weekday: 'long',
         month: 'short',
@@ -477,7 +484,8 @@ function getWeeklyReliabilityCopy(progressSummary: ProgressSummary | null) {
 
   return {
     value: `${weeklyStats.completionRate}%`,
-    helper: `${weeklyStats.successes}/${weeklyStats.attempts} this week`,
+    // Rolling seven days, not the calendar week Progress uses; say so to keep the two from disagreeing.
+    helper: `${weeklyStats.successes}/${weeklyStats.attempts} in the last 7 days`,
     progress: weeklyStats.completionRate / 100,
   };
 }
@@ -1180,6 +1188,9 @@ export default function TodayScreen() {
               ) : null}
 
               <Text
+                adjustsFontSizeToFit
+                maxFontSizeMultiplier={1.3}
+                numberOfLines={1}
                 style={[
                   styles.heroTime,
                   { color: colors.text },
@@ -1188,7 +1199,7 @@ export default function TodayScreen() {
                 {focusedAlarm ? formatAlarmRuntimeTime(focusedAlarm) : '—'}
               </Text>
 
-              <Text style={[styles.heroTitle, { color: colors.text }]}>
+              <Text numberOfLines={2} style={[styles.heroTitle, { color: colors.text }]}>
                 {focusedAlarm ? focusedAlarm.label : 'Create checkpoint'}
               </Text>
 
