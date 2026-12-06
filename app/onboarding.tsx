@@ -446,7 +446,7 @@ function WelcomeStep({ onNext, onSkipIntro, width }: { onNext: () => void; onSki
       </View>
 
       <View style={styles.actions}>
-        <OnboardingButton icon="chevron-forward" label="Get Started" onPress={onNext} />
+        <OnboardingButton icon="chevron-forward" label="Get started" onPress={onNext} />
         <OnboardingButton label="Skip intro" onPress={onSkipIntro} variant="secondary" />
       </View>
     </ScrollView>
@@ -634,7 +634,7 @@ function PermissionsStep({
           }
           icon="camera-outline"
           onPress={cameraDenied ? onOpenCameraSettings : undefined}
-          title="Camera Access"
+          title="Camera access"
         />
         <View style={styles.localCard}>
           <View style={styles.permissionIcon}>
@@ -650,13 +650,13 @@ function PermissionsStep({
       <View style={styles.actions}>
         <OnboardingButton
           icon="chevron-forward"
-          label="Create First Checkpoint"
+          label="Create first checkpoint"
           onPress={onContinueLocally}
         />
         <OnboardingButton
           icon="person"
           iconPosition="left"
-          label="Sign In Before Setup"
+          label="Sign in before setup"
           onPress={onOptionalSignIn}
           variant="secondary"
         />

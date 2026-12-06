@@ -1116,7 +1116,7 @@ export default function TodayScreen() {
 
             <AppButton
               icon="add"
-              label="Create Checkpoint"
+              label="Create checkpoint"
               onPress={handleCreateCheckpoint}
               style={styles.emptyAction}
             />
@@ -1384,7 +1384,7 @@ function UpcomingCheckpointCard({
         styles.upcomingCard,
         {
           backgroundColor: colors.panelMuted,
-          borderColor: isFocused ? withAlpha(colors.primary, '66') : 'transparent',
+          borderColor: isFocused ? withAlpha(colors.primary, '66') : colors.line,
         },
       ]}>
       <SpringPressable
@@ -1425,7 +1425,7 @@ function UpcomingCheckpointCard({
         ]}>
         <Ionicons
           color={isFocused ? colors.primary : colors.muted}
-          name={isFocused ? 'compass' : 'compass-outline'}
+          name={isFocused ? 'eye' : 'eye-outline'}
           size={16}
         />
       </Pressable>
@@ -1522,7 +1522,7 @@ function TimelineRow({
           ]}>
           <Ionicons
             color={isFocused ? colors.primary : colors.muted}
-            name={isFocused ? 'compass' : 'compass-outline'}
+            name={isFocused ? 'eye' : 'eye-outline'}
             size={15}
           />
         </Pressable>
@@ -1868,7 +1868,6 @@ const styles = StyleSheet.create({
     flex: 1,
     flexDirection: 'row',
     gap: Spacing.sm,
-    minHeight: 42,
     minWidth: 0,
   },
   timelineChevron: {

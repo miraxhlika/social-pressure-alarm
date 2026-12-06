@@ -1048,7 +1048,7 @@ export default function CirclesScreen() {
       ) : !user ? (
         <CircleStoryGate
           colors={colors}
-          eyebrow="SMALL-GROUP ACCOUNTABILITY"
+          eyebrow="How circles work"
           isDark={isDark}
           primaryActionLabel="Sign in to start a circle"
           primaryIcon="people-outline"
@@ -2458,7 +2458,7 @@ function CircleInvitePass({
 
       <AppButton
         icon="share-outline"
-        label="Share Invite"
+        label="Share invite"
         onPress={onShare}
         size="compact"
         style={styles.shareInviteButton}

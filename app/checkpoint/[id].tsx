@@ -20,7 +20,6 @@ import {
   ALARM_RUNTIME_CACHE_MAX_AGE_MS,
   deleteAlarm,
   formatAlarmRuntimeTime,
-  formatAlarmTime,
   formatRepeatSchedule,
   getAlarmPhase,
   getCachedHydratedAlarmStoreForScope,
@@ -128,20 +127,15 @@ function getProofCodeType(alarm: Alarm): AlarmProofCodeType {
   return 'qr';
 }
 
+// The hero already shows the clock time in large type, so this line names only the cadence.
 function formatScheduleLine(alarm: Alarm) {
-  const time = formatAlarmTime(alarm.hour, alarm.minute);
-
-  if (alarm.repeatSchedule === 'weekdays') {
-    return `Mon - Fri · ${time}`;
-  }
-
   if (alarm.repeatSchedule !== 'once') {
-    return `${formatRepeatSchedule(alarm)} · ${time}`;
+    return formatRepeatSchedule(alarm);
   }
 
   return alarm.isActive && alarm.scheduledFor
     ? formatScheduledForCompact(alarm.scheduledFor)
-    : `One-time · ${time}`;
+    : 'One-time';
 }
 
 // The hero shows only a clock time, so name the day: right after a daily run clears,
@@ -185,12 +179,12 @@ function getHeroCategory(phase: ReturnType<typeof getAlarmPhase>, scheduledFor?:
 }
 
 function formatScheduledForCompact(timestamp: string) {
-  return new Date(timestamp).toLocaleString([], {
+  const date = new Date(timestamp).toLocaleDateString([], {
+    weekday: 'short',
     month: 'short',
     day: 'numeric',
-    hour: 'numeric',
-    minute: '2-digit',
   });
+  return `One-time · ${date}`;
 }
 
 export default function CheckpointDetailsScreen() {
