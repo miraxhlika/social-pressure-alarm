@@ -472,18 +472,18 @@ export default function CreateAlarmScreen() {
     footerHelperCopy = 'Pick the routine you want to follow through on.';
   } else if (activeStep === 2) {
     if (!hasLinkedProofCode) {
-      footerButtonLabel = 'Link a Code';
+      footerButtonLabel = 'Link a code';
       footerHelperCopy = 'Scan a QR code or barcode at the real place or object.';
     } else {
       footerButtonLabel = isSaving
         ? isOnboardingConversion
-          ? 'Starting practice...'
-          : 'Saving...'
+          ? 'Starting practice…'
+          : 'Saving…'
         : isEditMode
-          ? 'Save Changes'
+          ? 'Save changes'
           : isOnboardingConversion
             ? 'Start practice clear'
-            : 'Save Checkpoint';
+            : 'Save checkpoint';
       footerHelperCopy = isOnboardingConversion
         ? 'You will clear this checkpoint once now, then keep the daily schedule.'
         : 'Code linked. Save when you are ready.';
@@ -491,7 +491,7 @@ export default function CreateAlarmScreen() {
   } else if (shouldSaveFromDetailsStep) {
     footerButtonLabel = isOnboardingConversion
       ? (isSaving ? 'Starting practice…' : 'Start practice clear')
-      : (isSaving ? 'Saving…' : isEditMode ? 'Save Changes' : 'Save Checkpoint');
+      : (isSaving ? 'Saving…' : isEditMode ? 'Save changes' : 'Save checkpoint');
     footerHelperCopy =
       notificationPermissionState === 'denied'
         ? 'Notifications are blocked in Settings. Turn them on before saving.'
@@ -1919,7 +1919,6 @@ function CreateDetailsStep({
       ) : null}
 
       <View style={styles.nameSection}>
-        <Text style={[styles.fieldLabel, { color: colors.textSoft }]}>WHAT DO YOU NEED TO DO?</Text>
         <AppInput
           autoCapitalize="sentences"
           error={errors.label}
@@ -1931,7 +1930,7 @@ function CreateDetailsStep({
             onNameFocus();
             setShowMoreOptions(false);
           }}
-          placeholder="Enter checkpoint name"
+          placeholder="e.g. Take vitamins"
           ref={nameInputRef}
           value={label}
         />
@@ -1940,7 +1939,7 @@ function CreateDetailsStep({
       <View style={styles.corePanel}>
         <GlassMaterial material="sheet" />
         <CreateFieldRow
-          description={`${repeatSchedule === 'once' ? scheduleDateLabel : getRepeatLabel(repeatSchedule, repeatDays)} · reach window ${formatGracePeriodLabel(gracePreviewSeconds || 0)}`}
+          description={repeatSchedule === 'once' ? scheduleDateLabel : getRepeatLabel(repeatSchedule, repeatDays)}
           expanded={expandedField === 'schedule'}
           icon="alarm-outline"
           onPress={() => onFieldToggle('schedule')}
@@ -2424,19 +2423,19 @@ function LinkCodeStep({
       <View style={styles.scanModeGrid}>
         <LinkModeTile
           glyph="scan-outline"
-          label="Scan QR Code"
+          label="Scan QR code"
           onPress={() => onOpenScanner('scanQr')}
           selected={linkMode === 'scanQr'}
         />
         <LinkModeTile
           glyph="barcode-outline"
-          label="Scan Barcode"
+          label="Scan barcode"
           onPress={() => onOpenScanner('scanBarcode')}
           selected={linkMode === 'scanBarcode'}
         />
         <LinkModeTile
           glyph="bookmark-outline"
-          label="Use Saved Code"
+          label="Use saved code"
           onPress={onOpenSavedCodes}
           selected={linkMode === 'saved'}
         />
@@ -3370,12 +3369,6 @@ const styles = StyleSheet.create({
     fontSize: 18,
     lineHeight: 24,
     minHeight: 58,
-  },
-  fieldLabel: {
-    ...TextPresets.eyebrow,
-    fontSize: 12,
-    letterSpacing: 0.7,
-    lineHeight: 16,
   },
   corePanel: {
     borderRadius: Radius.lg,

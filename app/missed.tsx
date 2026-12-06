@@ -487,7 +487,7 @@ export default function MissedScreen() {
           leftAccessibilityLabel="Go back"
           leftIcon="chevron-back"
           onLeftPress={goBack}
-          title="Missed Checkpoint"
+          title="Missed checkpoint"
         />
         <EmptyState
           actionLabel="Back to today"
@@ -506,7 +506,7 @@ export default function MissedScreen() {
         leftAccessibilityLabel="Back to today"
         leftIcon="chevron-back"
         onLeftPress={() => router.replace('/')}
-        title="Missed Checkpoint"
+        title="Missed checkpoint"
       />
 
       <GlassSurface tone="warning" style={styles.outcomePanel}>

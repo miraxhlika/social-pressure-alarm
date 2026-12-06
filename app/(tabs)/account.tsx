@@ -894,7 +894,7 @@ export default function AccountScreen() {
         <SettingsRow
           icon="time-outline"
           isExpanded={activeSettingsPanel === 'reminders'}
-          subtitle="Soundscape, extra nudges, and weekly review"
+          subtitle="Soundscape, nudges, weekly review"
           title="Reminder behavior"
           onPress={() => setActiveSettingsPanel(activeSettingsPanel === 'reminders' ? null : 'reminders')}
         />
@@ -902,7 +902,7 @@ export default function AccountScreen() {
           <View style={styles.settingsDetailSlot}>
             <AppCard tone="transparent" variant="inline" style={styles.settingsDetailCard}>
               {isReminderPreferencesLoading ? (
-                <Text style={[styles.helperCaption, { color: colors.muted }]}>Loading reminder preferences...</Text>
+                <Text style={[styles.helperCaption, { color: colors.muted }]}>Loading reminder preferences…</Text>
               ) : (
                 <>
                   <PreferenceSwitch
@@ -981,6 +981,7 @@ export default function AccountScreen() {
           onPress={handleExportData}
         />
         <SettingsRow
+          destructive
           icon="trash-outline"
           subtitle="Permanently delete your data"
           title="Delete data"
@@ -1031,6 +1032,7 @@ function SettingsPanelHeader({
 }
 
 function SettingsRow({
+  destructive = false,
   icon,
   isExpanded,
   onPress,
@@ -1038,6 +1040,7 @@ function SettingsRow({
   title,
   value,
 }: {
+  destructive?: boolean;
   icon: keyof typeof Ionicons.glyphMap;
   isExpanded?: boolean;
   onPress: () => void;
@@ -1063,11 +1066,11 @@ function SettingsRow({
         },
         pressed ? styles.rowPressed : null,
       ]}>
-      <View style={[styles.settingsIcon, { backgroundColor: colors.primarySurface }]}>
-        <Ionicons color={colors.primary} name={icon} size={19} />
+      <View style={[styles.settingsIcon, { backgroundColor: destructive ? colors.dangerSurface : colors.primarySurface }]}>
+        <Ionicons color={destructive ? colors.danger : colors.primary} name={icon} size={19} />
       </View>
       <View style={styles.settingsCopy}>
-        <Text style={[styles.settingsTitle, { color: colors.text }]}>{title}</Text>
+        <Text style={[styles.settingsTitle, { color: destructive ? colors.danger : colors.text }]}>{title}</Text>
         <Text style={[styles.settingsSubtitle, { color: colors.textSoft }]}>{subtitle}</Text>
       </View>
       {value ? <Text style={[styles.settingsValue, { color: colors.muted }]}>{value}</Text> : null}
