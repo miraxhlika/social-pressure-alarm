@@ -1,5 +1,12 @@
 import { getSocialSession, getSupabaseClient } from '@/lib/social/client';
-import { CreateSocialCircleInput, SocialCircleSummary } from '@/lib/social/types';
+import { CircleInvite } from '@/lib/social/invite-link';
+import {
+  CircleInvitePreview,
+  CircleMember,
+  CircleMembershipRole,
+  CreateSocialCircleInput,
+  SocialCircleSummary,
+} from '@/lib/social/types';
 
 type CircleRow = {
   id: string;
@@ -138,6 +145,11 @@ export function clearMySocialCirclesCache() {
   circlesCacheVersion += 1;
   circlesCache = null;
   circlesRequest = null;
+}
+
+/** Changes whenever the user's circles do, so a screen can tell its copy is out of date. */
+export function getMySocialCirclesVersion() {
+  return circlesCacheVersion;
 }
 
 export async function listMySocialCircles(options: ListMySocialCirclesOptions = {}) {
@@ -290,4 +302,104 @@ export async function joinSocialCircleWithInviteCode(rawInviteCode: string) {
     },
     typedJoinedCircle.member_count
   );
+}
+
+function getRequiredClient() {
+  const client = getSupabaseClient();
+
+  if (!client) {
+    throw new Error('Supabase is not configured for this app.');
+  }
+
+  return client;
+}
+
+/** The circle behind an invite, before joining or signing in. Null when the code no longer works. */
+export async function getCircleInvitePreview(invite: CircleInvite): Promise<CircleInvitePreview | null> {
+  const { data, error } = await getRequiredClient().rpc('get_circle_invite', {
+    invite_code_input: invite.code,
+    inviter_handle_input: invite.from ?? null,
+  });
+
+  if (error) {
+    throw error;
+  }
+
+  const row = (data as { circle_name: string; inviter_name: string | null; member_count: number }[] | null)?.[0];
+
+  return row
+    ? { circleName: row.circle_name, inviterName: row.inviter_name, memberCount: row.member_count }
+    : null;
+}
+
+export async function listCircleMembers(circleId: string): Promise<CircleMember[]> {
+  const { data, error } = await getRequiredClient().rpc('list_circle_members', { circle_id_input: circleId });
+
+  if (error) {
+    throw error;
+  }
+
+  return (
+    (data ?? []) as {
+      member_id: string;
+      display_name: string;
+      handle: string;
+      role: CircleMembershipRole;
+      joined_at: string;
+      is_me: boolean;
+    }[]
+  ).map((row) => ({
+    id: row.member_id,
+    displayName: row.display_name,
+    handle: row.handle,
+    role: row.role,
+    joinedAt: row.joined_at,
+    isMe: row.is_me,
+  }));
+}
+
+/** Mutes or unmutes one circle for this account. */
+export async function setCircleNotificationsEnabled(circleId: string, enabled: boolean) {
+  const user = await getRequiredSessionUser();
+  const { data, error } = await getRequiredClient()
+    .from('circle_memberships')
+    .update({ notifications_enabled: enabled })
+    .eq('circle_id', circleId)
+    .eq('user_id', user.id)
+    .select('circle_id');
+
+  if (error) {
+    throw error;
+  }
+
+  if (!data?.length) {
+    throw new Error('You are no longer in this circle.');
+  }
+
+  clearMySocialCirclesCache();
+}
+
+/** The server also stops sharing checkpoints with the circle and hands it on if the owner leaves. */
+export async function leaveSocialCircle(circleId: string) {
+  const { error } = await getRequiredClient().rpc('leave_circle', { circle_id_input: circleId });
+
+  if (error) {
+    throw error;
+  }
+
+  clearMySocialCirclesCache();
+}
+
+/** Owner only. The invite code changes too, so the old one can't be used to come back. */
+export async function removeCircleMember(circleId: string, memberId: string) {
+  const { error } = await getRequiredClient().rpc('remove_circle_member', {
+    circle_id_input: circleId,
+    member_id_input: memberId,
+  });
+
+  if (error) {
+    throw error;
+  }
+
+  clearMySocialCirclesCache();
 }

@@ -3,6 +3,8 @@ export const NOTIFICATION_CATEGORY_IDS = {
   CHECKPOINT_CHECKLIST: 'checkpoint-checklist',
   CHECKPOINT_CONFIRM: 'checkpoint-confirm',
   WEEKLY_REVIEW: 'weekly-review',
+  /** Sent with nudge pushes by the send-circle-alert function. */
+  CIRCLE_NUDGE: 'circle-nudge',
 } as const;
 
 export type NotificationCategoryId =
@@ -14,6 +16,7 @@ export const NOTIFICATION_ACTION_IDS = {
   OPEN_CHECKLIST: 'open-checklist',
   OPEN_CHECK_IN: 'open-check-in',
   VIEW_PROGRESS: 'view-progress',
+  REPLY_NUDGE: 'reply-nudge',
 } as const;
 
 export type NotificationActionId =
@@ -78,6 +81,16 @@ export const NOTIFICATION_CATEGORY_DEFINITIONS: readonly NotificationCategoryDef
       },
     ],
   },
+  {
+    identifier: NOTIFICATION_CATEGORY_IDS.CIRCLE_NUDGE,
+    actions: [
+      {
+        identifier: NOTIFICATION_ACTION_IDS.REPLY_NUDGE,
+        buttonTitle: 'Reply “I’m on it”',
+        options: { opensAppToForeground: true },
+      },
+    ],
+  },
 ] as const;
 
 export type CheckpointCategoryAlarmInput = {
@@ -110,16 +123,28 @@ export function getCheckpointNotificationCategoryForKind(
   return getCheckpointNotificationCategory(alarm);
 }
 
+/**
+ * Time Sensitive reminders get through Focus and the scheduled summary. Only the
+ * ones tied to an open window ask for it; an evening nudge can wait.
+ */
+export function getCheckpointInterruptionLevel(
+  kind: 'primary' | 'urgency' | 'readiness' | 'snooze'
+): 'active' | 'timeSensitive' {
+  return kind === 'readiness' ? 'active' : 'timeSensitive';
+}
+
 export type NotificationResponseIntent =
   | { type: 'open-ringing'; alarmId: string; autoOpenScanner: boolean }
   | { type: 'snooze-alarm'; alarmId: string; requestedMinutes: number }
   | { type: 'open-circles' }
+  | { type: 'reply-nudge'; alarmEventId: string }
   | { type: 'open-history' }
   | { type: 'ignore' };
 
 export function resolveNotificationResponseIntent(input: {
   actionIdentifier?: string | null;
   alarmId?: string | null;
+  alarmEventId?: unknown;
   kind?: unknown;
 }): NotificationResponseIntent {
   const actionId = typeof input.actionIdentifier === 'string' ? input.actionIdentifier : undefined;
@@ -144,7 +169,15 @@ export function resolveNotificationResponseIntent(input: {
     return { type: 'open-ringing', alarmId, autoOpenScanner: false };
   }
 
-  // Every circle push is sent with a `circle-…` kind: missed, corrected, nudge, cheer.
+  if (
+    actionId === NOTIFICATION_ACTION_IDS.REPLY_NUDGE &&
+    typeof input.alarmEventId === 'string' &&
+    input.alarmEventId.length > 0
+  ) {
+    return { type: 'reply-nudge', alarmEventId: input.alarmEventId };
+  }
+
+  // Every circle push is sent with a `circle-…` kind: missed, corrected, nudge, nudge reply, cheer.
   if (typeof input.kind === 'string' && input.kind.startsWith('circle-')) {
     return { type: 'open-circles' };
   }

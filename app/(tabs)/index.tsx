@@ -44,7 +44,11 @@ import {
   formatAlarmRuntimeTime,
   formatRepeatSchedule,
   hydrateAlarmRuntimeForCurrentUser,
+  spendGracePassForMissedCheckpoint,
 } from '@/lib/alarms';
+import { trackAnalyticsEvent } from '@/lib/analytics';
+import { readOfferedComebacks, rememberComebackOffer } from '@/lib/comeback';
+import { ComebackMoment, getComebackMoment } from '@/lib/comeback-plan';
 import { getAlarmPhaseLabel, getPrimaryAlarm } from '@/lib/dashboard';
 import { haptics } from '@/lib/haptics';
 import {
@@ -52,6 +56,7 @@ import {
   isNotificationPermissionEnabled,
 } from '@/lib/notifications';
 import { ProgressSummary, getProgressSummary } from '@/lib/progress';
+import { useAppDialog } from '@/providers/app-dialog-provider';
 import { useMaterialPreferences } from '@/providers/material-preferences';
 import { Alarm, FailureHistoryEntry, SuccessHistoryEntry } from '@/types/alarm';
 
@@ -59,6 +64,7 @@ const AnimatedPressable = Animated.createAnimatedComponent(Pressable);
 
 type HomeState = {
   alarms: Alarm[];
+  comeback: ComebackMoment | null;
   currentStreak: number;
   lifetimeAlarmCreations: number;
   progressSummary: ProgressSummary | null;
@@ -807,6 +813,54 @@ function MomentumStrip({
   );
 }
 
+/** Offers the banked Grace Pass after a miss the user never saw happen. */
+function ComebackCard({
+  colors,
+  comeback,
+  isSpending,
+  onDismiss,
+  onUse,
+}: {
+  colors: AppColors;
+  comeback: ComebackMoment;
+  isSpending: boolean;
+  onDismiss: (comeback: ComebackMoment) => Promise<void>;
+  onUse: (comeback: ComebackMoment) => Promise<void>;
+}) {
+  return (
+    <HomeReveal>
+      <FlowPanel style={styles.comebackCard} tone="warning">
+        <View style={styles.comebackHeader}>
+          <Ionicons color={colors.warning} name="ticket" size={20} />
+          <View style={styles.comebackCopy}>
+            <Text style={[styles.comebackTitle, { color: colors.text }]}>You missed {comeback.label}</Text>
+            <Text style={[styles.comebackBody, { color: colors.textSoft }]}>
+              Use your Grace Pass to keep your streak of {comeback.preservedStreak}.
+            </Text>
+          </View>
+        </View>
+        <View style={styles.comebackActions}>
+          <AppButton
+            disabled={isSpending}
+            label={isSpending ? 'Using pass…' : `Keep ${comeback.preservedStreak}`}
+            onPress={() => void onUse(comeback)}
+            size="compact"
+            style={styles.comebackAction}
+          />
+          <AppButton
+            disabled={isSpending}
+            label="Not now"
+            onPress={() => void onDismiss(comeback)}
+            size="compact"
+            style={styles.comebackAction}
+            variant="secondary"
+          />
+        </View>
+      </FlowPanel>
+    </HomeReveal>
+  );
+}
+
 export default function TodayScreen() {
   const router = useRouter();
   const colorScheme = useColorScheme();
@@ -818,8 +872,11 @@ export default function TodayScreen() {
   const [loadError, setLoadError] = useState('');
   const [nowTick, setNowTick] = useState(() => Date.now());
   const [previewAlarmId, setPreviewAlarmId] = useState<string | null>(null);
+  const { alert } = useAppDialog();
+  const [isSpendingGracePass, setIsSpendingGracePass] = useState(false);
   const [state, setState] = useState<HomeState>({
     alarms: [],
+    comeback: null,
     currentStreak: 0,
     lifetimeAlarmCreations: 0,
     progressSummary: null,
@@ -845,15 +902,17 @@ export default function TodayScreen() {
     }
 
     try {
-      const [store, notificationPermissionState] = await Promise.all([
+      const [store, notificationPermissionState, offeredComebacks] = await Promise.all([
         hydrateAlarmRuntimeForCurrentUser({ maxAgeMs: ALARM_RUNTIME_CACHE_MAX_AGE_MS }),
         getNotificationPermissionState(),
+        readOfferedComebacks(),
       ]);
 
       if (loadHomeRequestRef.current === requestId) {
         setLoadError('');
         setState({
           alarms: store.alarms,
+          comeback: getComebackMoment(store, offeredComebacks),
           currentStreak: store.currentStreak,
           lifetimeAlarmCreations: store.lifetimeAlarmCreations,
           progressSummary: getProgressSummary(store),
@@ -882,6 +941,47 @@ export default function TodayScreen() {
       void loadHome();
     }, [loadHome])
   );
+
+  const handleDismissComeback = async (comeback: ComebackMoment) => {
+    setState((current) => ({ ...current, comeback: null }));
+    await rememberComebackOffer(comeback.offerKey).catch(() => null);
+  };
+
+  const handleUseGracePass = async (comeback: ComebackMoment) => {
+    if (isSpendingGracePass) {
+      return;
+    }
+
+    setIsSpendingGracePass(true);
+
+    try {
+      await spendGracePassForMissedCheckpoint(comeback.alarmId);
+      haptics.success();
+      await handleDismissComeback(comeback);
+
+      const alarm = state.alarms.find((candidate) => candidate.id === comeback.alarmId);
+
+      if (alarm) {
+        void trackAnalyticsEvent('miss_recovery_action', {
+          checkpointId: alarm.id,
+          useCaseType: alarm.useCaseType,
+          repeatSchedule: alarm.repeatSchedule,
+          gracePeriodSeconds: alarm.gracePeriodSeconds,
+          action: 'grace_pass',
+        }).catch(() => null);
+      }
+    } catch (error) {
+      haptics.error();
+      void alert({
+        title: 'Unable to use Grace Pass',
+        description: error instanceof Error ? error.message : 'The Grace Pass could not be used right now.',
+        tone: 'warning',
+      });
+    } finally {
+      setIsSpendingGracePass(false);
+      await loadHome();
+    }
+  };
 
   const nowDate = useMemo(() => new Date(nowTick), [nowTick]);
   const primaryAlarm = useMemo(() => getPrimaryAlarm(state.alarms), [state.alarms]);
@@ -1127,6 +1227,16 @@ export default function TodayScreen() {
         </HomeReveal>
       ) : (
         <>
+          {state.comeback ? (
+            <ComebackCard
+              colors={colors}
+              comeback={state.comeback}
+              isSpending={isSpendingGracePass}
+              onDismiss={handleDismissComeback}
+              onUse={handleUseGracePass}
+            />
+          ) : null}
+
           <HomeReveal delayMs={0}>
             <FlowPanel
               style={[
@@ -1711,6 +1821,36 @@ const styles = StyleSheet.create({
   },
   pressed: {
     opacity: 0.78,
+  },
+  comebackCard: {
+    borderRadius: Radius.lg,
+    gap: Spacing.md,
+    paddingHorizontal: Spacing.lg,
+    paddingVertical: 14,
+  },
+  comebackHeader: {
+    flexDirection: 'row',
+    gap: Spacing.md,
+  },
+  comebackCopy: {
+    flex: 1,
+    gap: 2,
+  },
+  comebackTitle: {
+    ...TextPresets.label,
+    fontSize: 16,
+  },
+  comebackBody: {
+    ...TextPresets.body,
+    fontSize: 14,
+    lineHeight: 20,
+  },
+  comebackActions: {
+    flexDirection: 'row',
+    gap: Spacing.sm,
+  },
+  comebackAction: {
+    flex: 1,
   },
   momentumCard: {
     borderRadius: Radius.lg,

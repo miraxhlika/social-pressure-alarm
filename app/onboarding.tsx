@@ -55,6 +55,7 @@ import {
   OnboardingStep,
   readOnboardingState,
 } from '@/lib/onboarding';
+import { readPendingCircleInvite } from '@/lib/social/pending-invite';
 
 type CameraPermissionState = 'granted' | 'denied' | 'undetermined';
 
@@ -304,6 +305,16 @@ export default function OnboardingScreen() {
     [clearProgrammaticScrollTarget, persistOnboardingStep, width]
   );
 
+  /** Someone who came from an invite goes to it first; the practice checkpoint can wait. */
+  const openPendingInvite = async () => {
+    if (!(await readPendingCircleInvite())) {
+      return false;
+    }
+
+    router.replace('/circles');
+    return true;
+  };
+
   const handleContinueLocally = async () => {
     haptics.success();
     await markOnboardingCompleted();
@@ -312,6 +323,11 @@ export default function OnboardingScreen() {
       mode: 'local',
       notificationPermission: notificationState,
     });
+
+    if (await openPendingInvite()) {
+      return;
+    }
+
     router.replace({
       pathname: '/create',
       params: {
@@ -328,6 +344,11 @@ export default function OnboardingScreen() {
       mode: 'optional_sign_in',
       notificationPermission: notificationState,
     });
+
+    if (await openPendingInvite()) {
+      return;
+    }
+
     router.replace({
       pathname: '/sync',
       params: {

@@ -28,6 +28,7 @@ import {
   recordAlarmSnooze,
 } from '@/lib/snooze';
 import { getSupabaseClient } from '@/lib/social/client';
+import { sendCircleNudgeReply } from '@/lib/social/push';
 import { Alarm } from '@/types/alarm';
 
 const NOTIFICATION_ACTION_GRACE_MS = 1200;
@@ -287,6 +288,7 @@ export function useAlarmRuntime() {
       const intent = resolveNotificationResponseIntent({
         actionIdentifier: response.actionIdentifier,
         alarmId: getAlarmIdFromNotification(response),
+        alarmEventId: getNotificationPayload(response)?.alarmEventId,
         kind: getNotificationKind(response),
       });
 
@@ -307,6 +309,12 @@ export function useAlarmRuntime() {
             getNotificationDeliveryContext(response)
           );
         case 'open-circles':
+          router.replace('/circles');
+          await Notifications.clearLastNotificationResponseAsync().catch(() => null);
+          return true;
+        case 'reply-nudge':
+          // Circles still offers the reply if this one doesn't get through.
+          await sendCircleNudgeReply(intent.alarmEventId).catch(() => null);
           router.replace('/circles');
           await Notifications.clearLastNotificationResponseAsync().catch(() => null);
           return true;

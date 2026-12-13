@@ -46,6 +46,11 @@ import {
   withStreakTotals,
 } from '@/lib/checkpoint-streak';
 import { applyGracePassEarning, normalizeGracePassCount, spendGracePass } from '@/lib/grace-pass';
+import {
+  applyUsedGracePasses,
+  getUnsyncedGracePassEvents,
+  mergeGracePassBanks,
+} from '@/lib/grace-pass-sync';
 import { endCheckpointActivity, syncCheckpointLiveActivity } from '@/lib/live-activity';
 import { getWeeklyCompletionStats } from '@/lib/progress';
 import { syncWidgetSnapshot } from '@/lib/widget-snapshot';
@@ -56,6 +61,7 @@ import {
   listMyRemoteAlarms,
   upsertMyRemoteAlarms,
 } from '@/lib/social/alarms';
+import { listMyGracePassEvents, uploadGracePassEvents } from '@/lib/social/grace-passes';
 import { getMyAccountProgressState } from '@/lib/social/progress';
 import {
   enqueueAlarmEvent,
@@ -1376,7 +1382,7 @@ function mergeProgressHistories(
     const existingEntry = failureHistoryByKey.get(historyKey);
 
     if (!existingEntry || shouldPreferHistoryEntry(existingEntry.failedAt, entry.failedAt)) {
-      // Grace is local-only; keep it even when the remote copy of the same miss wins.
+      // The event history doesn't carry grace; keep it even when the remote copy of the same miss wins.
       const gracedAt = entry.gracedAt ?? existingEntry?.gracedAt;
       failureHistoryByKey.set(historyKey, gracedAt ? { ...entry, gracedAt } : entry);
     } else if (entry.gracedAt && !existingEntry.gracedAt) {
@@ -1531,9 +1537,10 @@ async function hydrateAlarmRuntimeForCurrentUserUncached() {
   let nextRuntimeStore = await flushPendingAlarmSync(localState.store, localState.runtimeStore);
 
   try {
-    const [listedRemoteAlarms, remoteProgress, rawGuestState, guestMigrationState] = await Promise.all([
+    const [listedRemoteAlarms, remoteProgress, remoteGracePassEvents, rawGuestState, guestMigrationState] = await Promise.all([
       listMyRemoteAlarms(),
       getMyAccountProgressState().catch(() => null),
+      listMyGracePassEvents().catch(() => null),
       activeScope === GUEST_STORAGE_SCOPE
         ? Promise.resolve({
             store: createDefaultStore(),
@@ -1594,6 +1601,8 @@ async function hydrateAlarmRuntimeForCurrentUserUncached() {
       remoteProgress,
       mergedAlarmState.alarmIdMap
     );
+    const gracePassEvents = remoteGracePassEvents ?? [];
+    const failureHistory = applyUsedGracePasses(progressState.failureHistory, gracePassEvents);
     const mergedStore = withStreakTotals({
       ...localState.store,
       alarms: sortAlarms(mergedAlarmState.alarms),
@@ -1603,15 +1612,20 @@ async function hydrateAlarmRuntimeForCurrentUserUncached() {
         mergedAlarmState.alarms.length
       ),
       ...progressState,
+      failureHistory,
       checkpointPresets: mergeCheckpointPresets(localState.store, guestState.store),
-      gracePasses: normalizeGracePassCount(
-        Math.max(localState.store.gracePasses, guestState.store.gracePasses)
-      ),
-      gracePassEarnedAt: localState.store.gracePassEarnedAt ?? guestState.store.gracePassEarnedAt,
+      ...mergeGracePassBanks([localState.store, guestState.store], failureHistory, gracePassEvents),
     });
 
     const reconciledState = await reconcileAlarmOutcomesAndSchedules(mergedStore, nextRuntimeStore);
     await writeLocalAlarmState(reconciledState.store, reconciledState.runtimeStore);
+
+    if (remoteGracePassEvents) {
+      // Anything that fails to upload is still missing next time, so it is tried again then.
+      void uploadGracePassEvents(
+        getUnsyncedGracePassEvents(reconciledState.store, remoteGracePassEvents)
+      ).catch(() => null);
+    }
 
     if (shouldMigrateGuestState) {
       await migrateGuestAlarmEventQueueToScope(activeScope, mergedAlarmState.alarmIdMap);
@@ -2078,6 +2092,11 @@ export async function spendGracePassForMissedCheckpoint(alarmId: string) {
   }
 
   await writeLocalAlarmState(nextStore, runtimeStore);
+
+  if (shouldSyncRemoteAlarms()) {
+    void uploadGracePassEvents(getUnsyncedGracePassEvents(nextStore, [])).catch(() => null);
+  }
+
   return nextStore;
 }
 

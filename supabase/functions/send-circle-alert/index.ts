@@ -1,6 +1,8 @@
 import { createClient, type SupabaseClient } from 'https://esm.sh/@supabase/supabase-js@2';
 
-type AlertAction = 'missed_checkpoint' | 'nudge' | 'cheer';
+import { resolveNudgeMessage, resolveNudgeReply } from './nudge-messages.ts';
+
+type AlertAction = 'missed_checkpoint' | 'nudge' | 'nudge_reply' | 'cheer';
 
 type AlarmEventRow = {
   id: string;
@@ -31,6 +33,8 @@ type ExpoPushMessage = {
   title: string;
   body: string;
   channelId: string;
+  /** Adds the app's buttons for this kind of alert. */
+  categoryId?: string;
   data: Record<string, string>;
 };
 
@@ -38,8 +42,8 @@ const SUPABASE_URL = Deno.env.get('SUPABASE_URL') ?? '';
 const SUPABASE_SERVICE_ROLE_KEY = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY') ?? '';
 const EXPO_PUSH_URL = 'https://exp.host/--/api/v2/push/send';
 const SOCIAL_PUSH_CHANNEL_ID = 'social-pressure-social-alerts';
-const NUDGE_MESSAGE_KEY = 'check_in';
-const NUDGE_COPY = 'Check back in and reset the next one.';
+/** Matches NOTIFICATION_CATEGORY_IDS.CIRCLE_NUDGE in the app. */
+const NUDGE_CATEGORY_ID = 'circle-nudge';
 /** Only fan out for a cheer that was just created, so stale toggles never re-notify. */
 const CHEER_ALERT_FRESHNESS_MS = 2 * 60 * 1000;
 const CHEER_TITLE_BY_TYPE: Record<string, string> = {
@@ -273,7 +277,13 @@ async function handleMissedCheckpointAlert(alarmEventId: string, callerId: strin
   });
 }
 
-async function handleNudge(alarmEventId: string, callerId: string) {
+async function handleNudge(alarmEventId: string, callerId: string, messageKey: string | null) {
+  const message = resolveNudgeMessage(messageKey);
+
+  if (!message) {
+    return jsonResponse({ error: 'Choose one of the nudge messages.' }, 400);
+  }
+
   const event = await getSharedMissedEvent(alarmEventId);
 
   if (!event) {
@@ -313,7 +323,7 @@ async function handleNudge(alarmEventId: string, callerId: string) {
     .insert({
       alarm_event_id: event.id,
       circle_id: event.circle_id,
-      message_key: NUDGE_MESSAGE_KEY,
+      message_key: message.key,
       recipient_user_id: event.user_id,
       sender_user_id: callerId,
     })
@@ -340,9 +350,10 @@ async function handleNudge(alarmEventId: string, callerId: string) {
   const messages = pushTokens.map<ExpoPushMessage>((token) => ({
     to: token.expo_push_token,
     sound: 'default',
-    title: `${senderName} checked in`,
-    body: NUDGE_COPY,
+    title: `${senderName} sent you a nudge`,
+    body: message.text,
     channelId: SOCIAL_PUSH_CHANNEL_ID,
+    categoryId: NUDGE_CATEGORY_ID,
     data: {
       alarmEventId: event.id,
       circleId: event.circle_id ?? '',
@@ -356,6 +367,85 @@ async function handleNudge(alarmEventId: string, callerId: string) {
     delivered: result.sent,
     nudgeId: nudge?.id ?? null,
   });
+}
+
+/** One tap answers everyone who nudged about this miss and hasn't had a reply. */
+async function handleNudgeReply(alarmEventId: string, callerId: string, replyKey: string | null) {
+  const reply = resolveNudgeReply(replyKey);
+
+  if (!reply) {
+    return jsonResponse({ error: 'That reply is not available.' }, 400);
+  }
+
+  const admin = getAdminClient();
+
+  if (!admin) {
+    throw new Error('Function is missing Supabase environment configuration.');
+  }
+
+  const { data, error } = await admin
+    .from('circle_nudges')
+    .update({ replied_at: new Date().toISOString(), reply_key: reply.key })
+    .eq('alarm_event_id', alarmEventId)
+    .eq('recipient_user_id', callerId)
+    .is('reply_key', null)
+    .select('circle_id, sender_user_id');
+
+  if (error) {
+    throw error;
+  }
+
+  const answered = (data ?? []) as { circle_id: string; sender_user_id: string }[];
+
+  if (answered.length === 0) {
+    return jsonResponse({ delivered: 0, duplicate: true });
+  }
+
+  const circleId = answered[0].circle_id;
+  const senderIds = answered.map((nudge) => nudge.sender_user_id);
+  const { data: memberships, error: membershipError } = await admin
+    .from('circle_memberships')
+    .select('user_id, notifications_enabled')
+    .eq('circle_id', circleId)
+    .in('user_id', [callerId, ...senderIds]);
+
+  if (membershipError) {
+    throw membershipError;
+  }
+
+  const typedMemberships = (memberships ?? []) as { user_id: string; notifications_enabled: boolean }[];
+
+  if (!typedMemberships.some((membership) => membership.user_id === callerId)) {
+    return jsonResponse({ delivered: 0, reason: 'not_a_member' });
+  }
+
+  const profileById = await getProfilesById([callerId, ...senderIds]);
+  const recipientIds = typedMemberships
+    .filter(
+      (membership) =>
+        membership.user_id !== callerId &&
+        membership.notifications_enabled &&
+        profileById.get(membership.user_id)?.allow_circle_notifications === true
+    )
+    .map((membership) => membership.user_id);
+  const replierName = getDisplayName(profileById.get(callerId));
+  const pushTokens = await getPushTokensForUsers(recipientIds);
+  const result = await sendExpoPushes(
+    pushTokens.map<ExpoPushMessage>((token) => ({
+      to: token.expo_push_token,
+      sound: 'default',
+      title: `${replierName} replied to your nudge`,
+      body: reply.text,
+      channelId: SOCIAL_PUSH_CHANNEL_ID,
+      data: {
+        alarmEventId,
+        circleId,
+        kind: 'circle-nudge-reply',
+      },
+    }))
+  );
+
+  return jsonResponse({ delivered: result.sent });
 }
 
 async function handleCheer(alarmEventId: string, callerId: string) {
@@ -478,7 +568,11 @@ Deno.serve(async (req) => {
     }
 
     if (action === 'nudge') {
-      return await handleNudge(alarmEventId, caller.id);
+      return await handleNudge(alarmEventId, caller.id, getTrimmedString(body.messageKey));
+    }
+
+    if (action === 'nudge_reply') {
+      return await handleNudgeReply(alarmEventId, caller.id, getTrimmedString(body.replyKey));
     }
 
     if (action === 'cheer') {

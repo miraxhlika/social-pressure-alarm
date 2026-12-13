@@ -38,6 +38,7 @@ import {
   spendGracePassForMissedCheckpoint,
 } from '@/lib/alarms';
 import { trackAnalyticsEvent } from '@/lib/analytics';
+import { rememberComebackOfferForMiss } from '@/lib/comeback';
 import { getCheckpointRoutineCopy } from '@/lib/checkpoint-templates';
 import { haptics } from '@/lib/haptics';
 import { endCheckpointActivity } from '@/lib/live-activity';
@@ -273,10 +274,17 @@ export default function MissedScreen() {
       const circles = alarm?.socialSettings?.circleId ? await listMySocialCircles().catch(() => []) : [];
       const circleName = findCircleName(circles, alarm?.socialSettings?.circleId);
 
+      const graceRecovery = alarm ? getGracePassRecovery(store, alarm.id) : null;
+
       if (loadMissedRequestRef.current === requestId) {
+        // This screen makes the Grace Pass offer, so Today shouldn't repeat it.
+        if (graceRecovery?.eligible && graceRecovery.failure) {
+          void rememberComebackOfferForMiss(graceRecovery.failure).catch(() => null);
+        }
+
         setState({
           alarm,
-          graceRecovery: alarm ? getGracePassRecovery(store, alarm.id) : null,
+          graceRecovery,
           latestFailure,
           progressSummary: getProgressSummary(store),
           shareConfirmation: getOutcomeShareConfirmation(alarm?.socialSettings, 'missed', circleName),

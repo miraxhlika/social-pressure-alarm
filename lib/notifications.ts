@@ -18,6 +18,7 @@ import {
 import {
   NOTIFICATION_CATEGORY_DEFINITIONS,
   NOTIFICATION_CATEGORY_IDS,
+  getCheckpointInterruptionLevel,
   getCheckpointNotificationCategory,
   getCheckpointNotificationCategoryForKind,
 } from '@/lib/notification-categories';
@@ -320,7 +321,7 @@ export function getAlarmNotificationStrategyKey(
   scheduledFor: Date
 ) {
   return [
-    'core:5',
+    'core:6',
     `schedule:${getRepeatRuleKey(getRepeatRule(alarm))}:${alarm.hour}:${alarm.minute}:${alarm.timezone}:${alarm.scheduleRevision}`,
     `category:${getCheckpointNotificationCategory(alarm)}`,
     `urgency:${preferences.urgencyRemindersEnabled && getUrgencyReminderDelaySeconds(alarm.gracePeriodSeconds) ? 1 : 0}`,
@@ -344,12 +345,14 @@ function createPlanItem(
   const categoryIdentifier = getCheckpointNotificationCategoryForKind(alarm, kind);
   const { channelId, sound, soundId } = getNotificationSound(alarm, preferences, kind);
   const trigger = withChannelId(baseTrigger, channelId);
-  // Sound and wording are part of the signature so a change to either replaces
-  // a reminder that is already registered.
+  const interruptionLevel = getCheckpointInterruptionLevel(kind);
+  // Sound, wording and interruption level are part of the signature so a change
+  // to any of them replaces a reminder that is already registered.
   const triggerSignature = JSON.stringify({
     trigger,
     categoryIdentifier: categoryIdentifier ?? null,
     soundId,
+    interruptionLevel,
     title: copy.title,
     body: copy.body,
   });
@@ -367,6 +370,7 @@ function createPlanItem(
         title: copy.title,
         body: copy.body,
         sound,
+        interruptionLevel,
         ...(categoryIdentifier ? { categoryIdentifier } : {}),
         data: {
           alarmId: alarm.id,
@@ -750,6 +754,7 @@ export async function scheduleCheckpointSnoozeAsync(alarm: Alarm, delaySeconds: 
         title: copy.title,
         body: copy.body,
         sound,
+        interruptionLevel: getCheckpointInterruptionLevel('snooze'),
         ...(categoryIdentifier ? { categoryIdentifier } : {}),
         data: {
           alarmId: alarm.id,

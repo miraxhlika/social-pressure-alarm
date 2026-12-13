@@ -396,6 +396,7 @@ export default function CreateAlarmScreen() {
     prefillLabel?: string;
     prefillRepeatSchedule?: string;
     prefillGracePeriodSeconds?: string;
+    prefillCircleId?: string;
     returnTo?: string;
   }>();
   const colors = getAppColors(useColorScheme());
@@ -705,7 +706,11 @@ export default function CreateAlarmScreen() {
         setProofCodeCapturedAt(null);
         setProofCodeVerifiedAt(null);
         setSelectedSavedCodePresetId(null);
-        applySocialSettingsToForm(undefined);
+        applySocialSettingsToForm(
+          params.prefillCircleId
+            ? { circleId: params.prefillCircleId, shareMisses: true, shareSuccesses: true }
+            : undefined
+        );
         setRepeatSchedule(normalizeRepeatScheduleParam(params.prefillRepeatSchedule, prefilledTemplate.repeatSchedule));
         setGracePeriodSeconds(
           Number.isFinite(prefilledGracePeriod) && prefilledGracePeriod >= 15
@@ -786,6 +791,7 @@ export default function CreateAlarmScreen() {
     isReuseMode,
     applySocialSettingsToForm,
     params.alarmId,
+    params.prefillCircleId,
     params.prefillGracePeriodSeconds,
     params.prefillLabel,
     params.prefillRepeatSchedule,
@@ -889,6 +895,12 @@ export default function CreateAlarmScreen() {
     setExpandedField(null);
     setIsScannerVisible(false);
   }, []);
+
+  const handleUseConfirmInstead = useCallback(() => {
+    setCompletionMethod('confirm');
+    setErrors((currentErrors) => ({ ...currentErrors, expectedQrPayload: undefined }));
+    handleReturnToDetailsStep();
+  }, [handleReturnToDetailsStep]);
 
   const handleReturnFromDetailsStep = useCallback(() => {
     if (isOnboardingConversion || isFirstCheckpoint) {
@@ -1596,7 +1608,8 @@ export default function CreateAlarmScreen() {
           formattedTime={formattedTime}
           gracePeriodSeconds={gracePeriodSeconds}
           gracePreviewSeconds={gracePreviewSeconds}
-          guidedFirstRun={isOnboardingConversion || isFirstCheckpoint}
+          guidedFirstRun={(isOnboardingConversion || isFirstCheckpoint) && !params.prefillCircleId}
+          isForCircle={Boolean(params.prefillCircleId)}
           label={label}
           nameInputRef={nameInputRef}
           proofCodeVerifiedAt={proofCodeVerifiedAt}
@@ -1643,6 +1656,14 @@ export default function CreateAlarmScreen() {
             setGracePeriodSeconds(
               String(isOnboardingConversion || isFirstCheckpoint ? FIRST_RUN_GRACE_SECONDS : defaults.gracePeriodSeconds)
             );
+            // Follow the new routine's suggestion unless this checkpoint already has its own way to finish.
+            if (
+              !isEditMode &&
+              !hasLinkedProofCode &&
+              completionMethod === selectedTemplate.defaultCompletionMethod
+            ) {
+              setCompletionMethod(defaults.completionMethod);
+            }
             if (!label.trim() || label === selectedTemplate.defaultLabel) {
               setLabel(defaults.label);
             }
@@ -1698,6 +1719,7 @@ export default function CreateAlarmScreen() {
           onOpenSavedCodes={handleOpenSavedCodes}
           onOpenScanner={handleOpenScanner}
           onOpenTestScanner={handleOpenTestScanner}
+          onUseConfirmInstead={handleUseConfirmInstead}
           onUseSavedCode={handleUseSavedProofCode}
           permissionGranted={Boolean(permission?.granted)}
           proofCodeCapturedAt={proofCodeCapturedAt}
@@ -1722,8 +1744,8 @@ function FirstUseCaseStep({
   return (
     <View style={styles.firstUseCaseLayout}>
       <Text style={[styles.firstUseCaseIntro, { color: colors.textSoft }]}>
-        Choose one routine. You will check in when it is done, then clear it once so the loop clicks. Add a
-        code later if you want it stricter.
+        Choose one routine. You will check in when it is done, then clear it once so the loop clicks. Wake-ups
+        start with a code to scan; every routine can use one.
       </Text>
       <GlassSurface material="sheet" style={styles.firstUseCaseList}>
         {FIRST_CHECKPOINT_TEMPLATES.map((template) => (
@@ -1769,6 +1791,7 @@ function CreateDetailsStep({
   gracePreviewSeconds,
   globalSoundId,
   guidedFirstRun = false,
+  isForCircle,
   hasLinkedProofCode,
   label,
   nameInputRef,
@@ -1825,6 +1848,8 @@ function CreateDetailsStep({
   gracePreviewSeconds: number;
   globalSoundId: NotificationSoundId;
   guidedFirstRun?: boolean;
+  /** Opened to add a checkpoint to a circle: show who sees it first. */
+  isForCircle: boolean;
   hasLinkedProofCode: boolean;
   label: string;
   nameInputRef: RefObject<TextInput | null>;
@@ -1909,6 +1934,9 @@ function CreateDetailsStep({
     }
     setIsDateCalendarVisible((isVisible) => !isVisible);
   };
+  // The routine's suggested way to finish comes first.
+  const completionOptions: CompletionMethod[] =
+    selectedTemplate.defaultCompletionMethod === 'scan' ? ['scan', 'confirm'] : ['confirm', 'scan'];
   const selectedCircleName = findCircleName(socialCircles, selectedCircleId ?? undefined);
   const accountabilityValue =
     socialMode === 'circle' && selectedCircleId
@@ -1918,6 +1946,32 @@ function CreateDetailsStep({
     socialMode === 'circle' && selectedCircleId
       ? getSharedOutcomeLabel({ circleId: selectedCircleId, shareMisses, shareSuccesses })
       : 'Not shared';
+  const accountabilityRow = (
+    <CreateFieldRow
+      description={accountabilityDescription}
+      expanded={expandedField === 'accountability'}
+      icon="people-outline"
+      onPress={() => onFieldToggle('accountability')}
+      title="Accountability"
+      value={accountabilityValue}>
+      <AccountabilityEditor
+        circles={socialCircles}
+        colors={colors}
+        error={socialCirclesError}
+        onOpenAccount={onOpenAccount}
+        onOpenCircles={onOpenCircles}
+        onSelectedCircleChange={onSelectedCircleChange}
+        onShareMissesToggle={onShareMissesToggle}
+        onShareSuccessesToggle={onShareSuccessesToggle}
+        onSocialModeChange={onSocialModeChange}
+        selectedCircleId={selectedCircleId}
+        sessionState={socialSessionState}
+        shareMisses={shareMisses}
+        shareSuccesses={shareSuccesses}
+        socialMode={socialMode}
+      />
+    </CreateFieldRow>
+  );
 
   return (
     <View style={styles.detailsLayout}>
@@ -1950,6 +2004,7 @@ function CreateDetailsStep({
 
       <View style={styles.corePanel}>
         <GlassMaterial material="sheet" />
+        {isForCircle ? accountabilityRow : null}
         <CreateFieldRow
           description={repeatSchedule === 'once' ? scheduleDateLabel : getRepeatLabel(repeatSchedule, repeatDays)}
           expanded={expandedField === 'schedule'}
@@ -2198,18 +2253,25 @@ function CreateDetailsStep({
           title="How you finish"
           value={completionMethod === 'scan' ? 'Scan a code' : 'Confirm'}>
           <View style={styles.optionGrid}>
-            <OptionChip
-              description="Check in from the app"
-              onPress={() => onCompletionMethodChange('confirm')}
-              selected={completionMethod === 'confirm'}
-              title="Confirm"
-            />
-            <OptionChip
-              description="Harder to skip. Walk to a QR code or barcode"
-              onPress={() => onCompletionMethodChange('scan')}
-              selected={completionMethod === 'scan'}
-              title="Scan a code"
-            />
+            {completionOptions.map((method) =>
+              method === 'scan' ? (
+                <OptionChip
+                  description="Harder to skip. Walk to a QR code or barcode"
+                  key={method}
+                  onPress={() => onCompletionMethodChange('scan')}
+                  selected={completionMethod === 'scan'}
+                  title="Scan a code"
+                />
+              ) : (
+                <OptionChip
+                  description="Check in from the app"
+                  key={method}
+                  onPress={() => onCompletionMethodChange('confirm')}
+                  selected={completionMethod === 'confirm'}
+                  title="Confirm"
+                />
+              )
+            )}
           </View>
           {completionMethod === 'confirm' && selectedTemplate.confirmCaution ? (
             <View style={[styles.completionCaution, { backgroundColor: colors.warningSurface, borderColor: colors.line }]}>
@@ -2270,7 +2332,7 @@ function CreateDetailsStep({
           setShowMoreOptions((currentValue) => !currentValue);
         }}
         subtitle={
-          guidedFirstRun ? 'Category, sound, location, and notes' : 'Category, sound, sharing, location, and notes'
+          guidedFirstRun || isForCircle ? 'Category, sound, location, and notes' : 'Category, sound, sharing, location, and notes'
         }>
         <View style={styles.optionalPanel}>
           <GlassMaterial material="sheet" />
@@ -2303,32 +2365,7 @@ function CreateDetailsStep({
             <SoundscapePicker inheritFrom={globalSoundId} onChange={onSoundChange} value={soundId} />
           </CreateFieldRow>
 
-          {!guidedFirstRun ? (
-            <CreateFieldRow
-              description={accountabilityDescription}
-              expanded={expandedField === 'accountability'}
-              icon="people-outline"
-              onPress={() => onFieldToggle('accountability')}
-              title="Accountability"
-              value={accountabilityValue}>
-              <AccountabilityEditor
-                circles={socialCircles}
-                colors={colors}
-                error={socialCirclesError}
-                onOpenAccount={onOpenAccount}
-                onOpenCircles={onOpenCircles}
-                onSelectedCircleChange={onSelectedCircleChange}
-                onShareMissesToggle={onShareMissesToggle}
-                onShareSuccessesToggle={onShareSuccessesToggle}
-                onSocialModeChange={onSocialModeChange}
-                selectedCircleId={selectedCircleId}
-                sessionState={socialSessionState}
-                shareMisses={shareMisses}
-                shareSuccesses={shareSuccesses}
-                socialMode={socialMode}
-              />
-            </CreateFieldRow>
-          ) : null}
+          {!guidedFirstRun && !isForCircle ? accountabilityRow : null}
 
           <CreateFieldRow
             description="Where the proof code lives"
@@ -2385,6 +2422,7 @@ function LinkCodeStep({
   onOpenSavedCodes,
   onOpenScanner,
   onOpenTestScanner,
+  onUseConfirmInstead,
   onUseSavedCode,
   permissionGranted,
   proofCodeCapturedAt,
@@ -2410,6 +2448,7 @@ function LinkCodeStep({
   onOpenSavedCodes: () => void;
   onOpenScanner: (mode: Extract<LinkMode, 'scanQr' | 'scanBarcode'>) => void;
   onOpenTestScanner: () => void;
+  onUseConfirmInstead: () => void;
   onUseSavedCode: (preset: CheckpointPreset) => void;
   permissionGranted: boolean;
   proofCodeCapturedAt: string | null;
@@ -2590,6 +2629,21 @@ function LinkCodeStep({
             {error ? <Text style={[styles.errorText, { color: colors.danger }]}>{error}</Text> : null}
           </View>
         )}
+        {!expectedQrPayload ? (
+          <>
+            <Text style={[TextPresets.body, styles.smallBody, { color: colors.textSoft }]}>
+              No code nearby? Any barcode works, like the one on your toothpaste. Or use Confirm now and add a
+              code later.
+            </Text>
+            <AppButton
+              icon="checkmark-done-outline"
+              label="Use Confirm for now"
+              onPress={onUseConfirmInstead}
+              size="compact"
+              variant="secondary"
+            />
+          </>
+        ) : null}
       </FlowPanel>
 
       {expectedQrPayload.trim() ? (

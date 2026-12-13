@@ -4,6 +4,7 @@ import { Platform } from 'react-native';
 
 import { getNotificationPermissionState } from '@/lib/notifications';
 import { getSocialSession, getSupabaseClient } from '@/lib/social/client';
+import { NUDGE_REPLY, NudgeMessageKey } from '@/lib/social/nudge-messages';
 
 type ExpoConstantsWithEasConfig = typeof Constants & {
   easConfig?: {
@@ -96,7 +97,11 @@ export async function unregisterSignedInDevicePushToken() {
   }
 }
 
-async function invokeCircleAlert(action: 'missed_checkpoint' | 'nudge' | 'cheer', alarmEventId: string) {
+async function invokeCircleAlert(
+  action: 'missed_checkpoint' | 'nudge' | 'nudge_reply' | 'cheer',
+  alarmEventId: string,
+  preset: { messageKey?: NudgeMessageKey; replyKey?: string } = {}
+) {
   const client = getSupabaseClient();
   const session = await getSocialSession().catch(() => null);
 
@@ -108,6 +113,7 @@ async function invokeCircleAlert(action: 'missed_checkpoint' | 'nudge' | 'cheer'
     body: {
       action,
       alarmEventId,
+      ...preset,
     },
   });
 
@@ -126,8 +132,13 @@ export async function sendMissedCheckpointAlertForEvent(alarmEventId: string) {
   return invokeCircleAlert('missed_checkpoint', alarmEventId);
 }
 
-export async function sendCircleNudge(alarmEventId: string) {
-  return invokeCircleAlert('nudge', alarmEventId);
+export async function sendCircleNudge(alarmEventId: string, messageKey: NudgeMessageKey) {
+  return invokeCircleAlert('nudge', alarmEventId, { messageKey });
+}
+
+/** Answers everyone who nudged about this miss. */
+export async function sendCircleNudgeReply(alarmEventId: string) {
+  return invokeCircleAlert('nudge_reply', alarmEventId, { replyKey: NUDGE_REPLY.key });
 }
 
 export async function sendCircleCheerAlert(alarmEventId: string) {

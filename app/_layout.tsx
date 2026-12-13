@@ -2,6 +2,7 @@ import { MaterialPreferencesProvider, useMaterialPreferences } from '@/providers
 import { useEffect, useState } from 'react';
 import { DarkTheme, DefaultTheme, ThemeProvider } from '@react-navigation/native';
 import { Stack, useRouter, useSegments } from 'expo-router';
+import * as Linking from 'expo-linking';
 import * as SplashScreen from 'expo-splash-screen';
 import { StatusBar } from 'expo-status-bar';
 import * as SystemUI from 'expo-system-ui';
@@ -14,10 +15,20 @@ import { useColorScheme } from '@/hooks/use-color-scheme';
 import { useSocialRuntime } from '@/hooks/use-social-runtime';
 import { readLocalAlarmStore } from '@/lib/alarms';
 import { markOnboardingCompleted, readOnboardingState } from '@/lib/onboarding';
+import { readCircleInviteUrl } from '@/lib/social/invite-link';
+import { savePendingCircleInvite } from '@/lib/social/pending-invite';
 import { AppDialogProvider } from '@/providers/app-dialog-provider';
 import { SocialSessionProvider } from '@/providers/social-session-provider';
 
 void SplashScreen.preventAutoHideAsync().catch(() => null);
+
+// Onboarding replaces the opened link on a first launch, so keep its invite for afterwards.
+const pendingInviteSaved = Linking.getInitialURL()
+  .then((url) => {
+    const invite = readCircleInviteUrl(url);
+    return invite ? savePendingCircleInvite(invite) : undefined;
+  })
+  .catch(() => undefined);
 
 export default function RootLayout() {
   return (
@@ -68,6 +79,7 @@ function AppNavigation() {
 
     const syncOnboardingGate = async () => {
       try {
+        await pendingInviteSaved;
         const [onboardingState, store] = await Promise.all([readOnboardingState(), readLocalAlarmStore()]);
         const hasExistingUsage =
           store.alarms.length > 0 ||
@@ -147,6 +159,12 @@ function AppNavigation() {
             />
             <Stack.Screen
               name="checkpoint/[id]"
+              options={{
+                animation: reduceMotion ? 'none' : 'slide_from_right',
+              }}
+            />
+            <Stack.Screen
+              name="circle/[id]"
               options={{
                 animation: reduceMotion ? 'none' : 'slide_from_right',
               }}
