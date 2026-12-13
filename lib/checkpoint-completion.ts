@@ -1,4 +1,6 @@
 import {
+  Alarm,
+  AlarmProofCodeType,
   ChecklistItem,
   CompletionMethod,
   MAX_CHECKLIST_ITEMS,
@@ -19,6 +21,19 @@ export function normalizeCompletionMethod(value: unknown, expectedQrPayload: str
   }
 
   return expectedQrPayload.trim() ? 'scan' : 'confirm';
+}
+
+/** Checkpoints saved before code types existed are recognised by what the code holds. */
+export function getProofCodeType(
+  alarm: Partial<Pick<Alarm, 'expectedQrPayload' | 'proofCodeType'>>
+): AlarmProofCodeType {
+  if (alarm.proofCodeType) {
+    return alarm.proofCodeType;
+  }
+
+  const payload = alarm.expectedQrPayload?.trim() ?? '';
+
+  return /^[0-9]{8,14}$/.test(payload) || /^[A-Z0-9 -]{8,32}$/.test(payload) ? 'barcode' : 'qr';
 }
 
 export function createChecklistItemId() {

@@ -7,6 +7,7 @@ import {
   getRepeatRule,
   getRepeatRuleDays,
   getRepeatRuleKey,
+  isOnRepeatDay,
   shiftWeekdayAndTime,
 } from '@/lib/alarm-schedule';
 import {
@@ -343,8 +344,15 @@ function createPlanItem(
   const categoryIdentifier = getCheckpointNotificationCategoryForKind(alarm, kind);
   const { channelId, sound, soundId } = getNotificationSound(alarm, preferences, kind);
   const trigger = withChannelId(baseTrigger, channelId);
-  // The sound is part of the signature so a tone change reschedules on iOS too.
-  const triggerSignature = JSON.stringify({ trigger, categoryIdentifier: categoryIdentifier ?? null, soundId });
+  // Sound and wording are part of the signature so a change to either replaces
+  // a reminder that is already registered.
+  const triggerSignature = JSON.stringify({
+    trigger,
+    categoryIdentifier: categoryIdentifier ?? null,
+    soundId,
+    title: copy.title,
+    body: copy.body,
+  });
   const identifier = getCheckpointNotificationId(alarm.id, alarm.scheduleRevision, kind, slot);
 
   return {
@@ -430,25 +438,15 @@ function getExpoRepeatWeekdays(alarm: Alarm) {
   return (getRepeatRuleDays(getRepeatRule(alarm)) ?? []).map((day) => day + 1);
 }
 
-export function buildAlarmNotificationPlan(
+/** Reminders for one dated run, which no repeating trigger covers. */
+function buildSingleRunItems(
   alarm: Alarm,
   preferences: NotificationPreferences,
-  scheduledFor: Date
+  scheduledFor: Date,
+  primaryCopy: { title: string; body: string }
 ) {
-  const primaryCopy = getCheckpointNotificationCopy(
-    alarm.useCaseType,
-    alarm.label,
-    alarm.gracePeriodSeconds,
-    undefined,
-    alarm.completionMethod
-  );
-  const titledPrimaryCopy = {
-    ...primaryCopy,
-    title: `${primaryCopy.title} · ${formatAlarmTime(alarm.hour, alarm.minute)}`,
-  };
-
-  if (alarm.repeatSchedule === 'once') {
-    const primary = createPlanItem(
+  const items = [
+    createPlanItem(
       alarm,
       preferences,
       'primary',
@@ -458,41 +456,49 @@ export function buildAlarmNotificationPlan(
         date: scheduledFor,
         channelId: ALARM_CHANNEL_ID,
       },
-      titledPrimaryCopy,
+      primaryCopy,
       false
+    ),
+  ];
+  const reminderDelaySeconds = preferences.urgencyRemindersEnabled
+    ? getUrgencyReminderDelaySeconds(alarm.gracePeriodSeconds)
+    : null;
+
+  if (reminderDelaySeconds && reminderDelaySeconds < alarm.gracePeriodSeconds) {
+    const reminderDate = new Date(scheduledFor.getTime() + reminderDelaySeconds * 1000);
+    items.push(
+      createPlanItem(
+        alarm,
+        preferences,
+        'urgency',
+        reminderDate.toISOString(),
+        {
+          type: Notifications.SchedulableTriggerInputTypes.DATE,
+          date: reminderDate,
+          channelId: ALARM_CHANNEL_ID,
+        },
+        getCheckpointNotificationCopy(alarm, alarm.gracePeriodSeconds - reminderDelaySeconds),
+        true
+      )
     );
-    const items = [primary];
-    const reminderDelaySeconds = preferences.urgencyRemindersEnabled
-      ? getUrgencyReminderDelaySeconds(alarm.gracePeriodSeconds)
-      : null;
+  }
 
-    if (reminderDelaySeconds && reminderDelaySeconds < alarm.gracePeriodSeconds) {
-      const reminderDate = new Date(scheduledFor.getTime() + reminderDelaySeconds * 1000);
-      const reminderCopy = getCheckpointNotificationCopy(
-        alarm.useCaseType,
-        alarm.label,
-        alarm.gracePeriodSeconds,
-        alarm.gracePeriodSeconds - reminderDelaySeconds,
-        alarm.completionMethod
-      );
-      items.push(
-        createPlanItem(
-          alarm,
-          preferences,
-          'urgency',
-          reminderDate.toISOString(),
-          {
-            type: Notifications.SchedulableTriggerInputTypes.DATE,
-            date: reminderDate,
-            channelId: ALARM_CHANNEL_ID,
-          },
-          reminderCopy,
-          true
-        )
-      );
-    }
+  return items;
+}
 
-    return items;
+export function buildAlarmNotificationPlan(
+  alarm: Alarm,
+  preferences: NotificationPreferences,
+  scheduledFor: Date
+) {
+  const primaryCopy = getCheckpointNotificationCopy(alarm);
+  const titledPrimaryCopy = {
+    ...primaryCopy,
+    title: `${primaryCopy.title} · ${formatAlarmTime(alarm.hour, alarm.minute)}`,
+  };
+
+  if (alarm.repeatSchedule === 'once') {
+    return buildSingleRunItems(alarm, preferences, scheduledFor, titledPrimaryCopy);
   }
 
   const items = buildRecurringItems(
@@ -504,6 +510,11 @@ export function buildAlarmNotificationPlan(
     titledPrimaryCopy,
     false
   );
+
+  if (!isOnRepeatDay(scheduledFor, getRepeatRule(alarm), alarm.timezone)) {
+    items.push(...buildSingleRunItems(alarm, preferences, scheduledFor, titledPrimaryCopy));
+  }
+
   const urgencyDelaySeconds = preferences.urgencyRemindersEnabled
     ? getUrgencyReminderDelaySeconds(alarm.gracePeriodSeconds)
     : null;
@@ -511,11 +522,8 @@ export function buildAlarmNotificationPlan(
 
   if (urgencyDelayMinutes > 0 && urgencyDelayMinutes * 60 < alarm.gracePeriodSeconds) {
     const urgencyCopy = getCheckpointNotificationCopy(
-      alarm.useCaseType,
-      alarm.label,
-      alarm.gracePeriodSeconds,
-      alarm.gracePeriodSeconds - urgencyDelayMinutes * 60,
-      alarm.completionMethod
+      alarm,
+      alarm.gracePeriodSeconds - urgencyDelayMinutes * 60
     );
 
     if (getRepeatRule(alarm) === 'daily') {
@@ -541,11 +549,7 @@ export function buildAlarmNotificationPlan(
   }
 
   if (preferences.eveningReadinessRemindersEnabled && scheduledFor.getHours() < 12) {
-    const readinessCopy = getCheckpointReadinessNotificationCopy(
-      alarm.useCaseType,
-      alarm.label,
-      alarm.completionMethod
-    );
+    const readinessCopy = getCheckpointReadinessNotificationCopy(alarm);
     items.push(
       ...buildRecurringItems(
         alarm,
@@ -730,13 +734,7 @@ export async function cancelAlarmNotificationsForAlarmAsync(
 export async function scheduleCheckpointSnoozeAsync(alarm: Alarm, delaySeconds: number, deadline: number) {
   const remindAt = new Date(Date.now() + delaySeconds * 1000);
   const secondsLeftAtReminder = Math.max(0, Math.round((deadline - remindAt.getTime()) / 1000));
-  const copy = getCheckpointNotificationCopy(
-    alarm.useCaseType,
-    alarm.label,
-    alarm.gracePeriodSeconds,
-    secondsLeftAtReminder,
-    alarm.completionMethod
-  );
+  const copy = getCheckpointNotificationCopy(alarm, secondsLeftAtReminder);
 
   const categoryIdentifier = getCheckpointNotificationCategoryForKind(alarm, 'snooze');
   const [preferences] = await Promise.all([

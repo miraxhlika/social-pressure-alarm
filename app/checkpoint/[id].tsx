@@ -27,6 +27,7 @@ import {
   rescheduleAlarm,
   updateAlarm,
 } from '@/lib/alarms';
+import { getProofCodeType } from '@/lib/checkpoint-completion';
 import { getCheckpointStreaks } from '@/lib/checkpoint-streak';
 import { formatGracePeriodLabel, getUseCaseLabel } from '@/lib/checkpoint-templates';
 import { haptics } from '@/lib/haptics';
@@ -35,7 +36,7 @@ import { getCheckpointSocialDescription } from '@/lib/social/settings';
 import { GUEST_STORAGE_SCOPE } from '@/lib/storage';
 import { useAppDialog } from '@/providers/app-dialog-provider';
 import { useSocialSession } from '@/providers/social-session-provider';
-import { Alarm, AlarmProofCodeType, AlarmStore, FailureHistoryEntry, SuccessHistoryEntry } from '@/types/alarm';
+import { Alarm, AlarmStore, FailureHistoryEntry, SuccessHistoryEntry } from '@/types/alarm';
 import { useGoBack } from '@/hooks/use-go-back';
 
 type CheckpointDetailsState = {
@@ -108,20 +109,6 @@ function getPhaseCopy(alarm: Alarm | null) {
     default:
       return { label: 'Draft', tone: 'default' as const };
   }
-}
-
-function getProofCodeType(alarm: Alarm): AlarmProofCodeType {
-  if (alarm.proofCodeType) {
-    return alarm.proofCodeType;
-  }
-
-  const payload = alarm.expectedQrPayload.trim();
-
-  if (/^[0-9]{8,14}$/.test(payload) || /^[A-Z0-9 -]{8,32}$/.test(payload)) {
-    return 'barcode';
-  }
-
-  return 'qr';
 }
 
 // The hero already shows the clock time in large type, so this line names only the cadence.

@@ -21,12 +21,14 @@ import {
   scheduleCheckpointSnoozeAsync,
   syncWeeklyReviewReminderAsync,
 } from '@/lib/notifications';
+import { isRingingVisible } from '@/lib/ringing-presence';
 import {
   getAvailableSnoozeMinutes,
   getSnoozedAlarmIds,
   recordAlarmSnooze,
 } from '@/lib/snooze';
 import { getSupabaseClient } from '@/lib/social/client';
+import { Alarm } from '@/types/alarm';
 
 const NOTIFICATION_ACTION_GRACE_MS = 1200;
 /** How often the foregrounded app checks whether a checkpoint is now within the Live Activity lead time. */
@@ -140,7 +142,14 @@ export function useAlarmRuntime() {
     let activeResponseHandling: Promise<boolean> | null = null;
     let lastHandledResponseAt = 0;
 
-    const routeToAlarm = (alarmId: string, options?: { autoOpenScanner?: boolean }) => {
+    const routeToAlarm = (alarm: Alarm, options?: { autoOpenScanner?: boolean }) => {
+      // Replacing the live screen with itself would close the scanner and clear
+      // the checklist, e.g. each time a system permission prompt is dismissed.
+      if (!options?.autoOpenScanner && isRingingVisible(alarm)) {
+        return;
+      }
+
+      const alarmId = alarm.id;
       router.replace({
         pathname: '/ringing',
         params: options?.autoOpenScanner
@@ -215,7 +224,7 @@ export function useAlarmRuntime() {
           return false;
         }
 
-        routeToAlarm(alarm.id, options);
+        routeToAlarm(alarm, options);
         return true;
       } finally {
         if (clearLastResponse) {
@@ -261,13 +270,13 @@ export function useAlarmRuntime() {
             router.replace('/');
             return true;
           } catch {
-            routeToAlarm(alarm.id);
+            routeToAlarm(alarm);
             return true;
           }
         }
 
         // Window is too short to snooze safely; open the live checkpoint instead.
-        routeToAlarm(alarm.id);
+        routeToAlarm(alarm);
         return true;
       } finally {
         await Notifications.clearLastNotificationResponseAsync().catch(() => null);
@@ -356,7 +365,7 @@ export function useAlarmRuntime() {
         // Managed Expo cannot force a full-screen alarm takeover when the app is killed,
         // so the MVP re-enters the ringing flow when a notification is received, tapped,
         // or when the user returns to the app after the scheduled time.
-        routeToAlarm(dueAlarm.id);
+        routeToAlarm(dueAlarm);
       }
     };
 

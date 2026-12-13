@@ -1,7 +1,7 @@
 import { Ionicons } from '@expo/vector-icons';
 import { BarcodeScanningResult, useCameraPermissions } from 'expo-camera';
 import { LinearGradient } from 'expo-linear-gradient';
-import { useLocalSearchParams, useRouter } from 'expo-router';
+import { useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router';
 import { StatusBar } from 'expo-status-bar';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
@@ -79,6 +79,7 @@ import {
   scheduleAlarmNotificationAsync,
   scheduleCheckpointSnoozeAsync,
 } from '@/lib/notifications';
+import { markRingingVisible } from '@/lib/ringing-presence';
 import { PROOF_CODE_BARCODE_TYPES, SCANNER_DISTANCE_HINT } from '@/lib/scanner-camera';
 import { clearAlarmSnooze, getAvailableSnoozeMinutes, recordAlarmSnooze } from '@/lib/snooze';
 import { useAppDialog } from '@/providers/app-dialog-provider';
@@ -845,7 +846,7 @@ export default function RingingScreen() {
   const [reticleState, setReticleState] = useState<ProofReticleState>('searching');
   const [rejectTrigger, setRejectTrigger] = useState(0);
   const [completionStatus, setCompletionStatus] = useState<'idle' | 'saving' | 'confirmed'>('idle');
-  const [permission, requestPermission] = useCameraPermissions();
+  const [permission, requestPermission, getPermission] = useCameraPermissions();
 
   const hasResolvedRef = useRef(false);
   const hasRequestedPermissionRef = useRef(false);
@@ -959,6 +960,8 @@ export default function RingingScreen() {
     return getAlarmDeadlineTimestamp(alarm);
   }, [alarm]);
 
+  useFocusEffect(useCallback(() => (alarm ? markRingingVisible(alarm) : undefined), [alarm]));
+
   // Mirror the live grace countdown onto the Lock Screen / Dynamic Island.
   useEffect(() => {
     if (alarm) {
@@ -966,10 +969,7 @@ export default function RingingScreen() {
     }
   }, [alarm]);
 
-  const liveCopy = useMemo(
-    () => getCheckpointLiveCopy(alarm?.useCaseType ?? 'custom', alarm?.label ?? ''),
-    [alarm?.label, alarm?.useCaseType]
-  );
+  const liveCopy = useMemo(() => getCheckpointLiveCopy(alarm ?? {}), [alarm]);
   const placeObjectLabel = alarm?.placeObject?.trim() || alarm?.label || 'the saved place or object';
   const isConfirmCheckpoint = alarm?.completionMethod === 'confirm';
   const isInstantAccessibleMode = reduceMotion || isScreenReaderEnabled;
@@ -1060,6 +1060,20 @@ export default function RingingScreen() {
     hasRequestedPermissionRef.current = true;
     void requestPermission();
   }, [alarm, isScannerVisible, permission, requestPermission]);
+
+  // Coming back from Settings does not refresh the permission by itself.
+  useEffect(() => {
+    if (!isScannerVisible) {
+      return;
+    }
+
+    const subscription = AppState.addEventListener('change', (state) => {
+      if (state === 'active') {
+        void getPermission().catch(() => null);
+      }
+    });
+    return () => subscription.remove();
+  }, [getPermission, isScannerVisible]);
 
   useEffect(() => {
     if (permission?.granted) {
@@ -1347,26 +1361,27 @@ export default function RingingScreen() {
       return;
     }
 
+    // Without access the scanner shows the camera sheet, which explains why and
+    // offers the next step. `scanError` is only for a code that did not match.
     if (permission?.canAskAgain === false) {
       setScanEnabled(false);
-      await Linking.openSettings().catch(() => null);
       return;
     }
 
-    if (!permission?.granted) {
-      const response = await requestPermission();
+    hasRequestedPermissionRef.current = true;
+    const response = await requestPermission();
+    setScanEnabled(response.granted);
+  }, [isSubmitting, permission?.canAskAgain, permission?.granted, requestPermission]);
 
-      if (!response.granted) {
-        setScanEnabled(false);
-        setScanError(
-          'Camera access is required so you can scan the checkpoint and clear the live run.'
-        );
-        return;
-      }
+  const handleCameraAccess = useCallback(() => {
+    if (permission?.canAskAgain === false) {
+      haptics.selection();
+      void Linking.openSettings().catch(() => null);
+      return;
     }
 
-    setScanEnabled(true);
-  }, [isSubmitting, permission?.canAskAgain, permission?.granted, requestPermission]);
+    void handleStartScanner();
+  }, [handleStartScanner, permission?.canAskAgain]);
 
   const handleRetryScan = useCallback(() => {
     if (retryTimeoutRef.current) {
@@ -1453,6 +1468,8 @@ export default function RingingScreen() {
       : scanEnabled
         ? 'Ready to scan'
         : 'Reading';
+  const permissionTitle =
+    permission?.status === 'denied' ? 'Camera access is off' : liveCopy.permissionTitle;
   const permissionMessage =
     permission?.canAskAgain === false
       ? `${liveCopy.permissionDescription} Turn it on in Settings to continue.`
@@ -1764,7 +1781,7 @@ export default function RingingScreen() {
             <GlassBackdrop />
             <GlassSurface material="sheet" style={styles.permissionSheet}>
               <Text style={[styles.permissionTitle, { color: urgentText }]}>
-                {liveCopy.permissionTitle}
+                {permissionTitle}
               </Text>
               <Text style={[styles.permissionDescription, { color: urgentTextSoft }]}>
                 {permissionMessage}
@@ -1772,9 +1789,7 @@ export default function RingingScreen() {
               <AppButton
                 disabled={isSubmitting}
                 label={permission?.canAskAgain === false ? 'Open settings' : 'Allow camera'}
-                onPress={() => {
-                  void handleStartScanner();
-                }}
+                onPress={handleCameraAccess}
                 textStyle={styles.primaryButtonText}
               />
             </GlassSurface>
