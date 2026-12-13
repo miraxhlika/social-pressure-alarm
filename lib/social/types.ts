@@ -1,4 +1,5 @@
 import type { CircleReactionType, SocialFeedReactionSummary } from '@/lib/social/circle-engagement';
+import type { EventNudgeState } from '@/lib/social/nudge-messages';
 import type { SocialFeedSharePayload } from '@/lib/social/feed-payload';
 import { QueuedAlarmEvent } from '@/types/alarm';
 
@@ -61,6 +62,23 @@ export type SocialFeedItem = {
   reactions: SocialFeedReactionSummary;
   viewerHasCheered: boolean;
   viewerReactionType?: CircleReactionType;
+  nudges: EventNudgeState;
+};
+
+export type CircleMember = {
+  id: string;
+  displayName: string;
+  handle: string;
+  role: CircleMembershipRole;
+  joinedAt: string;
+  isMe: boolean;
+};
+
+export type CircleInvitePreview = {
+  circleName: string;
+  /** Null when the link doesn't name a current member. */
+  inviterName: string | null;
+  memberCount: number;
 };
 
 export type SocialQueueSummary = {

@@ -16,6 +16,7 @@
       "backgroundColor": "#FEF4E8",
       "appleTeamId": "2U2TF6G3Z8",
       "entitlements": {
+        "com.apple.developer.usernotifications.time-sensitive": true,
         "com.apple.security.application-groups": [
           "group.com.miraxhlika.socialpressurealarm"
         ]

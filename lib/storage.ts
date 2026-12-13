@@ -16,6 +16,10 @@ export async function writeDeviceStorageValue(key: string, value: string) {
   await AsyncStorage.setItem(key, value);
 }
 
+export async function removeDeviceStorageValue(key: string) {
+  await AsyncStorage.removeItem(key);
+}
+
 export async function getActiveStorageScope() {
   const session = await getSocialSession().catch(() => null);
   return session?.user.id ?? GUEST_STORAGE_SCOPE;

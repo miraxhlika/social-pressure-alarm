@@ -40,11 +40,6 @@ private extension CheckpointActivityAttributes.ContentState {
     return now < deadline ? .live : .closed
   }
 
-  var graceMinutesLabel: String {
-    let minutes = max(1, Int((deadline.timeIntervalSince(firesAt) / 60).rounded()))
-    return minutes == 1 ? "1 min window" : "\(minutes) min window"
-  }
-
   var badgeSymbol: String {
     switch badgeKind {
     case "scan":
@@ -173,7 +168,7 @@ private struct PhaseCaption: View {
   var body: some View {
     switch phase {
     case .upcoming:
-      Text("UP NEXT")
+      Text("CHECKPOINT")
     case .imminent:
       Text("DUE \(state.firesAt, style: .time)")
     case .live:
@@ -191,13 +186,30 @@ private struct CountdownCaption: View {
   var body: some View {
     switch phase {
     case .upcoming:
-      Text("Due \(state.firesAt, style: .time)")
+      Text("Until due")
     case .imminent:
       Text("Closes \(state.deadline, style: .time)")
     case .live:
       Text("Time left")
     case .closed:
       Text("Open to log")
+    }
+  }
+}
+
+/// Both ends of the window. `imminent` names the same two times in its captions.
+/// They are fixed times, so they hold even when iOS never redraws the activity.
+private struct WindowTimes: View {
+  let state: CheckpointActivityAttributes.ContentState
+  let phase: CheckpointPhase
+
+  var body: some View {
+    if phase == .upcoming {
+      Text("Due \(state.firesAt, style: .time), closes \(state.deadline, style: .time)")
+        .font(.system(size: 12, weight: .medium))
+        .foregroundStyle(Palette.creamSoft)
+        .lineLimit(1)
+        .minimumScaleFactor(0.8)
     }
   }
 }
@@ -224,6 +236,7 @@ private struct LockScreenBanner: View {
             .font(.system(size: 17, weight: .semibold))
             .foregroundStyle(Palette.cream)
             .lineLimit(1)
+          WindowTimes(state: state, phase: phase)
         }
 
         Spacer(minLength: 8)
@@ -244,11 +257,6 @@ private struct LockScreenBanner: View {
         CompletionBadge(state: state)
         PlaceHint(text: state.placeHint)
         Spacer(minLength: 0)
-        if phase == .upcoming {
-          Text(state.graceMinutesLabel)
-            .font(.system(size: 11, weight: .medium))
-            .foregroundStyle(Palette.creamSoft)
-        }
       }
 
       GraceProgressBar(state: state, phase: phase)
@@ -303,7 +311,8 @@ struct CheckpointLiveActivityWidget: Widget {
             Text(state.title)
               .font(.system(size: 16, weight: .semibold))
               .foregroundStyle(Palette.cream)
-              .lineLimit(2)
+              .lineLimit(phase == .upcoming ? 1 : 2)
+            WindowTimes(state: state, phase: phase)
           }
           .frame(maxWidth: .infinity, alignment: .leading)
         }

@@ -1,4 +1,5 @@
 import { getSocialSession, getSupabaseClient } from '@/lib/social/client';
+import { clearMyGracePassEvents } from '@/lib/social/grace-passes';
 import { normalizeChecklistItems, normalizeCompletionMethod } from '@/lib/checkpoint-completion';
 import { normalizeUseCaseType } from '@/lib/checkpoint-templates';
 import { normalizeNotificationSoundId } from '@/lib/notification-sounds';
@@ -231,6 +232,8 @@ export async function clearMyRemoteCheckpointData() {
   if (historyError) {
     throw historyError;
   }
+
+  await clearMyGracePassEvents();
 
   const { error: alarmsError } = await client.from('user_alarms').delete().eq('user_id', user.id);
 

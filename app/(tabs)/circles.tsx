@@ -70,10 +70,13 @@ import { haptics } from '@/lib/haptics';
 import {
   SOCIAL_CIRCLES_CACHE_MAX_AGE_MS,
   createSocialCircle,
+  getCircleInvitePreview,
+  getMySocialCirclesVersion,
   joinSocialCircleWithInviteCode,
   listMySocialCircles,
 } from '@/lib/social/circles';
 import {
+  CIRCLE_REACTION_TYPES,
   CircleReactionType,
   EventReactionState,
   applyCheerToggle,
@@ -81,9 +84,22 @@ import {
   createEmptyReactionSummary,
 } from '@/lib/social/circle-engagement';
 import { listVisibleSocialFeed, toggleEventCheer } from '@/lib/social/feed';
-import { sendCircleNudge } from '@/lib/social/push';
+import { CircleInvite, buildCircleInviteUrl, extractCircleInviteCode } from '@/lib/social/invite-link';
+import {
+  EventNudgeState,
+  NUDGE_MESSAGES,
+  NUDGE_REPLY,
+  NudgeMessageKey,
+  createEmptyNudgeState,
+} from '@/lib/social/nudge-messages';
+import {
+  clearPendingCircleInvite,
+  readPendingCircleInvite,
+  savePendingCircleInvite,
+} from '@/lib/social/pending-invite';
+import { sendCircleNudge, sendCircleNudgeReply } from '@/lib/social/push';
 import { getSocialQueueSummary } from '@/lib/social/queue';
-import { SocialCircleSummary, SocialFeedItem } from '@/lib/social/types';
+import { CircleInvitePreview, SocialCircleSummary, SocialFeedItem } from '@/lib/social/types';
 import { useAppDialog } from '@/providers/app-dialog-provider';
 import { useMaterialPreferences } from '@/providers/material-preferences';
 import { useSocialSession } from '@/providers/social-session-provider';
@@ -97,23 +113,6 @@ function getErrorMessage(error: unknown, fallback: string) {
 
 function formatMemberCount(count: number) {
   return `${count} member${count === 1 ? '' : 's'}`;
-}
-
-function extractCircleInviteCode(value: string) {
-  const trimmedValue = value.trim();
-  const linkMatch = trimmedValue.match(/[?&]inviteCode=([^&#\s]+)/i);
-  const messageMatch = trimmedValue.match(/invite\s+code:\s*([^\s]+)/i);
-  const encodedCode = linkMatch?.[1] ?? messageMatch?.[1];
-
-  if (!encodedCode) {
-    return trimmedValue;
-  }
-
-  try {
-    return decodeURIComponent(encodedCode).trim();
-  } catch {
-    return encodedCode.trim();
-  }
 }
 
 function isSameLocalDay(timestamp: string, day = new Date()) {
@@ -169,6 +168,7 @@ type CircleActivityItem = EventReactionState & {
   resolvedAt: string;
   canSendNudge: boolean;
   canCheer: boolean;
+  nudges: EventNudgeState;
 };
 
 type PresenceStatus = 'cleared' | 'nudgeable' | 'nudged' | 'missed' | 'quiet';
@@ -280,6 +280,7 @@ function buildCircleActivityFeed(
       resolvedAt: event.resolvedAt,
       canSendNudge: false,
       canCheer: false,
+      nudges: createEmptyNudgeState(),
       reactions: createEmptyReactionSummary(),
       viewerHasCheered: false,
     }));
@@ -301,6 +302,7 @@ function buildCircleActivityFeed(
       resolvedAt: item.resolvedAt,
       canSendNudge: item.outcome === 'missed' && !item.isOwnEvent,
       canCheer: item.outcome === 'confirmed' && !item.isOwnEvent,
+      nudges: item.nudges,
       reactions: item.reactions,
       viewerHasCheered: item.viewerHasCheered,
       viewerReactionType: item.viewerReactionType,
@@ -440,6 +442,12 @@ function buildCirclePulseSummary(
   };
 }
 
+const REACTIONS: Record<CircleReactionType, { emoji: string; label: string }> = {
+  cheer: { emoji: '👏', label: 'Cheer' },
+  fire: { emoji: '🔥', label: 'Fire' },
+  proud: { emoji: '✨', label: 'Proud' },
+};
+
 const COPY_FEEDBACK_MS = 2200;
 const ACTIVITY_FETCH_SIZE = 50;
 const ACTIVITY_VISIBLE_STEP = 20;
@@ -452,7 +460,7 @@ type LoadCirclesOptions = {
 
 export default function CirclesScreen() {
   const router = useRouter();
-  const params = useLocalSearchParams<{ inviteCode?: string }>();
+  const params = useLocalSearchParams<{ from?: string; inviteCode?: string }>();
   const colorScheme = useColorScheme();
   const colors = getAppColors(colorScheme);
   const isDark = colorScheme === 'dark';
@@ -470,11 +478,17 @@ export default function CirclesScreen() {
   const loadCirclesRequestRef = useRef(0);
   const lastLoadedUserRef = useRef<string | null>(null);
   const lastLoadedAtRef = useRef(0);
+  const lastLoadedVersionRef = useRef(0);
   const [circles, setCircles] = useState<SocialCircleSummary[]>([]);
   const [activityItems, setActivityItems] = useState<CircleActivityItem[]>([]);
   const [circleName, setCircleName] = useState('');
   const [circleDescription, setCircleDescription] = useState('');
   const [inviteCode, setInviteCode] = useState('');
+  const [invite, setInvite] = useState<CircleInvite | null>(null);
+  // Undefined until known; null when the code no longer works.
+  const [invitePreview, setInvitePreview] = useState<CircleInvitePreview | null | undefined>(undefined);
+  const [joinedCircle, setJoinedCircle] = useState<SocialCircleSummary | null>(null);
+  const [replyingEventId, setReplyingEventId] = useState<string | null>(null);
   const [hasLoadedCircles, setHasLoadedCircles] = useState(false);
   const [isRefreshing, setIsRefreshing] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
@@ -504,6 +518,11 @@ export default function CirclesScreen() {
   // Reanimated 4 sheet transition state
   const sheetProgress = useSharedValue(0);
   const isSheetVisibleRef = useRef(false);
+
+  const markNudged = useCallback((items: SocialFeedItem[]) => {
+    const ids = items.filter((item) => item.nudges.viewerHasNudged).map((item) => item.id);
+    setNudgedEventIds((currentIds) => new Set([...currentIds, ...ids]));
+  }, []);
 
   const loadCircles = useCallback(
     async (options: LoadCirclesOptions = {}) => {
@@ -538,6 +557,7 @@ export default function CirclesScreen() {
       const hasRecentScreenData =
         hasLoadedCircles &&
         lastLoadedUserRef.current === user.id &&
+        lastLoadedVersionRef.current === getMySocialCirclesVersion() &&
         Date.now() - lastLoadedAtRef.current < CIRCLES_SCREEN_REFRESH_MAX_AGE_MS;
 
       if (!options.force && hasRecentScreenData) {
@@ -567,12 +587,14 @@ export default function CirclesScreen() {
           setActivityItems(
             buildCircleActivityFeed(nextFeed, queueSummary.queuedEvents, nextCircles, user.id)
           );
+          markNudged(nextFeed);
           setRemoteActivityCount(nextFeed.length);
           setHasOlderActivity(nextFeed.length === ACTIVITY_FETCH_SIZE);
           setVisibleActivityLimit(ACTIVITY_VISIBLE_STEP);
           setHasLoadedCircles(true);
           lastLoadedUserRef.current = user.id;
           lastLoadedAtRef.current = Date.now();
+          lastLoadedVersionRef.current = getMySocialCirclesVersion();
         }
       } catch (error) {
         if (loadCirclesRequestRef.current === requestId) {
@@ -585,18 +607,64 @@ export default function CirclesScreen() {
         }
       }
     },
-    [configured, hasLoadedCircles, isProfileComplete, isProfileLoading, user?.id]
+    [configured, hasLoadedCircles, isProfileComplete, isProfileLoading, markNudged, user?.id]
   );
 
   useEffect(() => {
-    if (typeof params.inviteCode === 'string' && params.inviteCode.trim()) {
-      setInviteCode(params.inviteCode.trim());
-      setCircleSheetMode('join');
-      isSheetVisibleRef.current = true;
-      setIsCircleSheetMounted(true);
-      setIsCircleSheetVisible(true);
+    const code = params.inviteCode?.trim();
+
+    if (code) {
+      const nextInvite = { code, from: params.from };
+      setInvite(nextInvite);
+      setJoinedCircle(null);
+      void savePendingCircleInvite(nextInvite).catch(() => null);
+      // Consume the link, so opening the same one again counts as new.
+      router.setParams({ from: undefined, inviteCode: undefined });
     }
-  }, [params.inviteCode]);
+  }, [params.from, params.inviteCode, router]);
+
+  // An invite opened before onboarding or signing in is waiting here.
+  useFocusEffect(
+    useCallback(() => {
+      let isMounted = true;
+
+      void readPendingCircleInvite().then((pendingInvite) => {
+        if (isMounted && pendingInvite) {
+          setInvite((currentInvite) => currentInvite ?? pendingInvite);
+        }
+      });
+
+      return () => {
+        isMounted = false;
+      };
+    }, [])
+  );
+
+  useEffect(() => {
+    let isMounted = true;
+    setInvitePreview(undefined);
+
+    if (invite && configured) {
+      // Without the details the invite can still be used, just without names.
+      getCircleInvitePreview(invite).then(
+        (preview) => {
+          if (isMounted) {
+            setInvitePreview(preview);
+          }
+        },
+        () => null
+      );
+    }
+
+    return () => {
+      isMounted = false;
+    };
+  }, [configured, invite]);
+
+  const dismissInvite = useCallback(() => {
+    setInvite(null);
+    void clearPendingCircleInvite().catch(() => null);
+  }, []);
 
   const finishCloseSheet = useCallback(() => {
     if (!isSheetVisibleRef.current) {
@@ -765,6 +833,44 @@ export default function CirclesScreen() {
     }
   };
 
+  const joinCircle = async (code: string) => {
+    const joined = await joinSocialCircleWithInviteCode(code);
+    await trackAnalyticsEvent('invite_accepted', {
+      circleId: joined.id,
+    });
+    haptics.success();
+    setCircles((currentCircles) =>
+      [...currentCircles.filter((circle) => circle.id !== joined.id), joined].sort((left, right) =>
+        left.name.localeCompare(right.name)
+      )
+    );
+    await loadCircles({ force: true });
+    flashStatusFeedback(`Joined ${joined.name}`);
+    dismissInvite();
+    setJoinedCircle(joined);
+  };
+
+  const handleAcceptInvite = async () => {
+    if (!invite || isSubmitting) {
+      return;
+    }
+
+    setIsSubmitting(true);
+
+    try {
+      await joinCircle(invite.code);
+    } catch (error) {
+      haptics.error();
+      void alert({
+        title: 'Unable to join',
+        description: getErrorMessage(error, 'The invite could not be used right now.'),
+        tone: 'warning',
+      });
+    } finally {
+      setIsSubmitting(false);
+    }
+  };
+
   const handleJoinCircle = async () => {
     const normalizedInviteCode = extractCircleInviteCode(inviteCode);
 
@@ -777,22 +883,8 @@ export default function CirclesScreen() {
     setIsSubmitting(true);
 
     try {
-      const joinedCircle = await joinSocialCircleWithInviteCode(normalizedInviteCode);
-      await trackAnalyticsEvent('invite_accepted', {
-        circleId: joinedCircle.id,
-      });
-      haptics.success();
-      setInviteCode(joinedCircle.inviteCode);
-      setCircles((currentCircles) => {
-        const withoutJoinedCircle = currentCircles.filter(
-          (circle) => circle.id !== joinedCircle.id
-        );
-        return [...withoutJoinedCircle, joinedCircle].sort((left, right) =>
-          left.name.localeCompare(right.name)
-        );
-      });
-      await loadCircles({ force: true });
-      flashStatusFeedback(`Joined ${joinedCircle.name}`);
+      await joinCircle(normalizedInviteCode);
+      setInviteCode('');
       closeCircleSheet();
     } catch (error) {
       haptics.error();
@@ -818,7 +910,7 @@ export default function CirclesScreen() {
 
   const handleShareCircle = async (circle: SocialCircleSummary) => {
     haptics.tap();
-    const inviteUrl = `socialpressurealarm://circles?inviteCode=${encodeURIComponent(circle.inviteCode)}`;
+    const inviteUrl = buildCircleInviteUrl({ code: circle.inviteCode, from: profile?.handle });
     try {
       await Share.share({
         title: `Join ${circle.name} on Checkpoint Alarm`,
@@ -859,7 +951,7 @@ export default function CirclesScreen() {
     }
   };
 
-  const handleSendNudge = async (item: CircleActivityItem) => {
+  const handleSendNudge = async (item: CircleActivityItem, messageKey: NudgeMessageKey) => {
     if (!item.canSendNudge || nudgedEventIds.has(item.id)) {
       return;
     }
@@ -868,7 +960,7 @@ export default function CirclesScreen() {
     setNudgingEventId(item.id);
 
     try {
-      const result = await sendCircleNudge(item.id);
+      const result = await sendCircleNudge(item.id, messageKey);
       haptics.success();
       setNudgedEventIds((currentIds) => {
         const nextIds = new Set(currentIds);
@@ -890,7 +982,33 @@ export default function CirclesScreen() {
     }
   };
 
-  const handleToggleCheer = async (item: CircleActivityItem, reactionType: CircleReactionType = 'cheer') => {
+  const handleReplyToNudge = async (item: CircleActivityItem) => {
+    setReplyingEventId(item.id);
+
+    try {
+      await sendCircleNudgeReply(item.id);
+      haptics.success();
+      setActivityItems((currentItems) =>
+        currentItems.map((candidate) =>
+          candidate.id === item.id
+            ? { ...candidate, nudges: { ...candidate.nudges, canReply: false } }
+            : candidate
+        )
+      );
+      flashStatusFeedback('Reply sent');
+    } catch (error) {
+      haptics.error();
+      void alert({
+        title: 'Unable to reply',
+        description: getErrorMessage(error, 'The reply could not be sent right now.'),
+        tone: 'warning',
+      });
+    } finally {
+      setReplyingEventId(null);
+    }
+  };
+
+  const handleToggleCheer = async (item: CircleActivityItem, reactionType: CircleReactionType) => {
     if (!item.canCheer || cheeringEventIdsRef.current.has(item.id)) {
       return;
     }
@@ -948,6 +1066,7 @@ export default function CirclesScreen() {
         offsetCount: remoteActivityCount,
       });
       const olderItems = buildCircleActivityFeed(nextFeed, [], circles, user?.id);
+      markNudged(nextFeed);
 
       setActivityItems((currentItems) => {
         const itemsById = new Map(currentItems.map((item) => [item.id, item]));
@@ -1022,8 +1141,18 @@ export default function CirclesScreen() {
   const displayedActivityItems = filteredActivityItems.slice(0, visibleActivityLimit);
   const canLoadOlderActivity =
     filteredActivityItems.length > visibleActivityLimit || hasOlderActivity;
+  // Joining comes before the first clear for anyone invited, and stays open once they are in.
+  const mayHaveCircles = Boolean(
+    user &&
+      (circles.length > 0 ||
+        isProfileLoading ||
+        isProfileUnavailable ||
+        loadError ||
+        (isProfileComplete && !hasLoadedCircles))
+  );
+  const needsFirstClear = !hasFirstClear && !invite && !mayHaveCircles;
   const showTopAddAction = Boolean(
-    configured && !isLoading && hasLoadedActivationGate && hasFirstClear && user && isProfileComplete
+    configured && !isLoading && hasLoadedActivationGate && !needsFirstClear && user && isProfileComplete
   );
 
   return (
@@ -1057,7 +1186,7 @@ export default function CirclesScreen() {
           layout="compact"
           title="Loading circles"
         />
-      ) : !hasFirstClear ? (
+      ) : needsFirstClear ? (
         <EmptyState
           actionLabel="Create a checkpoint"
           description="Clear one checkpoint first. Circles unlock after you prove the loop works for you."
@@ -1066,6 +1195,13 @@ export default function CirclesScreen() {
           onAction={() => router.push({ pathname: '/create', params: { returnTo: '/circles' } })}
           title="Clear one checkpoint first"
           tone="primary"
+        />
+      ) : !user && invite ? (
+        <CircleInviteCard
+          actionLabel="Sign in to join"
+          onAction={() => router.push('/sync')}
+          onDismiss={dismissInvite}
+          preview={invitePreview}
         />
       ) : !user ? (
         <CircleStoryGate
@@ -1097,12 +1233,50 @@ export default function CirclesScreen() {
       ) : !isProfileComplete ? (
         <StateCard
           actionLabel="Complete profile"
-          description="Save your display name and handle first so your crew recognizes your clears."
+          description={
+            invite
+              ? 'Save your display name and handle, then come back here to accept your invite.'
+              : 'Save your display name and handle first so your crew recognizes your clears.'
+          }
           onAction={() => router.push('/account')}
           title="Finish your profile"
         />
       ) : (
         <>
+          {invite ? (
+            <CircleInviteCard
+              actionLabel={isSubmitting ? 'Joining…' : 'Join circle'}
+              disabled={isSubmitting}
+              onAction={() => {
+                void handleAcceptInvite();
+              }}
+              onDismiss={dismissInvite}
+              preview={invitePreview}
+            />
+          ) : null}
+
+          {joinedCircle ? (
+            <StateCard
+              actionLabel="Add a shared checkpoint"
+              description="Pick something you want them to see you follow through on. You choose what is shared before saving."
+              onAction={() => {
+                setJoinedCircle(null);
+                router.push({
+                  pathname: '/create',
+                  params: { prefillCircleId: joinedCircle.id, returnTo: '/circles' },
+                });
+              }}
+              title={`You’re in ${joinedCircle.name}`}
+              tone="primary">
+              <AppButton
+                label="Not now"
+                onPress={() => setJoinedCircle(null)}
+                size="compact"
+                variant="ghost"
+              />
+            </StateCard>
+          ) : null}
+
           {loadError ? (
             <StateCard
               actionLabel="Retry"
@@ -1123,7 +1297,7 @@ export default function CirclesScreen() {
             />
           ) : null}
 
-          {!loadError && hasLoadedCircles && circles.length === 0 ? (
+          {!loadError && hasLoadedCircles && circles.length === 0 && !invite ? (
             <CircleStoryGate
               colors={colors}
               eyebrow="YOUR FIRST CIRCLE"
@@ -1218,8 +1392,10 @@ export default function CirclesScreen() {
                           item={item}
                           key={item.id}
                           onSendNudge={handleSendNudge}
-                          onToggleCheer={(activityItem) => {
-                            void handleToggleCheer(activityItem);
+                          isReplying={replyingEventId === item.id}
+                          onReplyToNudge={handleReplyToNudge}
+                          onToggleCheer={(activityItem, reactionType) => {
+                            void handleToggleCheer(activityItem, reactionType);
                           }}
                           showCircleName={circles.length > 1 && selectedActivityCircleId === 'all'}
                         />
@@ -1296,6 +1472,9 @@ export default function CirclesScreen() {
                       key={circle.id}
                       onCopy={() => {
                         void handleCopyInviteCode(circle);
+                      }}
+                      onManage={() => {
+                        router.push({ pathname: '/circle/[id]', params: { id: circle.id } });
                       }}
                       onShare={() => {
                         void handleShareCircle(circle);
@@ -1480,6 +1659,51 @@ export default function CirclesScreen() {
         </KeyboardAvoidingView>
       </Modal>
     </AppScreen>
+  );
+}
+
+function CircleInviteCard({
+  actionLabel,
+  disabled,
+  onAction,
+  onDismiss,
+  preview,
+}: {
+  actionLabel: string;
+  disabled?: boolean;
+  onAction: () => void;
+  onDismiss: () => void;
+  preview: CircleInvitePreview | null | undefined;
+}) {
+  if (preview === null) {
+    return (
+      <StateCard
+        actionLabel="Dismiss"
+        actionVariant="secondary"
+        description="It may have been replaced. Ask your friend to share a new one."
+        onAction={onDismiss}
+        title="This invite no longer works"
+      />
+    );
+  }
+
+  return (
+    <StateCard
+      description={`Members see the check-ins you choose to share and can cheer you on.${
+        preview ? ` ${formatMemberCount(preview.memberCount)} so far.` : ''
+      }`}
+      eyebrow="Circle invite"
+      title={
+        !preview
+          ? 'You’re invited to a circle'
+          : preview.inviterName
+            ? `${preview.inviterName} invited you to ${preview.circleName}`
+            : `You’re invited to ${preview.circleName}`
+      }
+      tone="primary">
+      <AppButton disabled={disabled} icon="enter-outline" label={actionLabel} onPress={onAction} />
+      <AppButton disabled={disabled} label="Not now" onPress={onDismiss} size="compact" variant="ghost" />
+    </StateCard>
   );
 }
 
@@ -1987,7 +2211,7 @@ function NudgePillButton({
             ? `Nudged ${person}`
             : isNudging
               ? `Sending nudge to ${person}`
-              : `Send nudge to ${person}`
+              : `Choose a nudge for ${person}`
         }
         accessibilityRole="button"
         accessibilityState={{ disabled: isDisabled }}
@@ -2060,6 +2284,7 @@ function CheerPill({
   interactive,
   onPress,
   person,
+  reactionType,
 }: {
   cheered: boolean;
   colors: AppColors;
@@ -2067,8 +2292,10 @@ function CheerPill({
   interactive: boolean;
   onPress: () => void;
   person: string;
+  reactionType: CircleReactionType;
 }) {
   const { reduceMotion } = useMaterialPreferences();
+  const reaction = REACTIONS[reactionType];
   const pressScale = useSharedValue(1);
   const pop = useSharedValue(1);
 
@@ -2092,16 +2319,16 @@ function CheerPill({
     onPress();
   };
 
-  const label = count > 0 ? String(count) : 'Cheer';
+  const label = count > 0 ? String(count) : reaction.label;
 
   return (
     <AnimatedPressable
       accessibilityLabel={
         interactive
           ? cheered
-            ? `Remove your cheer for ${person}. ${count} cheers.`
-            : `Cheer ${person}. ${count} cheers.`
-          : `${count} ${count === 1 ? 'cheer' : 'cheers'}`
+            ? `Remove your ${reaction.label} reaction for ${person}. ${count} so far.`
+            : `Send ${person} a ${reaction.label} reaction. ${count} so far.`
+          : `${reaction.label}: ${count}`
       }
       accessibilityRole={interactive ? 'button' : 'text'}
       accessibilityState={interactive ? { selected: cheered } : undefined}
@@ -2125,7 +2352,7 @@ function CheerPill({
           : { backgroundColor: withAlpha(colors.glow, '24'), borderColor: withAlpha(colors.primary, '30') },
         animatedStyle,
       ]}>
-      <Text style={styles.cheerEmoji}>👏</Text>
+      <Text style={styles.cheerEmoji}>{reaction.emoji}</Text>
       <Text style={[styles.cheerLabel, { color: cheered ? colors.primaryText : colors.primary }]}>
         {label}
       </Text>
@@ -2138,7 +2365,9 @@ function CircleActivityCard({
   hasNudged,
   isDark,
   isNudging,
+  isReplying,
   item,
+  onReplyToNudge,
   onSendNudge,
   onToggleCheer,
   showCircleName,
@@ -2147,11 +2376,17 @@ function CircleActivityCard({
   hasNudged: boolean;
   isDark: boolean;
   isNudging: boolean;
+  isReplying: boolean;
   item: CircleActivityItem;
-  onSendNudge: (item: CircleActivityItem) => void;
-  onToggleCheer: (item: CircleActivityItem) => void;
+  onReplyToNudge: (item: CircleActivityItem) => void;
+  onSendNudge: (item: CircleActivityItem, messageKey: NudgeMessageKey) => void;
+  onToggleCheer: (item: CircleActivityItem, reactionType: CircleReactionType) => void;
   showCircleName: boolean;
 }) {
+  const [isChoosingNudge, setIsChoosingNudge] = useState(false);
+  const visibleReactions = CIRCLE_REACTION_TYPES.filter(
+    (type) => item.canCheer || item.reactions.byType[type] > 0
+  );
   const isMissed = item.outcome === 'missed';
   const isActionableMiss = isMissed && item.canSendNudge && !hasNudged;
   const clearMethod = !isMissed ? getClearMethodBadge(item) : null;
@@ -2275,31 +2510,85 @@ function CircleActivityCard({
               {showCircleName ? ` · ${item.circleName}` : ''}
               {item.isPending ? ' · Syncing' : ''}
             </Text>
-
-            {!isMissed && (item.canCheer || item.reactions.total > 0) ? (
-              <CheerPill
-                cheered={item.viewerHasCheered}
-                colors={colors}
-                count={item.reactions.total}
-                interactive={item.canCheer}
-                onPress={() => onToggleCheer(item)}
-                person={item.person}
-              />
-            ) : null}
           </View>
 
-          {item.canSendNudge ? (
+          {!isMissed && visibleReactions.length > 0 ? (
+            <View style={styles.reactionRow}>
+              {visibleReactions.map((type) => (
+                <CheerPill
+                  cheered={item.viewerHasCheered && item.viewerReactionType === type}
+                  colors={colors}
+                  count={item.reactions.byType[type]}
+                  interactive={item.canCheer}
+                  key={type}
+                  onPress={() => onToggleCheer(item, type)}
+                  person={item.person}
+                  reactionType={type}
+                />
+              ))}
+            </View>
+          ) : null}
+
+          {item.nudges.receivedNudges.length > 0 ? (
+            <View style={styles.nudgeChoices}>
+              {item.nudges.receivedNudges.map((nudge, index) => (
+                <Text key={index} style={[styles.nudgeHelperText, { color: colors.textSoft }]}>
+                  {nudge.senderName}: “{nudge.text}”
+                </Text>
+              ))}
+              {item.nudges.canReply ? (
+                <AppButton
+                  disabled={isReplying}
+                  label={isReplying ? 'Sending…' : `Reply “${NUDGE_REPLY.text}”`}
+                  onPress={() => onReplyToNudge(item)}
+                  size="compact"
+                  variant="tonal"
+                />
+              ) : (
+                <Text style={[styles.nudgeHelperText, { color: colors.success }]}>
+                  You replied “{NUDGE_REPLY.text}”
+                </Text>
+              )}
+            </View>
+          ) : null}
+
+          {item.canSendNudge && isChoosingNudge && !hasNudged && !isNudging ? (
+            <View style={styles.nudgeChoices}>
+              {NUDGE_MESSAGES.map((message) => (
+                <AppButton
+                  key={message.key}
+                  label={message.text}
+                  onPress={() => {
+                    setIsChoosingNudge(false);
+                    onSendNudge(item, message.key);
+                  }}
+                  size="compact"
+                  variant="tonal"
+                />
+              ))}
+              <AppButton
+                label="Cancel"
+                onPress={() => setIsChoosingNudge(false)}
+                size="compact"
+                variant="ghost"
+              />
+            </View>
+          ) : item.canSendNudge ? (
             <View style={styles.nudgeRow}>
               <NudgePillButton
                 colors={colors}
                 hasNudged={hasNudged}
                 isNudging={isNudging}
-                onPress={() => onSendNudge(item)}
+                onPress={() => setIsChoosingNudge(true)}
                 person={item.person}
               />
               {!hasNudged ? (
                 <Text style={[styles.nudgeHelperText, { color: colors.textSoft }]}>
-                  Send a gentle tap
+                  Send a kind word
+                </Text>
+              ) : item.nudges.hasReply ? (
+                <Text style={[styles.nudgeHelperText, { color: colors.success }]}>
+                  Replied “{NUDGE_REPLY.text}”
                 </Text>
               ) : null}
             </View>
@@ -2373,6 +2662,7 @@ function CircleInvitePass({
   isCopied,
   isDark,
   onCopy,
+  onManage,
   onShare,
 }: {
   circle: SocialCircleSummary;
@@ -2380,6 +2670,7 @@ function CircleInvitePass({
   isCopied: boolean;
   isDark: boolean;
   onCopy: () => void;
+  onManage: () => void;
   onShare: () => void;
 }) {
   const { reduceMotion } = useMaterialPreferences();
@@ -2421,6 +2712,7 @@ function CircleInvitePass({
           </Text>
           <Text numberOfLines={1} style={[styles.circleDescription, { color: colors.textSoft }]}>
             {formatMemberCount(circle.memberCount)}
+            {circle.notificationsEnabled ? '' : ' · Muted'}
             {circle.description ? ` · ${circle.description}` : ''}
           </Text>
         </View>
@@ -2494,6 +2786,13 @@ function CircleInvitePass({
         onPress={onShare}
         size="compact"
         style={styles.shareInviteButton}
+      />
+      <AppButton
+        icon="people-outline"
+        label="Members and settings"
+        onPress={onManage}
+        size="compact"
+        variant="ghost"
       />
     </FlowPanel>
   );
@@ -2990,7 +3289,6 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     flexDirection: 'row',
     gap: 4,
-    marginLeft: 'auto',
     minHeight: 26,
     paddingHorizontal: 9,
     paddingVertical: 3,
@@ -3005,6 +3303,16 @@ const styles = StyleSheet.create({
     fontVariant: ['tabular-nums'],
     fontWeight: '800',
     lineHeight: 14,
+  },
+  reactionRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: Spacing.xs,
+    marginTop: 2,
+  },
+  nudgeChoices: {
+    gap: Spacing.xs,
+    marginTop: 2,
   },
   nudgeRow: {
     alignItems: 'center',

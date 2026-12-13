@@ -2,6 +2,7 @@ import {
   NOTIFICATION_ACTION_IDS,
   NOTIFICATION_CATEGORY_DEFINITIONS,
   NOTIFICATION_CATEGORY_IDS,
+  getCheckpointInterruptionLevel,
   getCheckpointNotificationCategory,
   getCheckpointNotificationCategoryForKind,
   resolveNotificationResponseIntent,
@@ -57,6 +58,30 @@ Deno.test('readiness reminders omit live check-in action categories', () => {
   );
 });
 
+Deno.test('reminders tied to an open window get through Focus, evening nudges do not', () => {
+  assertEquals(getCheckpointInterruptionLevel('primary'), 'timeSensitive');
+  assertEquals(getCheckpointInterruptionLevel('urgency'), 'timeSensitive');
+  assertEquals(getCheckpointInterruptionLevel('snooze'), 'timeSensitive');
+  assertEquals(getCheckpointInterruptionLevel('readiness'), 'active');
+});
+
+Deno.test('the nudge button replies, and tapping the nudge itself opens Circles', () => {
+  const nudge = { alarmEventId: 'event-1', kind: 'circle-nudge' };
+  assertEquals(
+    resolveNotificationResponseIntent({ ...nudge, actionIdentifier: NOTIFICATION_ACTION_IDS.REPLY_NUDGE }),
+    { type: 'reply-nudge', alarmEventId: 'event-1' }
+  );
+  assertEquals(resolveNotificationResponseIntent(nudge), { type: 'open-circles' });
+});
+
+Deno.test('the app asks Apple for the Time Sensitive capability', async () => {
+  const config = JSON.parse(await Deno.readTextFile(new URL('../app.json', import.meta.url)));
+  assertEquals(
+    config.expo.ios.entitlements['com.apple.developer.usernotifications.time-sensitive'],
+    true
+  );
+});
+
 Deno.test('every registered category opens the app cleanly with expected actions', () => {
   const categoryIds = NOTIFICATION_CATEGORY_DEFINITIONS.map((category) => category.identifier);
   assertEquals(categoryIds, [
@@ -64,6 +89,7 @@ Deno.test('every registered category opens the app cleanly with expected actions
     NOTIFICATION_CATEGORY_IDS.CHECKPOINT_CHECKLIST,
     NOTIFICATION_CATEGORY_IDS.CHECKPOINT_CONFIRM,
     NOTIFICATION_CATEGORY_IDS.WEEKLY_REVIEW,
+    NOTIFICATION_CATEGORY_IDS.CIRCLE_NUDGE,
   ]);
 
   const scanCategory = NOTIFICATION_CATEGORY_DEFINITIONS.find(

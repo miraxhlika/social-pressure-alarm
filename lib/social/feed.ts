@@ -6,6 +6,7 @@ import {
   summarizeEventReactions,
 } from '@/lib/social/circle-engagement';
 import { parseFeedSharePayload } from '@/lib/social/feed-payload';
+import { CircleNudgeRow, createEmptyNudgeState, summarizeEventNudges } from '@/lib/social/nudge-messages';
 import { sendCircleCheerAlert } from '@/lib/social/push';
 import { SocialFeedItem } from '@/lib/social/types';
 
@@ -53,6 +54,7 @@ function mapVisibleAlarmEventRow(row: VisibleAlarmEventRow): SocialFeedItem {
     isOwnEvent: row.is_own_event,
     reactions: createEmptyReactionSummary(),
     viewerHasCheered: false,
+    nudges: createEmptyNudgeState(),
     sharePayload: parseFeedSharePayload(row.metadata),
   };
 }
@@ -113,19 +115,42 @@ async function listReactionRowsForEvents(eventIds: string[]) {
   return (data ?? []) as CircleReactionRow[];
 }
 
+async function listNudgeRowsForEvents(eventIds: string[]) {
+  const client = getSupabaseClient();
+
+  if (!client || eventIds.length === 0) {
+    return [] as CircleNudgeRow[];
+  }
+
+  const { data, error } = await client.rpc('list_my_circle_nudges', { alarm_event_ids_input: eventIds });
+
+  if (error) {
+    throw error;
+  }
+
+  return (data ?? []) as CircleNudgeRow[];
+}
+
 export async function listVisibleSocialFeed({ limitCount = 8, offsetCount = 0 }: ListVisibleSocialFeedOptions = {}) {
   const rows = await listVisibleAlarmEventRows(limitCount, offsetCount);
   const items = rows.map(mapVisibleAlarmEventRow);
   const session = await getSocialSession().catch(() => null);
-  // Reactions are additive: a backend without the reactions table still returns the feed.
-  const reactionRows = await listReactionRowsForEvents(
-    items.filter((item) => item.outcome === 'confirmed').map((item) => item.id)
-  ).catch(() => [] as CircleReactionRow[]);
+  // Reactions and nudges are additive: a backend without them still returns the feed.
+  const [reactionRows, nudgeRows] = await Promise.all([
+    listReactionRowsForEvents(
+      items.filter((item) => item.outcome === 'confirmed').map((item) => item.id)
+    ).catch(() => [] as CircleReactionRow[]),
+    listNudgeRowsForEvents(
+      items.filter((item) => item.outcome === 'missed').map((item) => item.id)
+    ).catch(() => [] as CircleNudgeRow[]),
+  ]);
   const reactionStateByEventId = summarizeEventReactions(reactionRows, session?.user?.id);
+  const nudgeStateByEventId = summarizeEventNudges(nudgeRows);
 
   return items.map((item) => ({
     ...item,
     ...reactionStateByEventId.get(item.id),
+    nudges: nudgeStateByEventId.get(item.id) ?? item.nudges,
     alarmLabel: getTrimmedString(item.alarmLabel) || 'Checkpoint',
     circleName: getTrimmedString(item.circleName) || 'Accountability circle',
     actorDisplayName: getTrimmedString(item.actorDisplayName) || 'Circle member',

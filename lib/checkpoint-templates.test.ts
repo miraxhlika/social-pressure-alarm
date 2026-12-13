@@ -1,4 +1,5 @@
 import {
+  CHECKPOINT_TEMPLATES,
   CheckpointNotificationCopySource,
   getCheckpointLiveCopy,
   getCheckpointNotificationCopy,
@@ -78,6 +79,15 @@ Deno.test('older checkpoints without a code type are recognised by their payload
     makeSource({ proofCodeType: undefined, expectedQrPayload: '5901234123457' })
   );
   assertEquals(copy.description, 'Stand up, get all the way to Bathroom sink, and scan the saved barcode.');
+});
+
+Deno.test('only wake-ups suggest scanning first', () => {
+  assertEquals(
+    CHECKPOINT_TEMPLATES.filter((template) => template.defaultCompletionMethod === 'scan').map(
+      (template) => template.id
+    ),
+    ['wake_up']
+  );
 });
 
 Deno.test('confirm reminders are unchanged', () => {
