@@ -2,7 +2,7 @@ import type { Alarm } from '../types/alarm';
 import {
   LIVE_ACTIVITY_LEAD_MS,
   buildCheckpointActivityPayload,
-  buildCheckpointDeepLinks,
+  buildCheckpointDeepLink,
   getCheckpointActivityBadge,
   getCheckpointActivityPayloadKey,
   getCheckpointActivityPhase,
@@ -86,11 +86,8 @@ Deno.test('badge reflects how the checkpoint is completed', () => {
   );
 });
 
-Deno.test('deep links open /ringing for the checkpoint', () => {
-  assertEquals(buildCheckpointDeepLinks('abc 123'), {
-    ringingUrl: 'socialpressurealarm://ringing?alarmId=abc%20123',
-    homeUrl: 'socialpressurealarm://',
-  });
+Deno.test('the deep link opens /ringing for the checkpoint', () => {
+  assertEquals(buildCheckpointDeepLink('abc 123'), 'socialpressurealarm://ringing?alarmId=abc%20123');
 });
 
 Deno.test('payload carries the window, place hint, and links', () => {
@@ -107,7 +104,6 @@ Deno.test('payload carries the window, place hint, and links', () => {
     firesAtMs: NOW,
     deadlineMs: NOW + 300 * 1000,
     ringingUrl: 'socialpressurealarm://ringing?alarmId=alarm-1',
-    homeUrl: 'socialpressurealarm://',
   });
   assertEquals(buildCheckpointActivityPayload(makeAlarm({ scheduledFor: undefined })), null);
 });

@@ -1,4 +1,3 @@
-import { normalizeSharedCompletionDetails } from '@/lib/checkpoint-completion';
 import { getSocialSession, getSupabaseClient } from '@/lib/social/client';
 import {
   CircleReactionRow,
@@ -6,6 +5,7 @@ import {
   createEmptyReactionSummary,
   summarizeEventReactions,
 } from '@/lib/social/circle-engagement';
+import { parseFeedSharePayload } from '@/lib/social/feed-payload';
 import { sendCircleCheerAlert } from '@/lib/social/push';
 import { SocialFeedItem } from '@/lib/social/types';
 
@@ -22,12 +22,8 @@ type VisibleAlarmEventRow = {
   actor_display_name: string;
   actor_handle: string;
   is_own_event: boolean;
-  metadata: Record<string, unknown>;
+  metadata: unknown;
 };
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null;
-}
 
 function getTrimmedString(value: unknown) {
   return typeof value === 'string' ? value.trim() : '';
@@ -41,35 +37,7 @@ function getOptionalIsoString(value: unknown) {
   return Number.isNaN(new Date(value).getTime()) ? undefined : value;
 }
 
-function getBoundedNumber(value: unknown) {
-  return typeof value === 'number' && !Number.isNaN(value) ? Math.max(0, value) : null;
-}
-
-function mapVisibleAlarmEventRow(row: VisibleAlarmEventRow): SocialFeedItem | null {
-  const metadata = isRecord(row.metadata) ? row.metadata : null;
-
-  if (!metadata) {
-    return null;
-  }
-
-  const currentStreak = getBoundedNumber(metadata.currentStreak);
-  const longestStreak = getBoundedNumber(metadata.longestStreak);
-  const gracePeriodSeconds = getBoundedNumber(metadata.gracePeriodSeconds);
-  const weeklyCompletionRate = getBoundedNumber(metadata.weeklyCompletionRate);
-  const weeklySuccesses = getBoundedNumber(metadata.weeklySuccesses);
-  const weeklyFailures = getBoundedNumber(metadata.weeklyFailures);
-
-  if (
-    currentStreak === null ||
-    longestStreak === null ||
-    gracePeriodSeconds === null ||
-    weeklyCompletionRate === null ||
-    weeklySuccesses === null ||
-    weeklyFailures === null
-  ) {
-    return null;
-  }
-
+function mapVisibleAlarmEventRow(row: VisibleAlarmEventRow): SocialFeedItem {
   return {
     id: row.event_id,
     alarmId: row.alarm_id,
@@ -85,17 +53,7 @@ function mapVisibleAlarmEventRow(row: VisibleAlarmEventRow): SocialFeedItem | nu
     isOwnEvent: row.is_own_event,
     reactions: createEmptyReactionSummary(),
     viewerHasCheered: false,
-    sharePayload: {
-      currentStreak,
-      longestStreak,
-      gracePeriodSeconds,
-      timeToScanSeconds:
-        typeof metadata.timeToScanSeconds === 'number' ? Math.max(0, metadata.timeToScanSeconds) : undefined,
-      ...normalizeSharedCompletionDetails(metadata),
-      weeklyCompletionRate,
-      weeklySuccesses,
-      weeklyFailures,
-    },
+    sharePayload: parseFeedSharePayload(row.metadata),
   };
 }
 
@@ -157,9 +115,7 @@ async function listReactionRowsForEvents(eventIds: string[]) {
 
 export async function listVisibleSocialFeed({ limitCount = 8, offsetCount = 0 }: ListVisibleSocialFeedOptions = {}) {
   const rows = await listVisibleAlarmEventRows(limitCount, offsetCount);
-  const items = rows
-    .map(mapVisibleAlarmEventRow)
-    .filter((item): item is SocialFeedItem => item !== null);
+  const items = rows.map(mapVisibleAlarmEventRow);
   const session = await getSocialSession().catch(() => null);
   // Reactions are additive: a backend without the reactions table still returns the feed.
   const reactionRows = await listReactionRowsForEvents(

@@ -18,6 +18,8 @@ export function formatSocialTimestamp(timestamp?: string) {
 }
 
 export function formatFeedInsight(item: SocialFeedItem) {
+  const { weeklyCompletionRate } = item.sharePayload;
+
   if (item.outcome === 'confirmed') {
     const parts = [] as string[];
 
@@ -27,11 +29,14 @@ export function formatFeedInsight(item: SocialFeedItem) {
       parts.push(`in ${item.sharePayload.timeToScanSeconds}s`);
     }
 
-    parts.push(`${item.sharePayload.weeklyCompletionRate}% week`);
+    if (weeklyCompletionRate !== undefined) {
+      parts.push(`${weeklyCompletionRate}% week`);
+    }
+
     return parts.join(' · ');
   }
 
-  return `${item.sharePayload.weeklyCompletionRate}% weekly completion`;
+  return weeklyCompletionRate === undefined ? 'No check-in' : `${weeklyCompletionRate}% weekly completion`;
 }
 
 export function getPrimaryAlarm(alarms: Alarm[]) {

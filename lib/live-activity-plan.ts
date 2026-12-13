@@ -22,7 +22,6 @@ export type CheckpointActivityPayload = {
   firesAtMs: number;
   deadlineMs: number;
   ringingUrl: string;
-  homeUrl: string;
 };
 
 type PlannableAlarm = Pick<
@@ -118,11 +117,9 @@ export function getCheckpointActivityBadge(
   return { kind: 'confirm', label: 'Hold to confirm' };
 }
 
-export function buildCheckpointDeepLinks(alarmId: string, scheme = DEFAULT_APP_SCHEME) {
-  return {
-    ringingUrl: `${scheme}://ringing?alarmId=${encodeURIComponent(alarmId)}`,
-    homeUrl: `${scheme}://`,
-  };
+/** `/ringing` itself sends a checkpoint that isn't due yet to its details. */
+export function buildCheckpointDeepLink(alarmId: string, scheme = DEFAULT_APP_SCHEME) {
+  return `${scheme}://ringing?alarmId=${encodeURIComponent(alarmId)}`;
 }
 
 export function buildCheckpointActivityPayload(
@@ -145,7 +142,7 @@ export function buildCheckpointActivityPayload(
     placeHint: alarm.placeObject?.trim() ?? '',
     firesAtMs: window.firesAtMs,
     deadlineMs: window.deadlineMs,
-    ...buildCheckpointDeepLinks(alarm.id, scheme),
+    ringingUrl: buildCheckpointDeepLink(alarm.id, scheme),
   };
 }
 

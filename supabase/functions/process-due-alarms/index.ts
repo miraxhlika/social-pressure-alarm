@@ -1,10 +1,13 @@
 import { createClient, type SupabaseClient } from 'https://esm.sh/@supabase/supabase-js@2';
 
+import { isAlertStillUseful } from './alert-freshness.ts';
+
 type OutboxRow = {
   id: number;
   alarm_event_id: string;
   kind: 'missed_checkpoint' | 'outcome_correction';
   revision: number;
+  created_at: string;
 };
 
 type AlarmEventRow = {
@@ -12,6 +15,7 @@ type AlarmEventRow = {
   user_id: string;
   alarm_label: string;
   circle_id: string | null;
+  resolved_at: string;
 };
 
 const SUPABASE_URL = Deno.env.get('SUPABASE_URL') ?? '';
@@ -39,14 +43,14 @@ function json(body: Record<string, unknown>, status = 200) {
 async function deliverOutboxItem(admin: SupabaseClient, item: OutboxRow) {
   const { data: eventData, error: eventError } = await admin
     .from('alarm_events')
-    .select('id, user_id, alarm_label, circle_id')
+    .select('id, user_id, alarm_label, circle_id, resolved_at')
     .eq('id', item.alarm_event_id)
     .maybeSingle();
 
   if (eventError) throw eventError;
   const event = eventData as AlarmEventRow | null;
 
-  if (!event?.circle_id) {
+  if (!event?.circle_id || !isAlertStillUseful(item, event.resolved_at)) {
     await admin.from('alarm_notification_outbox').update({ processed_at: new Date().toISOString() }).eq('id', item.id);
     return 0;
   }
@@ -177,7 +181,7 @@ Deno.serve(async (req) => {
 
     const { data, error } = await admin
       .from('alarm_notification_outbox')
-      .select('id, alarm_event_id, kind, revision')
+      .select('id, alarm_event_id, kind, revision, created_at')
       .is('processed_at', null)
       .order('created_at')
       .limit(100);

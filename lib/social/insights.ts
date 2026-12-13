@@ -106,8 +106,8 @@ function buildLeaderboard(feed: SocialFeedItem[]) {
       ...existingEntry,
       wins: existingEntry.wins + (item.outcome === 'confirmed' ? 1 : 0),
       misses: existingEntry.misses + (item.outcome === 'missed' ? 1 : 0),
-      completionRate: Math.max(existingEntry.completionRate, item.sharePayload.weeklyCompletionRate),
-      bestStreak: Math.max(existingEntry.bestStreak, item.sharePayload.currentStreak),
+      completionRate: Math.max(existingEntry.completionRate, item.sharePayload.weeklyCompletionRate ?? 0),
+      bestStreak: Math.max(existingEntry.bestStreak, item.sharePayload.currentStreak ?? 0),
     });
   }
 

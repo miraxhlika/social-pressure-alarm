@@ -22,14 +22,20 @@ private enum Palette {
 /// boundary (`firesAt`, then `deadline`), which makes the system re-render.
 private enum CheckpointPhase {
   case upcoming
+  /// Due so soon that the re-render at `firesAt` may come late. Everything
+  /// shown here has to stay true on both sides of `firesAt`.
+  case imminent
   case live
   case closed
 }
 
+/// iOS marks an activity stale no sooner than this after its last update.
+private let minimumStaleDelay: TimeInterval = 2 * 60
+
 private extension CheckpointActivityAttributes.ContentState {
   func phase(at now: Date = Date()) -> CheckpointPhase {
     if now < firesAt {
-      return .upcoming
+      return firesAt.timeIntervalSince(now) > minimumStaleDelay ? .upcoming : .imminent
     }
     return now < deadline ? .live : .closed
   }
@@ -51,13 +57,6 @@ private extension CheckpointActivityAttributes.ContentState {
   }
 }
 
-private func destinationURL(
-  _ context: ActivityViewContext<CheckpointActivityAttributes>,
-  phase: CheckpointPhase
-) -> URL? {
-  URL(string: phase == .upcoming ? context.attributes.homeURL : context.attributes.ringingURL)
-}
-
 // MARK: - Building blocks
 
 /// Ticking mm:ss rendered natively by SwiftUI; the app does no background work.
@@ -70,7 +69,8 @@ private struct CountdownText: View {
     case .upcoming:
       Text(timerInterval: Date()...max(Date(), state.firesAt), countsDown: true, showsHours: false)
         .monospacedDigit()
-    case .live:
+    case .imminent, .live:
+      // Holds at the full window until `firesAt`, then counts down by itself.
       Text(timerInterval: state.firesAt...state.deadline, countsDown: true, showsHours: false)
         .monospacedDigit()
     case .closed:
@@ -145,7 +145,7 @@ private struct GraceProgressBar: View {
   var body: some View {
     Group {
       switch phase {
-      case .live:
+      case .imminent, .live:
         ProgressView(timerInterval: state.firesAt...state.deadline, countsDown: true) {
           EmptyView()
         } currentValueLabel: {
@@ -164,25 +164,41 @@ private struct GraceProgressBar: View {
   }
 }
 
-private func phaseCaption(_ phase: CheckpointPhase) -> String {
-  switch phase {
-  case .upcoming:
-    return "UP NEXT"
-  case .live:
-    return "CHECKPOINT LIVE"
-  case .closed:
-    return "WINDOW CLOSED"
+/// Names fixed times, so the text stays true if a re-render comes late or, as
+/// after `deadline` with the app closed, never comes.
+private struct PhaseCaption: View {
+  let state: CheckpointActivityAttributes.ContentState
+  let phase: CheckpointPhase
+
+  var body: some View {
+    switch phase {
+    case .upcoming:
+      Text("UP NEXT")
+    case .imminent:
+      Text("DUE \(state.firesAt, style: .time)")
+    case .live:
+      Text("CHECK IN BY \(state.deadline, style: .time)")
+    case .closed:
+      Text("WINDOW CLOSED")
+    }
   }
 }
 
-private func countdownCaption(_ phase: CheckpointPhase) -> String {
-  switch phase {
-  case .upcoming:
-    return "Rings in"
-  case .live:
-    return "Time left"
-  case .closed:
-    return "Open to log"
+private struct CountdownCaption: View {
+  let state: CheckpointActivityAttributes.ContentState
+  let phase: CheckpointPhase
+
+  var body: some View {
+    switch phase {
+    case .upcoming:
+      Text("Due \(state.firesAt, style: .time)")
+    case .imminent:
+      Text("Closes \(state.deadline, style: .time)")
+    case .live:
+      Text("Time left")
+    case .closed:
+      Text("Open to log")
+    }
   }
 }
 
@@ -200,7 +216,7 @@ private struct LockScreenBanner: View {
         AlarmGlyph(size: 38, isClosed: phase == .closed)
 
         VStack(alignment: .leading, spacing: 3) {
-          Text(phaseCaption(phase))
+          PhaseCaption(state: state, phase: phase)
             .font(.system(size: 11, weight: .bold))
             .tracking(0.9)
             .foregroundStyle(Palette.terracottaGlow)
@@ -218,7 +234,7 @@ private struct LockScreenBanner: View {
             .foregroundStyle(phase == .closed ? Palette.creamSoft : Palette.cream)
             .multilineTextAlignment(.trailing)
             .frame(maxWidth: 110, alignment: .trailing)
-          Text(countdownCaption(phase))
+          CountdownCaption(state: state, phase: phase)
             .font(.system(size: 11, weight: .medium))
             .foregroundStyle(Palette.creamSoft)
         }
@@ -238,7 +254,7 @@ private struct LockScreenBanner: View {
       GraceProgressBar(state: state, phase: phase)
     }
     .padding(16)
-    .widgetURL(destinationURL(context, phase: phase))
+    .widgetURL(URL(string: context.attributes.ringingURL))
   }
 }
 
@@ -269,7 +285,7 @@ struct CheckpointLiveActivityWidget: Widget {
               .lineLimit(1)
               .multilineTextAlignment(.trailing)
               .frame(width: 84, alignment: .trailing)
-            Text(countdownCaption(phase))
+            CountdownCaption(state: state, phase: phase)
               .font(.system(size: 11, weight: .medium))
               .foregroundStyle(Palette.creamSoft)
               .lineLimit(1)
@@ -280,7 +296,7 @@ struct CheckpointLiveActivityWidget: Widget {
 
         DynamicIslandExpandedRegion(.center) {
           VStack(alignment: .leading, spacing: 2) {
-            Text(phaseCaption(phase))
+            PhaseCaption(state: state, phase: phase)
               .font(.system(size: 10, weight: .bold))
               .tracking(0.8)
               .foregroundStyle(Palette.terracottaGlow)
@@ -321,7 +337,7 @@ struct CheckpointLiveActivityWidget: Widget {
           .foregroundStyle(Palette.terracotta)
           .accessibilityLabel(state.title)
       }
-      .widgetURL(destinationURL(context, phase: phase))
+      .widgetURL(URL(string: context.attributes.ringingURL))
       .keylineTint(Palette.terracotta)
     }
   }

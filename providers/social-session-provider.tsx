@@ -1,4 +1,5 @@
 import { ReactNode, createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
+import { AppState } from 'react-native';
 import * as Linking from 'expo-linking';
 import { Session, User } from '@supabase/supabase-js';
 
@@ -29,6 +30,8 @@ type SocialSessionContextValue = {
   profile: SocialProfile | null;
   profileError: string | null;
   isProfileComplete: boolean;
+  /** The profile could not be loaded, so whether it is complete is unknown. */
+  isProfileUnavailable: boolean;
   refreshProfile: () => Promise<void>;
   continueWithGoogle: () => Promise<void>;
   continueWithApple: () => Promise<void>;
@@ -158,6 +161,23 @@ export function SocialSessionProvider({ children }: { children: ReactNode }) {
     setIsProfileLoading(false);
   }, [refreshProfile, session?.user?.id]);
 
+  const isProfileUnavailable = Boolean(session?.user && profileError && !profile);
+
+  // An outage must not outlive itself: try again whenever the app comes back.
+  useEffect(() => {
+    if (!isProfileUnavailable) {
+      return;
+    }
+
+    const subscription = AppState.addEventListener('change', (state) => {
+      if (state === 'active') {
+        void refreshProfile();
+      }
+    });
+
+    return () => subscription.remove();
+  }, [isProfileUnavailable, refreshProfile]);
+
   const handleContinueWithGoogle = useCallback(async () => {
     setAuthProviderInFlight('google');
     setIsProfileLoading(true);
@@ -222,6 +242,7 @@ export function SocialSessionProvider({ children }: { children: ReactNode }) {
       profile,
       profileError,
       isProfileComplete: isSocialProfileComplete(profile),
+      isProfileUnavailable,
       refreshProfile,
       continueWithGoogle: handleContinueWithGoogle,
       continueWithApple: handleContinueWithApple,
@@ -238,6 +259,7 @@ export function SocialSessionProvider({ children }: { children: ReactNode }) {
       handleSignOut,
       isLoading,
       isProfileLoading,
+      isProfileUnavailable,
       profile,
       profileError,
       refreshProfile,
