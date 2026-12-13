@@ -26,8 +26,7 @@ struct CheckpointActivityAttributes: ActivityAttributes {
 
   /// Stable checkpoint id; one Live Activity per checkpoint.
   var alarmId: String
-  /// Opens `/ringing` for this checkpoint once it is live.
+  /// Opens `/ringing` for this checkpoint. The app decides at tap time what to
+  /// show, so the link is right even when the widget was drawn too early.
   var ringingURL: String
-  /// Opens the app's home screen while the checkpoint is still upcoming.
-  var homeURL: String
 }

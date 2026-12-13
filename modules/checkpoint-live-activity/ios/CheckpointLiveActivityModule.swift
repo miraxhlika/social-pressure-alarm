@@ -14,7 +14,6 @@ struct CheckpointActivityPayload: Record {
   @Field var firesAtMs: Double = 0
   @Field var deadlineMs: Double = 0
   @Field var ringingUrl: String = ""
-  @Field var homeUrl: String = ""
 }
 
 final class LiveActivitiesDisabledException: Exception {
@@ -90,9 +89,10 @@ enum CheckpointActivityController {
       firesAt: firesAt,
       deadline: deadline
     )
-    // Going stale makes the system re-render the widget, which is how the
-    // UI flips from "Rings in" to the live grace countdown, and then to
-    // "Window closed", without the app running.
+    // Going stale makes the system re-render the widget, which is how the UI
+    // moves on at `firesAt` or `deadline` without the app running. iOS never
+    // does it sooner than two minutes after an update, so the widget has an
+    // `imminent` layout that needs no re-render.
     let staleDate = Date() < firesAt ? firesAt : deadline
     let content = ActivityContent(state: state, staleDate: staleDate, relevanceScore: 100)
 
@@ -116,8 +116,7 @@ enum CheckpointActivityController {
 
     let attributes = CheckpointActivityAttributes(
       alarmId: payload.alarmId,
-      ringingURL: payload.ringingUrl,
-      homeURL: payload.homeUrl
+      ringingURL: payload.ringingUrl
     )
     let activity = try CheckpointActivity.request(attributes: attributes, content: content, pushType: nil)
     return activity.id

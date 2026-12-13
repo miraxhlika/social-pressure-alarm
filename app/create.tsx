@@ -403,6 +403,9 @@ export default function CreateAlarmScreen() {
     configured: isSocialConfigured,
     isLoading: isSocialSessionLoading,
     isProfileComplete,
+    isProfileLoading,
+    isProfileUnavailable,
+    refreshProfile,
     user,
   } = useSocialSession();
   const [time, setTime] = useState(createInitialTime);
@@ -1663,8 +1666,15 @@ export default function CreateAlarmScreen() {
           socialMode={socialMode}
           socialSessionState={{
             configured: isSocialConfigured,
-            isLoading: isSocialSessionLoading || isLoadingSocialCircles,
+            isLoading:
+              isSocialSessionLoading ||
+              isLoadingSocialCircles ||
+              (isProfileUnavailable && isProfileLoading),
             isProfileComplete,
+            isProfileUnavailable,
+            onRetryProfile: () => {
+              void refreshProfile();
+            },
             signedIn: Boolean(user?.id),
           }}
           time={time}
@@ -1861,6 +1871,8 @@ function CreateDetailsStep({
     configured: boolean;
     isLoading: boolean;
     isProfileComplete: boolean;
+    isProfileUnavailable: boolean;
+    onRetryProfile: () => void;
     signedIn: boolean;
   };
   soundId: NotificationSoundId | undefined;
@@ -2663,6 +2675,8 @@ function AccountabilityEditor({
     configured: boolean;
     isLoading: boolean;
     isProfileComplete: boolean;
+    isProfileUnavailable: boolean;
+    onRetryProfile: () => void;
     signedIn: boolean;
   };
   shareMisses: boolean;
@@ -2711,6 +2725,14 @@ function AccountabilityEditor({
             Private checkpoint creation is always available.
           </Text>
           <AppButton label="Go to account" onPress={onOpenAccount} size="compact" variant="secondary" />
+        </FlowPanel>
+      ) : sessionState.isProfileUnavailable ? (
+        <FlowPanel tone="warning">
+          <Text style={[TextPresets.label, { color: colors.text }]}>Can&apos;t reach your circles</Text>
+          <Text style={[TextPresets.body, styles.smallBody, { color: colors.textSoft }]}>
+            Check your connection. Private checkpoints still save normally.
+          </Text>
+          <AppButton label="Retry" onPress={sessionState.onRetryProfile} size="compact" variant="secondary" />
         </FlowPanel>
       ) : !sessionState.isProfileComplete ? (
         <FlowPanel tone="muted">

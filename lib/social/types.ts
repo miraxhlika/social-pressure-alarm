@@ -1,5 +1,6 @@
 import type { CircleReactionType, SocialFeedReactionSummary } from '@/lib/social/circle-engagement';
-import { AlarmEventSharePayload, QueuedAlarmEvent } from '@/types/alarm';
+import type { SocialFeedSharePayload } from '@/lib/social/feed-payload';
+import { QueuedAlarmEvent } from '@/types/alarm';
 
 export type { CircleReactionType, SocialFeedReactionSummary };
 
@@ -56,7 +57,7 @@ export type SocialFeedItem = {
   actorDisplayName: string;
   actorHandle: string;
   isOwnEvent: boolean;
-  sharePayload: AlarmEventSharePayload;
+  sharePayload: SocialFeedSharePayload;
   reactions: SocialFeedReactionSummary;
   viewerHasCheered: boolean;
   viewerReactionType?: CircleReactionType;

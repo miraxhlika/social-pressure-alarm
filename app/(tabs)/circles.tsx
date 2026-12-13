@@ -456,8 +456,17 @@ export default function CirclesScreen() {
   const colorScheme = useColorScheme();
   const colors = getAppColors(colorScheme);
   const isDark = colorScheme === 'dark';
-  const { configured, isLoading, isProfileComplete, isProfileLoading, profile, user } =
-    useSocialSession();
+  const {
+    configured,
+    isLoading,
+    isProfileComplete,
+    isProfileLoading,
+    isProfileUnavailable,
+    profile,
+    refreshProfile,
+    user,
+  } = useSocialSession();
+  const isProfileUnavailableRef = useRef(isProfileUnavailable);
   const loadCirclesRequestRef = useRef(0);
   const lastLoadedUserRef = useRef<string | null>(null);
   const lastLoadedAtRef = useRef(0);
@@ -687,6 +696,19 @@ export default function CirclesScreen() {
         isMounted = false;
       };
     }, [loadCircles])
+  );
+
+  useEffect(() => {
+    isProfileUnavailableRef.current = isProfileUnavailable;
+  }, [isProfileUnavailable]);
+
+  // Read through a ref: depending on the flag would retry in a loop while offline.
+  useFocusEffect(
+    useCallback(() => {
+      if (isProfileUnavailableRef.current) {
+        void refreshProfile();
+      }
+    }, [refreshProfile])
   );
 
   const closeCircleSheet = useCallback(() => {
@@ -1061,6 +1083,16 @@ export default function CirclesScreen() {
           description="Checking your profile before loading circles."
           layout="compact"
           title="Loading circles"
+        />
+      ) : isProfileUnavailable ? (
+        <StateCard
+          actionLabel="Retry"
+          description="Check your connection and try again. Your checkpoints still work on this device."
+          onAction={() => {
+            void refreshProfile();
+          }}
+          title="Can't reach your circle"
+          tone="danger"
         />
       ) : !isProfileComplete ? (
         <StateCard
