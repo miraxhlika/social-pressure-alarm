@@ -1,5 +1,5 @@
-export const MAX_FAILURE_HISTORY = 10;
-export const MAX_SUCCESS_HISTORY = 20;
+/** Clears and misses kept in full. Older ones live on only as `streakCarry`. */
+export const MAX_HISTORY_ENTRIES = 400;
 export const MAX_CHECKPOINT_PRESETS = 8;
 export const MAX_CHECKLIST_ITEMS = 6;
 export const MAX_CHECKLIST_ITEM_LENGTH = 60;
@@ -89,6 +89,14 @@ export type SuccessHistoryEntry = {
   completionMethod?: CompletionMethod;
 };
 
+/** A checkpoint's streak as of its last attempt that no longer fits in saved history. */
+export type StreakCarry = {
+  current: number;
+  longest: number;
+  /** Occurrence time of that attempt. Anything up to here is already counted. */
+  through: string;
+};
+
 export type CheckpointPreset = {
   id: string;
   label: string;
@@ -148,10 +156,14 @@ export type Alarm = AlarmDefinition & AlarmRuntimeMetadata;
 export type AlarmStore = {
   alarms: Alarm[];
   lifetimeAlarmCreations: number;
+  /** The longest run going right now on any one checkpoint. See `getHeadlineStreak`. */
   currentStreak: number;
+  /** The best run any one checkpoint has ever had. */
   longestStreak: number;
   failureHistory: FailureHistoryEntry[];
   successHistory: SuccessHistoryEntry[];
+  /** Per checkpoint id. Missing until history first overflows. */
+  streakCarry?: Record<string, StreakCarry>;
   checkpointPresets: CheckpointPreset[];
   /** Banked Grace Passes (0 or 1). Earned every 7 consecutive clears. */
   gracePasses: number;

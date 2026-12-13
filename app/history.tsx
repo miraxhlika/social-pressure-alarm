@@ -33,6 +33,7 @@ import {
 import { ALARM_RUNTIME_CACHE_MAX_AGE_MS, hydrateAlarmRuntimeForCurrentUser, readAlarmStore } from '@/lib/alarms';
 import { getUseCaseLabel } from '@/lib/checkpoint-templates';
 import { haptics } from '@/lib/haptics';
+import { getHeadlineStreak } from '@/lib/checkpoint-streak';
 import { getProgressSummary, ProgressSummary } from '@/lib/progress';
 import { useMaterialPreferences } from '@/providers/material-preferences';
 import { AlarmStore, UseCaseType } from '@/types/alarm';
@@ -341,6 +342,7 @@ export default function HistoryScreen() {
     () => (state.store ? getPeriodCategories(state.store, periodRange) : []),
     [periodRange, state.store]
   );
+  const headlineStreak = useMemo(() => (state.store ? getHeadlineStreak(state.store) : null), [state.store]);
   const reliability = periodStats.completionRate;
   const clears = periodStats.successes;
   const misses = periodStats.failures;
@@ -518,7 +520,7 @@ export default function HistoryScreen() {
 
       <View style={styles.metricGrid}>
         <ProgressStat
-          helper={state.store.currentStreak === 1 ? 'consecutive clear' : 'consecutive clears'}
+          helper={headlineStreak ? `in a row · ${headlineStreak.label}` : 'Clear one to start'}
           icon="flame-outline"
           label="Current streak"
           value={`${state.store.currentStreak}`}

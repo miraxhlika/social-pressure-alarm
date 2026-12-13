@@ -234,23 +234,36 @@ function mapQueuedAlarmEventMetadata(event: QueuedAlarmEvent) {
   };
 }
 
-export async function enqueueAlarmEvent(event: AlarmEventRecord) {
-  const queue = await readAlarmEventQueueStorage();
-  const idempotencyKey = event.idempotencyKey ?? event.clientId ?? event.id;
-  const nextQueue: QueuedAlarmEvent[] = [
-    {
+/** Queue several events with a single storage write. The last event ends up first, as if queued one by one. */
+export async function enqueueAlarmEvents(events: AlarmEventRecord[]) {
+  if (events.length === 0) {
+    return;
+  }
+
+  const incoming = new Map<string, QueuedAlarmEvent>();
+
+  for (const event of events) {
+    const idempotencyKey = event.idempotencyKey ?? event.clientId ?? event.id;
+    incoming.delete(idempotencyKey);
+    incoming.set(idempotencyKey, {
       ...event,
       id: idempotencyKey,
       clientId: event.clientId ?? event.id,
       idempotencyKey,
       attempts: 0,
-    },
-    ...queue.filter((queuedEvent) => (queuedEvent.idempotencyKey ?? queuedEvent.id) !== idempotencyKey),
-  ];
+    });
+  }
 
-  await writeAlarmEventQueueStorage(nextQueue);
+  const queue = await readAlarmEventQueueStorage();
 
-  return nextQueue[0];
+  await writeAlarmEventQueueStorage([
+    ...[...incoming.values()].reverse(),
+    ...queue.filter((queuedEvent) => !incoming.has(queuedEvent.idempotencyKey ?? queuedEvent.id)),
+  ]);
+}
+
+export async function enqueueAlarmEvent(event: AlarmEventRecord) {
+  await enqueueAlarmEvents([event]);
 }
 
 export async function readAlarmEventQueue() {

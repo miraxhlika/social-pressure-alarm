@@ -1,7 +1,7 @@
 import type { AlarmStore, FailureHistoryEntry, SuccessHistoryEntry } from '../types/alarm';
+import { getCheckpointStreaks } from './checkpoint-streak.ts';
 import {
   applyGracePassEarning,
-  computeCheckpointStreakStats,
   getGracePassRecovery,
   normalizeGracePassCount,
   shouldEarnGracePass,
@@ -78,23 +78,23 @@ Deno.test('a pass is earned on every 7th consecutive clear while the bank is emp
 
 Deno.test('applyGracePassEarning banks one pass and records when it was earned', () => {
   const earnedAt = dayIso(6);
-  const earned = applyGracePassEarning(createStore({ currentStreak: 7 }), earnedAt);
+  const earned = applyGracePassEarning(createStore(), 7, earnedAt);
   assertEquals(earned.gracePasses, 1);
   assertEquals(earned.gracePassEarnedAt, earnedAt);
 
-  const alreadyBanked = createStore({ currentStreak: 14, gracePasses: 1, gracePassEarnedAt: dayIso(6) });
-  assertEquals(applyGracePassEarning(alreadyBanked, dayIso(13)), alreadyBanked);
+  const alreadyBanked = createStore({ gracePasses: 1, gracePassEarnedAt: dayIso(6) });
+  assertEquals(applyGracePassEarning(alreadyBanked, 14, dayIso(13)), alreadyBanked);
 });
 
 Deno.test('graced misses do not reset the checkpoint streak', () => {
   const successes = [...clearsFor('a', 2, 6), ...clearsFor('a', 5)];
   const miss = failure('a', 5);
 
-  assertEquals(computeCheckpointStreakStats(successes, [miss], 'a').currentStreak, 2);
-  assertEquals(
-    computeCheckpointStreakStats(successes, [{ ...miss, gracedAt: dayIso(5) }], 'a').currentStreak,
-    7
-  );
+  const streakWith = (entry: FailureHistoryEntry) =>
+    getCheckpointStreaks({ successHistory: successes, failureHistory: [entry] }, 'a').current;
+
+  assertEquals(streakWith(miss), 2);
+  assertEquals(streakWith({ ...miss, gracedAt: dayIso(5) }), 7);
 });
 
 Deno.test('recovery is offered with the pre-miss streak when a pass is banked', () => {
@@ -130,7 +130,6 @@ Deno.test('spending a pass forgives the miss, restores the streak, and empties t
   const store = createStore({
     successHistory: clearsFor('a', 9),
     failureHistory: [failure('a', 9)],
-    currentStreak: 0,
     longestStreak: 9,
     gracePasses: 1,
     gracePassEarnedAt: dayIso(6),
@@ -141,7 +140,7 @@ Deno.test('spending a pass forgives the miss, restores the streak, and empties t
     throw new Error('Expected the pass to be spent');
   }
 
-  assertEquals(spent.currentStreak, 9);
+  assertEquals(getCheckpointStreaks(spent, 'a').current, 9);
   assertEquals(spent.gracePasses, 0);
   assertEquals(spent.gracePassEarnedAt, undefined);
   assertEquals(spent.failureHistory[0].gracedAt, dayIso(9));
@@ -160,9 +159,9 @@ Deno.test('after spending, the next pass arrives at the next multiple of 7', () 
     throw new Error('Expected the pass to be spent');
   }
 
-  assertEquals(spent.currentStreak, 10);
+  assertEquals(getCheckpointStreaks(spent, 'a').current, 10);
   const successHistory = [...clearsFor('a', 4, 11), ...spent.successHistory];
-  const streak = computeCheckpointStreakStats(successHistory, spent.failureHistory, 'a').currentStreak;
+  const streak = getCheckpointStreaks({ ...spent, successHistory }, 'a').current;
   assertEquals(streak, 14);
-  assertEquals(applyGracePassEarning({ ...spent, successHistory, currentStreak: streak }, dayIso(14)).gracePasses, 1);
+  assertEquals(applyGracePassEarning({ ...spent, successHistory }, streak, dayIso(14)).gracePasses, 1);
 });
