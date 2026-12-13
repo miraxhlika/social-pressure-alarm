@@ -8,6 +8,7 @@ import {
   formatRepeatDays,
   getRepeatRule,
   getRepeatRuleKey,
+  isOnRepeatDay,
   normalizeRepeat,
   rezoneOneTimeOccurrence,
   shiftWeekdayAndTime,
@@ -207,4 +208,32 @@ Deno.test('repeat day labels read naturally', () => {
   assertEquals(formatRepeatDays([0, 6]), 'Weekends');
   assertEquals(formatRepeatDays([1, 2, 3, 4, 5]), 'Weekdays');
   assertEquals(formatRepeatDays([2, 4]), 'Tue, Thu');
+});
+
+Deno.test('a run moved to a day outside the repeat is not covered by its triggers', () => {
+  const sundays = getRepeatRule({ repeatSchedule: 'custom', repeatDays: [0] });
+  const sunday = new Date('2026-12-13T07:00:00.000Z');
+  const monday = new Date('2026-12-14T07:00:00.000Z');
+  const saturday = new Date('2026-12-19T07:00:00.000Z');
+
+  assertEquals(isOnRepeatDay(sunday, sundays, 'UTC'), true);
+  assertEquals(isOnRepeatDay(monday, sundays, 'UTC'), false);
+  assertEquals(isOnRepeatDay(saturday, 'weekdays', 'UTC'), false);
+  assertEquals(isOnRepeatDay(monday, 'daily', 'UTC'), true);
+  assertEquals(isOnRepeatDay(monday, 'once', 'UTC'), true);
+});
+
+Deno.test('the repeat day is read in the checkpoint timezone', () => {
+  const sundays = getRepeatRule({ repeatSchedule: 'custom', repeatDays: [0] });
+  // Already Monday in UTC, still Sunday evening in New York.
+  const sundayEvening = new Date('2026-12-14T01:00:00.000Z');
+
+  assertEquals(isOnRepeatDay(sundayEvening, sundays, 'America/New_York'), true);
+  assertEquals(isOnRepeatDay(sundayEvening, sundays, 'UTC'), false);
+});
+
+Deno.test('a retry on another day rolls back onto the repeat afterwards', () => {
+  const sundays = getRepeatRule({ repeatSchedule: 'custom', repeatDays: [0] });
+  const next = advanceRecurringOccurrence('2026-12-14T07:00:00.000Z', 7, 0, sundays, 'UTC');
+  assertEquals(next.toISOString(), '2026-12-20T07:00:00.000Z');
 });

@@ -1,4 +1,5 @@
-import { CompletionMethod, RepeatSchedule, UseCaseType } from '@/types/alarm';
+import type { Alarm, CompletionMethod, RepeatSchedule, UseCaseType } from '../types/alarm';
+import { getProofCodeType } from './checkpoint-completion';
 
 export type CheckpointTemplate = {
   id: UseCaseType;
@@ -200,111 +201,128 @@ export function formatGracePeriodLabel(gracePeriodSeconds: number) {
   return `${Math.floor(gracePeriodSeconds / 60)}m ${gracePeriodSeconds % 60}s`;
 }
 
-function getCheckpointTargetLabel(label: string) {
-  const trimmedLabel = label.trim();
-  return trimmedLabel.length > 0 ? trimmedLabel : 'saved checkpoint';
+/** The parts of a checkpoint that its live screen copy names. */
+export type CheckpointCopySource = Partial<
+  Pick<Alarm, 'useCaseType' | 'label' | 'placeObject' | 'proofCodeType' | 'expectedQrPayload'>
+>;
+
+export type CheckpointNotificationCopySource = CheckpointCopySource &
+  Pick<Alarm, 'label' | 'completionMethod' | 'gracePeriodSeconds'>;
+
+/**
+ * Where to go and what to scan. Setup saves the checkpoint's own name as the
+ * place when none was entered, and "get to Wake up" is not a place, so that
+ * case names the code instead.
+ */
+function getCheckpointTarget(source: CheckpointCopySource) {
+  const codeName = getProofCodeType(source) === 'barcode' ? 'barcode' : 'QR code';
+  const label = source.label?.trim() ?? '';
+  const place = source.placeObject?.trim() ?? '';
+
+  if (place && place.toLocaleLowerCase() !== label.toLocaleLowerCase()) {
+    return { codeName, targetLabel: place, targetCode: `the ${codeName} for ${place}` };
+  }
+
+  return label
+    ? { codeName, targetLabel: `your “${label}” code`, targetCode: `your “${label}” ${codeName}` }
+    : { codeName, targetLabel: 'your saved code', targetCode: `your saved ${codeName}` };
 }
 
-export function getCheckpointLiveCopy(value: unknown, label: string): CheckpointLiveCopy {
-  const useCaseType = normalizeUseCaseType(value);
-  const targetLabel = getCheckpointTargetLabel(label);
+export function getCheckpointLiveCopy(source: CheckpointCopySource): CheckpointLiveCopy {
+  const useCaseType = normalizeUseCaseType(source.useCaseType);
+  const { codeName, targetCode, targetLabel } = getCheckpointTarget(source);
 
   switch (useCaseType) {
     case 'wake_up':
       return {
         title: 'Get up and scan',
-        description: `Stand up, get all the way to ${targetLabel}, and scan the saved QR code.`,
+        description: `Stand up, get all the way to ${targetLabel}, and scan the saved ${codeName}.`,
         warningDescription: `Move now. Reach ${targetLabel} and scan the saved code before this wake-up run expires.`,
         criticalDescription: `Final call. Reach ${targetLabel} and scan now or this wake-up run will count as missed.`,
-        focusBody: 'Only the exact QR saved for this checkpoint clears the run.',
+        focusBody: `Only the exact ${codeName} saved for this checkpoint clears the run.`,
         permissionTitle: 'Camera access is required to clear this wake-up run',
-        permissionDescription: `Allow camera access so you can scan ${targetLabel} and prove you are out of bed.`,
+        permissionDescription: `Allow camera access so you can scan ${targetCode} and prove you are out of bed.`,
         wrongCodeTitle: 'Wrong wake-up checkpoint',
-        wrongCodeDescription: `That QR does not match ${targetLabel}. Go to the saved checkpoint and scan that exact code.`,
+        wrongCodeDescription: `That code does not match ${targetCode}. Go to the saved checkpoint and scan that exact code.`,
       };
     case 'medication':
       return {
         title: 'Take it and scan',
-        description: `Go to ${targetLabel}, take the medication, and scan the saved QR code.`,
+        description: `Go to ${targetLabel}, take the medication, and scan the saved ${codeName}.`,
         warningDescription: `Move now. Take the medication, reach ${targetLabel}, and scan before time runs out.`,
         criticalDescription: `Final call. Get to ${targetLabel} and scan now so this medication run does not lock in as missed.`,
-        focusBody: 'Clear the run only with the QR saved where the medication actually lives.',
+        focusBody: `Clear the run only with the ${codeName} saved where the medication actually lives.`,
         permissionTitle: 'Camera access is required to confirm this medication run',
-        permissionDescription: `Allow camera access so you can scan ${targetLabel} and confirm the dose on time.`,
+        permissionDescription: `Allow camera access so you can scan ${targetCode} and confirm the dose on time.`,
         wrongCodeTitle: 'Wrong medication checkpoint',
-        wrongCodeDescription: `That QR is not the one saved for ${targetLabel}. Scan the exact code at the medication checkpoint.`,
+        wrongCodeDescription: `That code does not match ${targetCode}. Scan the exact code at the medication checkpoint.`,
       };
     case 'study_start':
       return {
         title: 'Start studying and scan',
-        description: `Get to ${targetLabel}, begin the study session for real, and scan the saved QR code.`,
+        description: `Get to ${targetLabel}, begin the study session for real, and scan the saved ${codeName}.`,
         warningDescription: `Move now. Reach ${targetLabel}, start the session, and scan before this study run expires.`,
         criticalDescription: `Final call. Get to ${targetLabel} and scan now or this study-start run will count as missed.`,
-        focusBody: 'Use the QR saved at your real study setup so the start is hard to fake.',
+        focusBody: `Use the ${codeName} saved at your real study setup so the start is hard to fake.`,
         permissionTitle: 'Camera access is required to clear this study run',
-        permissionDescription: `Allow camera access so you can scan ${targetLabel} once you are actually in position to study.`,
+        permissionDescription: `Allow camera access so you can scan ${targetCode} once you are actually in position to study.`,
         wrongCodeTitle: 'Wrong study checkpoint',
-        wrongCodeDescription: `That QR does not match ${targetLabel}. Use the saved code at your study setup.`,
+        wrongCodeDescription: `That code does not match ${targetCode}. Use the saved code at your study setup.`,
       };
     case 'deep_work':
       return {
         title: 'Start the block and scan',
-        description: `Get to ${targetLabel}, begin the deep-work block, and scan the saved QR code.`,
+        description: `Get to ${targetLabel}, begin the deep-work block, and scan the saved ${codeName}.`,
         warningDescription: `Move now. Reach ${targetLabel} and scan before this focus block slips.`,
         criticalDescription: `Final call. Get to ${targetLabel} and scan now or this deep-work start will count as missed.`,
-        focusBody: 'Only the QR saved at the real workstation clears this start-of-focus checkpoint.',
+        focusBody: `Only the ${codeName} saved at the real workstation clears this start-of-focus checkpoint.`,
         permissionTitle: 'Camera access is required to clear this focus run',
-        permissionDescription: `Allow camera access so you can scan ${targetLabel} once the deep-work block has actually started.`,
+        permissionDescription: `Allow camera access so you can scan ${targetCode} once the deep-work block has actually started.`,
         wrongCodeTitle: 'Wrong deep-work checkpoint',
-        wrongCodeDescription: `That QR does not match ${targetLabel}. Scan the saved code at the real focus setup.`,
+        wrongCodeDescription: `That code does not match ${targetCode}. Scan the saved code at the real focus setup.`,
       };
     case 'leave_home':
       return {
         title: 'Leave now and scan',
-        description: `Get to ${targetLabel}, start leaving, and scan the saved QR code.`,
+        description: `Get to ${targetLabel}, start leaving, and scan the saved ${codeName}.`,
         warningDescription: `Move now. Reach ${targetLabel} and scan before this leave-on-time run expires.`,
         criticalDescription: `Final call. Get to ${targetLabel} and scan now or this leave-on-time run will count as missed.`,
-        focusBody: 'Only the QR saved at the exit point clears this run.',
+        focusBody: `Only the ${codeName} saved at the exit point clears this run.`,
         permissionTitle: 'Camera access is required to confirm this departure',
-        permissionDescription: `Allow camera access so you can scan ${targetLabel} when you are actually leaving.`,
+        permissionDescription: `Allow camera access so you can scan ${targetCode} when you are actually leaving.`,
         wrongCodeTitle: 'Wrong leave-on-time checkpoint',
-        wrongCodeDescription: `That QR is not the one saved for ${targetLabel}. Use the code at the exit checkpoint.`,
+        wrongCodeDescription: `That code does not match ${targetCode}. Use the code at the exit checkpoint.`,
       };
     case 'workout':
       return {
         title: 'Start moving and scan',
-        description: `Get to ${targetLabel}, begin the workout, and scan the saved QR code.`,
+        description: `Get to ${targetLabel}, begin the workout, and scan the saved ${codeName}.`,
         warningDescription: `Move now. Reach ${targetLabel}, start moving, and scan before this workout run expires.`,
         criticalDescription: `Final call. Get to ${targetLabel} and scan now or this workout start will count as missed.`,
-        focusBody: 'Use the QR saved at the bag, mat, or entry point that proves the workout actually started.',
+        focusBody: `Use the ${codeName} saved at the bag, mat, or entry point that proves the workout actually started.`,
         permissionTitle: 'Camera access is required to clear this workout run',
-        permissionDescription: `Allow camera access so you can scan ${targetLabel} once you are really starting the workout.`,
+        permissionDescription: `Allow camera access so you can scan ${targetCode} once you are really starting the workout.`,
         wrongCodeTitle: 'Wrong workout checkpoint',
-        wrongCodeDescription: `That QR does not match ${targetLabel}. Scan the saved code at the real workout checkpoint.`,
+        wrongCodeDescription: `That code does not match ${targetCode}. Scan the saved code at the real workout checkpoint.`,
       };
     default:
       return {
         title: 'Reach the checkpoint and scan',
-        description: `Get to ${targetLabel} and scan the saved QR code before time runs out.`,
+        description: `Get to ${targetLabel} and scan the saved ${codeName} before time runs out.`,
         warningDescription: `Move now. Reach ${targetLabel} and scan the saved code before this run expires.`,
         criticalDescription: `Final call. Get to ${targetLabel} and scan now or this run will count as missed.`,
-        focusBody: 'Only the exact QR saved for this checkpoint clears the run.',
+        focusBody: `Only the exact ${codeName} saved for this checkpoint clears the run.`,
         permissionTitle: 'Camera access is required to clear this checkpoint',
-        permissionDescription: `Allow camera access so you can scan ${targetLabel} and clear the live checkpoint.`,
+        permissionDescription: `Allow camera access so you can scan ${targetCode} and clear the live checkpoint.`,
         wrongCodeTitle: 'Wrong checkpoint',
-        wrongCodeDescription: `That QR does not match ${targetLabel}. Go to the saved checkpoint and scan that exact code.`,
+        wrongCodeDescription: `That code does not match ${targetCode}. Go to the saved checkpoint and scan that exact code.`,
       };
   }
 }
 
-export function getConfirmNotificationCopy(
-  value: unknown,
-  label: string,
-  gracePeriodSeconds: number,
-  secondsRemaining?: number
-) {
-  const template = getCheckpointTemplate(value);
-  const checkpointLabel = label.trim() || template.shortTitle;
+function getConfirmNotificationCopy(source: CheckpointNotificationCopySource, secondsRemaining?: number) {
+  const template = getCheckpointTemplate(source.useCaseType);
+  const checkpointLabel = source.label.trim() || template.shortTitle;
 
   if (typeof secondsRemaining === 'number') {
     return {
@@ -315,25 +333,23 @@ export function getConfirmNotificationCopy(
 
   return {
     title: `Time to check in: ${checkpointLabel}`,
-    body: `${template.confirmPrompt} You have ${formatGracePeriodLabel(gracePeriodSeconds)}.`,
+    body: `${template.confirmPrompt} You have ${formatGracePeriodLabel(source.gracePeriodSeconds)}.`,
   };
 }
 
 export function getCheckpointNotificationCopy(
-  value: unknown,
-  label: string,
-  gracePeriodSeconds: number,
-  secondsRemaining?: number,
-  completionMethod: CompletionMethod = 'scan'
+  source: CheckpointNotificationCopySource,
+  secondsRemaining?: number
 ) {
-  if (completionMethod === 'confirm') {
-    return getConfirmNotificationCopy(value, label, gracePeriodSeconds, secondsRemaining);
+  if (source.completionMethod === 'confirm') {
+    return getConfirmNotificationCopy(source, secondsRemaining);
   }
 
-  const useCaseType = normalizeUseCaseType(value);
-  const targetLabel = getCheckpointTargetLabel(label);
-  const windowLabel =
-    typeof secondsRemaining === 'number' ? formatGracePeriodLabel(secondsRemaining) : formatGracePeriodLabel(gracePeriodSeconds);
+  const useCaseType = normalizeUseCaseType(source.useCaseType);
+  const { codeName, targetLabel } = getCheckpointTarget(source);
+  // The body names the place, so a custom checkpoint carries its name in the title.
+  const customLabel = source.label.trim();
+  const windowLabel = formatGracePeriodLabel(secondsRemaining ?? source.gracePeriodSeconds);
 
   switch (useCaseType) {
     case 'wake_up':
@@ -399,31 +415,27 @@ export function getCheckpointNotificationCopy(
     default:
       return typeof secondsRemaining === 'number'
         ? {
-            title: `${windowLabel} left: checkpoint`,
-            body: `Reach ${targetLabel} and scan the saved QR code now.`,
+            title: `${windowLabel} left: ${customLabel || 'checkpoint'}`,
+            body: `Reach ${targetLabel} and scan the saved ${codeName} now.`,
           }
         : {
-            title: 'Checkpoint live',
+            title: customLabel ? `Checkpoint live: ${customLabel}` : 'Checkpoint live',
             body: `Get to ${targetLabel} and scan within ${windowLabel}.`,
           };
   }
 }
 
-export function getCheckpointReadinessNotificationCopy(
-  value: unknown,
-  label: string,
-  completionMethod: CompletionMethod = 'scan'
-) {
-  if (completionMethod === 'confirm') {
+export function getCheckpointReadinessNotificationCopy(source: CheckpointNotificationCopySource) {
+  if (source.completionMethod === 'confirm') {
     return {
-      title: `Plan tomorrow’s ${getCheckpointRoutineCopy(value)}`,
+      title: `Plan tomorrow’s ${getCheckpointRoutineCopy(source.useCaseType)}`,
       body: 'Set things up tonight so tomorrow’s check-in is easy.',
     };
   }
 
-  const targetLabel = getCheckpointTargetLabel(label);
+  const { targetLabel } = getCheckpointTarget(source);
 
-  switch (normalizeUseCaseType(value)) {
+  switch (normalizeUseCaseType(source.useCaseType)) {
     case 'wake_up':
       return {
         title: 'Set up tomorrow’s wake-up',

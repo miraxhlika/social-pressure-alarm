@@ -276,6 +276,15 @@ export function createNextOccurrenceDate(
   return candidate;
 }
 
+/**
+ * Whether a recurring rule's own triggers fire on this run's day. "Try again
+ * tomorrow" can move a run to a day the checkpoint does not repeat on.
+ */
+export function isOnRepeatDay(scheduledFor: Date, repeat: RepeatRule, timezone = getDeviceTimezone()) {
+  const days = getRepeatRuleDays(repeat);
+  return days === null || days.includes(getWallWeekday(getZonedParts(scheduledFor, timezone)) as RepeatWeekday);
+}
+
 export type WallDate = Pick<ZonedParts, 'year' | 'month' | 'day'>;
 
 /**
