@@ -16,6 +16,7 @@ import Animated, {
 import { dockSpring } from '@/constants/motion';
 import { ClockType, Radius, Spacing, getAppColors, withAlpha } from '@/constants/theme';
 import { useColorScheme } from '@/hooks/use-color-scheme';
+import { getDayScaleMinutes } from '@/lib/day-scale-plan';
 import { useMaterialPreferences } from '@/providers/material-preferences';
 import type { Alarm } from '@/types/alarm';
 
@@ -51,19 +52,6 @@ function clampRatio(value: number) {
 
 function getMinutesOfDay(date: Date) {
   return date.getHours() * 60 + date.getMinutes();
-}
-
-function getAlarmMinutesOfDay(alarm: Alarm | null) {
-  if (!alarm) {
-    return null;
-  }
-
-  const scheduled = alarm.scheduledFor ? new Date(alarm.scheduledFor) : null;
-  if (scheduled && Number.isFinite(scheduled.getTime())) {
-    return getMinutesOfDay(scheduled);
-  }
-
-  return alarm.hour * 60 + alarm.minute;
 }
 
 function isAlarmOnFutureLocalDay(alarm: Alarm | null, now: Date) {
@@ -103,7 +91,7 @@ export function DayScale({
   const nowMinutes = getMinutesOfDay(currentTime);
   const nowRatio = clampRatio(nowMinutes / MINUTES_PER_DAY);
 
-  const targetMinutes = getAlarmMinutesOfDay(focusedAlarm);
+  const targetMinutes = getDayScaleMinutes(focusedAlarm, currentTime, isLive);
   const targetRatio = targetMinutes !== null ? clampRatio(targetMinutes / MINUTES_PER_DAY) : null;
   const wrapsMidnight = useMemo(() => {
     if (!focusedAlarm || targetMinutes === null || isLive) {

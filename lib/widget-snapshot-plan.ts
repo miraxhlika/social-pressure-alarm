@@ -1,4 +1,5 @@
 import type { AlarmStore, CompletionMethod } from '../types/alarm';
+import { getCountedMisses } from './alarm-history';
 
 /**
  * Pure planning for the Home Screen and Lock Screen widgets: the compact JSON
@@ -125,7 +126,7 @@ export function getTodayWidgetProgress(store: SnapshotStore, now: number) {
   const clearedCount = store.successHistory.filter((entry) =>
     isToday(entry.scheduledFor && toTimestamp(entry.scheduledFor) !== null ? entry.scheduledFor : entry.confirmedAt)
   ).length;
-  const missedCount = store.failureHistory.filter((entry) =>
+  const missedCount = getCountedMisses(store.failureHistory).filter((entry) =>
     isToday(entry.scheduledFor && toTimestamp(entry.scheduledFor) !== null ? entry.scheduledFor : entry.failedAt)
   ).length;
   const pendingCount = store.alarms.filter(

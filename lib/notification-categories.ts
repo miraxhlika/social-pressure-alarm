@@ -144,11 +144,8 @@ export function resolveNotificationResponseIntent(input: {
     return { type: 'open-ringing', alarmId, autoOpenScanner: false };
   }
 
-  if (
-    input.kind === 'circle-missed-checkpoint' ||
-    input.kind === 'circle-checkpoint-corrected' ||
-    input.kind === 'circle-nudge'
-  ) {
+  // Every circle push is sent with a `circle-…` kind: missed, corrected, nudge, cheer.
+  if (typeof input.kind === 'string' && input.kind.startsWith('circle-')) {
     return { type: 'open-circles' };
   }
 

@@ -27,6 +27,7 @@ import {
   rescheduleAlarm,
   updateAlarm,
 } from '@/lib/alarms';
+import { getCountedMisses } from '@/lib/alarm-history';
 import { getProofCodeType } from '@/lib/checkpoint-completion';
 import { getCheckpointStreaks } from '@/lib/checkpoint-streak';
 import { formatGracePeriodLabel, getUseCaseLabel } from '@/lib/checkpoint-templates';
@@ -68,7 +69,7 @@ function getCheckpointDetailsState(store: AlarmStore, checkpointId: string): Che
     alarm: store.alarms.find((candidate) => candidate.id === checkpointId) ?? null,
     progressSummary: getProgressSummary(store),
     successes: store.successHistory.filter((entry) => entry.alarmId === checkpointId),
-    failures: store.failureHistory.filter((entry) => entry.alarmId === checkpointId),
+    failures: getCountedMisses(store.failureHistory).filter((entry) => entry.alarmId === checkpointId),
     ...getCheckpointStreakState(store, checkpointId),
   };
 }

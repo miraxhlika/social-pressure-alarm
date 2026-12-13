@@ -27,27 +27,20 @@ import { chartBarSpring, dockSpring, settleTiming } from '@/constants/motion';
 import { ClockType, Fonts, Radius, Spacing, TextPresets, getAppColors } from '@/constants/theme';
 import { useColorScheme } from '@/hooks/use-color-scheme';
 import {
+  getCountedMisses,
   getFailureOccurrenceTimestamp,
   getSuccessOccurrenceTimestamp,
 } from '@/lib/alarm-history';
 import { ALARM_RUNTIME_CACHE_MAX_AGE_MS, hydrateAlarmRuntimeForCurrentUser, readAlarmStore } from '@/lib/alarms';
-import { getUseCaseLabel } from '@/lib/checkpoint-templates';
 import { haptics } from '@/lib/haptics';
 import { getHeadlineStreak } from '@/lib/checkpoint-streak';
-import { getProgressSummary, ProgressSummary } from '@/lib/progress';
+import { getPeriodReliability, PeriodReliability, ProgressPeriod, UseCaseReliability } from '@/lib/progress';
 import { useMaterialPreferences } from '@/providers/material-preferences';
 import { AlarmStore, UseCaseType } from '@/types/alarm';
 import { useGoBack } from '@/hooks/use-go-back';
 
-type HistoryState = {
-  store: AlarmStore | null;
-  summary: ProgressSummary | null;
-};
-
 type AnalyticPeriod = 'thisWeek' | 'lastWeek' | 'thisMonth';
-type PeriodRange = {
-  start: Date;
-  end: Date;
+type PeriodRange = ProgressPeriod & {
   bucketCount: number;
   comparisonLabel: string;
 };
@@ -58,13 +51,6 @@ type PeriodStats = {
   completionRate: number;
   clearPoints: number[];
   missPoints: number[];
-};
-type PeriodCategory = {
-  attempts: number;
-  completionRate: number;
-  label: string;
-  successes: number;
-  useCaseType: UseCaseType;
 };
 
 const MAX_RHYTHM_BAR_HEIGHT = 58;
@@ -168,8 +154,11 @@ function getBucketIndex(timestamp: string, range: PeriodRange) {
 }
 
 function getPeriodStats(store: AlarmStore, range: PeriodRange): PeriodStats {
+  const { stats } = getPeriodReliability(store, range);
   const successes = store.successHistory.filter((entry) => isInRange(getSuccessOccurrenceTimestamp(entry), range));
-  const failures = store.failureHistory.filter((entry) => isInRange(getFailureOccurrenceTimestamp(entry), range));
+  const failures = getCountedMisses(store.failureHistory).filter((entry) =>
+    isInRange(getFailureOccurrenceTimestamp(entry), range)
+  );
   const clearPoints = Array.from({ length: range.bucketCount }, () => 0);
   const missPoints = Array.from({ length: range.bucketCount }, () => 0);
 
@@ -181,56 +170,27 @@ function getPeriodStats(store: AlarmStore, range: PeriodRange): PeriodStats {
   });
 
   return {
-    attempts: successes.length + failures.length,
+    attempts: stats.attempts,
     clearPoints,
-    completionRate: successes.length + failures.length === 0 ? 0 : Math.round((successes.length / (successes.length + failures.length)) * 100),
-    failures: failures.length,
+    completionRate: stats.completionRate,
+    failures: stats.failures,
     missPoints,
-    successes: successes.length,
+    successes: stats.successes,
   };
 }
 
-function getPeriodCategories(store: AlarmStore, range: PeriodRange): PeriodCategory[] {
-  const alarmTypes = new Map(store.alarms.map((alarm) => [alarm.id, alarm.useCaseType]));
-  const groups = new Map<UseCaseType, { attempts: number; successes: number }>();
-
-  const recordAttempt = (alarmId: string, didSucceed: boolean) => {
-    const useCaseType = alarmTypes.get(alarmId) ?? 'custom';
-    const current = groups.get(useCaseType) ?? { attempts: 0, successes: 0 };
-    groups.set(useCaseType, {
-      attempts: current.attempts + 1,
-      successes: current.successes + (didSucceed ? 1 : 0),
-    });
-  };
-
-  store.successHistory
-    .filter((entry) => isInRange(getSuccessOccurrenceTimestamp(entry), range))
-    .forEach((entry) => recordAttempt(entry.alarmId, true));
-  store.failureHistory
-    .filter((entry) => isInRange(getFailureOccurrenceTimestamp(entry), range))
-    .forEach((entry) => recordAttempt(entry.alarmId, false));
-
-  return [...groups.entries()]
-    .map(([useCaseType, stats]) => ({
-      ...stats,
-      completionRate: Math.round((stats.successes / stats.attempts) * 100),
-      label: getUseCaseLabel(useCaseType),
-      useCaseType,
-    }))
+function getMostActiveUseCases(useCases: UseCaseReliability[]) {
+  return [...useCases]
     .sort((left, right) => right.attempts - left.attempts || left.completionRate - right.completionRate)
     .slice(0, 4);
 }
 
-function getInsight(summary: ProgressSummary | null) {
-  if (!summary) {
-    return 'Keep one checkpoint simple until the app has enough history to spot a pattern.';
+function getInsight(reliability: PeriodReliability | null) {
+  if (reliability?.strongestUseCase) {
+    return `You're most consistent with ${reliability.strongestUseCase.label.toLowerCase()}. Keep building that momentum.`;
   }
 
-  if (summary.weeklyReview.strongestUseCase) {
-    return `You're most consistent with ${summary.weeklyReview.strongestUseCase.label.toLowerCase()}. Keep building that momentum.`;
-  }
-
-  return summary.weeklyReview.body;
+  return 'Complete a checkpoint this week to spot a pattern.';
 }
 
 function getReliabilityDelta(current: PeriodStats, previous: PeriodStats, comparisonLabel: string) {
@@ -264,7 +224,7 @@ function buildConsistencyShareMessage({
   currentStreak: number;
   periodLabel: string;
   periodStats: PeriodStats;
-  topCategory?: PeriodCategory;
+  topCategory?: UseCaseReliability;
 }) {
   const lines = [`Checkpoint Alarm · ${periodLabel}`];
 
@@ -297,7 +257,7 @@ export default function HistoryScreen() {
   const loadHistoryRequestRef = useRef(0);
   const [isLoading, setIsLoading] = useState(true);
   const [analyticPeriod, setAnalyticPeriod] = useState<AnalyticPeriod>('thisWeek');
-  const [state, setState] = useState<HistoryState>({ store: null, summary: null });
+  const [store, setStore] = useState<AlarmStore | null>(null);
 
   const loadHistory = useCallback(async () => {
     const requestId = loadHistoryRequestRef.current + 1;
@@ -308,11 +268,11 @@ export default function HistoryScreen() {
     }
 
     try {
-      const store = await hydrateAlarmRuntimeForCurrentUser({
+      const nextStore = await hydrateAlarmRuntimeForCurrentUser({
         maxAgeMs: ALARM_RUNTIME_CACHE_MAX_AGE_MS,
       }).catch(() => readAlarmStore());
       if (loadHistoryRequestRef.current === requestId) {
-        setState({ store, summary: getProgressSummary(store) });
+        setStore(nextStore);
       }
     } finally {
       if (loadHistoryRequestRef.current === requestId) {
@@ -331,46 +291,38 @@ export default function HistoryScreen() {
   const periodRange = useMemo(() => getAnalyticPeriodRange(analyticPeriod), [analyticPeriod]);
   const previousPeriodRange = useMemo(() => getPreviousPeriodRange(periodRange), [periodRange]);
   const periodStats = useMemo(
-    () => (state.store ? getPeriodStats(state.store, periodRange) : EMPTY_PERIOD_STATS),
-    [periodRange, state.store]
+    () => (store ? getPeriodStats(store, periodRange) : EMPTY_PERIOD_STATS),
+    [periodRange, store]
   );
   const previousPeriodStats = useMemo(
-    () => (state.store ? getPeriodStats(state.store, previousPeriodRange) : EMPTY_PERIOD_STATS),
-    [previousPeriodRange, state.store]
+    () => (store ? getPeriodStats(store, previousPeriodRange) : EMPTY_PERIOD_STATS),
+    [previousPeriodRange, store]
+  );
+  const periodReliability = useMemo(
+    () => (store ? getPeriodReliability(store, periodRange) : null),
+    [periodRange, store]
   );
   const periodCategories = useMemo(
-    () => (state.store ? getPeriodCategories(state.store, periodRange) : []),
-    [periodRange, state.store]
+    () => getMostActiveUseCases(periodReliability?.useCases ?? []),
+    [periodReliability]
   );
-  const headlineStreak = useMemo(() => (state.store ? getHeadlineStreak(state.store) : null), [state.store]);
+  const headlineStreak = useMemo(() => (store ? getHeadlineStreak(store) : null), [store]);
   const reliability = periodStats.completionRate;
   const clears = periodStats.successes;
   const misses = periodStats.failures;
   const reliabilityDelta = getReliabilityDelta(periodStats, previousPeriodStats, periodRange.comparisonLabel);
-  const averageClearSeconds = useMemo(() => {
-    if (!state.store) {
-      return null;
-    }
-
-    const clearTimes = state.store.successHistory
-      .filter((entry) => isInRange(getSuccessOccurrenceTimestamp(entry), periodRange))
-      .map((entry) => entry.timeToScanSeconds);
-
-    return clearTimes.length === 0
-      ? null
-      : Math.round(clearTimes.reduce((total, value) => total + value, 0) / clearTimes.length);
-  }, [periodRange, state.store]);
-  const recoveryCategory = analyticPeriod === 'thisWeek' ? state.summary?.weeklyReview.recoveryUseCase ?? null : null;
+  const averageClearSeconds = periodReliability?.stats.averageTimeToClearSeconds ?? null;
+  const recoveryCategory = analyticPeriod === 'thisWeek' ? periodReliability?.recoveryUseCase ?? null : null;
 
   const handleShareSummary = useCallback(() => {
-    if (!state.store) {
+    if (!store) {
       return;
     }
 
     haptics.tap();
     const message = buildConsistencyShareMessage({
       averageClearSeconds,
-      currentStreak: state.store.currentStreak,
+      currentStreak: store.currentStreak,
       periodLabel: ANALYTIC_PERIOD_LABELS[analyticPeriod],
       periodStats,
       topCategory: periodCategories[0],
@@ -380,7 +332,7 @@ export default function HistoryScreen() {
       message,
       title: `Checkpoint Alarm · ${ANALYTIC_PERIOD_LABELS[analyticPeriod]}`,
     }).catch(() => null);
-  }, [analyticPeriod, averageClearSeconds, periodCategories, periodStats, state.store]);
+  }, [analyticPeriod, averageClearSeconds, periodCategories, periodStats, store]);
 
   if (isLoading) {
     return (
@@ -394,7 +346,7 @@ export default function HistoryScreen() {
     );
   }
 
-  if (!state.store || (state.store.successHistory.length === 0 && state.store.failureHistory.length === 0)) {
+  if (!store || (store.successHistory.length === 0 && store.failureHistory.length === 0)) {
     return (
       <AppScreen contentStyle={styles.screenContent}>
         <FlowTopBar
@@ -523,7 +475,7 @@ export default function HistoryScreen() {
           helper={headlineStreak ? `in a row · ${headlineStreak.label}` : 'Clear one to start'}
           icon="flame-outline"
           label="Current streak"
-          value={`${state.store.currentStreak}`}
+          value={`${store.currentStreak}`}
         />
         <ProgressStat
           helper={averageClearSeconds === null ? 'Complete one to measure' : 'average completion time'}
@@ -557,7 +509,7 @@ export default function HistoryScreen() {
             {recoveryCategory
               ? `${recoveryCategory.failures} of ${recoveryCategory.attempts} attempts were missed. Review its time or setup.`
               : analyticPeriod === 'thisWeek'
-                ? getInsight(state.summary)
+                ? getInsight(periodReliability)
                 : reliabilityDelta.value}
           </Text>
         </View>
@@ -851,7 +803,7 @@ function getCategoryIcon(useCaseType: UseCaseType): keyof typeof Ionicons.glyphM
   }
 }
 
-function CategoryTile({ entry }: { entry: PeriodCategory }) {
+function CategoryTile({ entry }: { entry: UseCaseReliability }) {
   const colors = getAppColors(useColorScheme());
   const tone = entry.completionRate >= 70 ? 'success' : entry.completionRate >= 40 ? 'warning' : 'danger';
   const accentColor = tone === 'success' ? colors.success : tone === 'warning' ? colors.warning : colors.danger;

@@ -152,31 +152,41 @@ export async function listMyRemoteAlarms() {
   return ((data ?? []) as RemoteAlarmRow[]).map(mapRemoteAlarmRow);
 }
 
-export async function upsertMyRemoteAlarm(alarm: AlarmDefinition) {
-  const { client, user } = await getRequiredAlarmSyncContext();
-  const { data, error } = await client
-    .from('user_alarms')
-    .upsert(mapAlarmDefinitionForWrite(alarm, user.id), {
-      onConflict: 'user_id,id',
-    })
-    .select(
-      'id, user_id, label, expected_qr_payload, completion_method, proof_code_type, checklist_items, sound_id, place_object, notes, hour, minute, use_case_type, repeat_schedule, repeat_days, timezone, schedule_revision, grace_period_seconds, is_active, scheduled_for, last_outcome, social_settings, created_at, updated_at'
-    )
-    .single();
-
-  if (error) {
-    throw error;
-  }
-
-  return mapRemoteAlarmRow(data as RemoteAlarmRow);
-}
-
-export async function upsertMyRemoteAlarms(alarms: AlarmDefinition[]) {
-  if (alarms.length === 0) {
+/**
+ * Upload checkpoints. Any listed in `uploadedAlarmIds` were on the account before, so if the account
+ * no longer has them they were deleted on another phone and are skipped rather than created again.
+ */
+export async function upsertMyRemoteAlarms(
+  alarmsToUpload: AlarmDefinition[],
+  uploadedAlarmIds: readonly string[] = []
+) {
+  if (alarmsToUpload.length === 0) {
     return [] as AlarmDefinition[];
   }
 
   const { client, user } = await getRequiredAlarmSyncContext();
+  const knownIds = alarmsToUpload.map((alarm) => alarm.id).filter((id) => uploadedAlarmIds.includes(id));
+  let alarms = alarmsToUpload;
+
+  if (knownIds.length > 0) {
+    const { data: existingRows, error: existingError } = await client
+      .from('user_alarms')
+      .select('id')
+      .eq('user_id', user.id)
+      .in('id', knownIds);
+
+    if (existingError) {
+      throw existingError;
+    }
+
+    const existingIds = new Set(((existingRows ?? []) as { id: string }[]).map((row) => row.id));
+    alarms = alarmsToUpload.filter((alarm) => !knownIds.includes(alarm.id) || existingIds.has(alarm.id));
+  }
+
+  if (alarms.length === 0) {
+    return [] as AlarmDefinition[];
+  }
+
   const { data, error } = await client
     .from('user_alarms')
     .upsert(
