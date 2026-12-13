@@ -1,10 +1,10 @@
 import {
   AlarmStore,
   FailureHistoryEntry,
-  MAX_FAILURE_HISTORY,
-  MAX_SUCCESS_HISTORY,
+  MAX_HISTORY_ENTRIES,
   SuccessHistoryEntry,
 } from '@/types/alarm';
+import { sortFailureHistory, sortSuccessHistory } from '@/lib/checkpoint-streak';
 import { normalizeSharedCompletionDetails } from '@/lib/checkpoint-completion';
 import { getSocialSession, getSupabaseClient } from '@/lib/social/client';
 
@@ -34,18 +34,6 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 
 function getBoundedNumber(value: unknown) {
   return typeof value === 'number' && !Number.isNaN(value) ? Math.max(0, Math.trunc(value)) : 0;
-}
-
-function sortFailureHistory(entries: FailureHistoryEntry[]) {
-  return [...entries]
-    .sort((left, right) => new Date(right.failedAt).getTime() - new Date(left.failedAt).getTime())
-    .slice(0, MAX_FAILURE_HISTORY);
-}
-
-function sortSuccessHistory(entries: SuccessHistoryEntry[]) {
-  return [...entries]
-    .sort((left, right) => new Date(right.confirmedAt).getTime() - new Date(left.confirmedAt).getTime())
-    .slice(0, MAX_SUCCESS_HISTORY);
 }
 
 function mapSuccessEntry(row: AlarmEventProgressRow): SuccessHistoryEntry | null {
@@ -120,7 +108,7 @@ export function buildAccountProgressState(rows: AlarmEventProgressRow[]): Accoun
   };
 }
 
-export async function listMyAlarmEventHistory(limitCount = 250) {
+export async function listMyAlarmEventHistory(limitCount = MAX_HISTORY_ENTRIES) {
   const client = getSupabaseClient();
   const session = await getSocialSession();
 
@@ -142,7 +130,7 @@ export async function listMyAlarmEventHistory(limitCount = 250) {
   return (data ?? []) as AlarmEventProgressRow[];
 }
 
-export async function getMyAccountProgressState(limitCount = 250) {
+export async function getMyAccountProgressState(limitCount = MAX_HISTORY_ENTRIES) {
   const rows = await listMyAlarmEventHistory(limitCount);
   return buildAccountProgressState(rows);
 }

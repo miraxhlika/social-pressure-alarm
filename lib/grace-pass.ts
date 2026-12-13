@@ -1,22 +1,9 @@
-import type { AlarmStore, FailureHistoryEntry, SuccessHistoryEntry } from '../types/alarm';
+import type { AlarmStore, FailureHistoryEntry } from '../types/alarm';
+import { getCheckpointStreaks, getLatestStreakOutcome, withStreakTotals } from './checkpoint-streak';
 
 /** A Grace Pass is earned every time the streak lands on a multiple of this. */
 export const GRACE_PASS_STREAK_INTERVAL = 7;
 export const MAX_BANKED_GRACE_PASSES = 1;
-
-type StreakAttempt = {
-  alarmId: string;
-  outcome: 'confirmed' | 'missed';
-  occurredAt: string;
-};
-
-function getOccurrenceTimestamp(scheduledFor: string | undefined, resolvedAt: string) {
-  if (scheduledFor && !Number.isNaN(new Date(scheduledFor).getTime())) {
-    return scheduledFor;
-  }
-
-  return resolvedAt;
-}
 
 export function normalizeGracePassCount(value: unknown) {
   if (typeof value !== 'number' || Number.isNaN(value)) {
@@ -24,56 +11,6 @@ export function normalizeGracePassCount(value: unknown) {
   }
 
   return Math.max(0, Math.min(MAX_BANKED_GRACE_PASSES, Math.trunc(value)));
-}
-
-/** Chronological attempts. Forgiven (graced) misses are skipped so they don't reset streaks. */
-export function getStreakAttemptHistory(
-  successHistory: SuccessHistoryEntry[],
-  failureHistory: FailureHistoryEntry[]
-): StreakAttempt[] {
-  const successAttempts = successHistory.map<StreakAttempt>((entry) => ({
-    alarmId: entry.alarmId,
-    outcome: 'confirmed',
-    occurredAt: getOccurrenceTimestamp(entry.scheduledFor, entry.confirmedAt),
-  }));
-  const failureAttempts = failureHistory
-    .filter((entry) => !entry.gracedAt)
-    .map<StreakAttempt>((entry) => ({
-      alarmId: entry.alarmId,
-      outcome: 'missed',
-      occurredAt: getOccurrenceTimestamp(entry.scheduledFor, entry.failedAt),
-    }));
-
-  return [...successAttempts, ...failureAttempts].sort(
-    (left, right) => new Date(left.occurredAt).getTime() - new Date(right.occurredAt).getTime()
-  );
-}
-
-export function computeCheckpointStreakStats(
-  successHistory: SuccessHistoryEntry[],
-  failureHistory: FailureHistoryEntry[],
-  activeAlarmId: string
-) {
-  const currentStreakByAlarmId = new Map<string, number>();
-  let activeAlarmCurrentStreak = 0;
-  let longestStreak = 0;
-
-  for (const attempt of getStreakAttemptHistory(successHistory, failureHistory)) {
-    const previousStreak = currentStreakByAlarmId.get(attempt.alarmId) ?? 0;
-    const nextStreak = attempt.outcome === 'confirmed' ? previousStreak + 1 : 0;
-
-    currentStreakByAlarmId.set(attempt.alarmId, nextStreak);
-    longestStreak = Math.max(longestStreak, nextStreak);
-
-    if (attempt.alarmId === activeAlarmId) {
-      activeAlarmCurrentStreak = nextStreak;
-    }
-  }
-
-  return {
-    currentStreak: activeAlarmCurrentStreak,
-    longestStreak,
-  };
 }
 
 export function shouldEarnGracePass(currentStreak: number, bankedPasses: number) {
@@ -84,9 +21,13 @@ export function shouldEarnGracePass(currentStreak: number, bankedPasses: number)
   );
 }
 
-/** Apply the earning rule after a newly recorded clear. */
-export function applyGracePassEarning(store: AlarmStore, earnedAt: string): AlarmStore {
-  if (!shouldEarnGracePass(store.currentStreak, store.gracePasses)) {
+/** Apply the earning rule after a newly recorded clear, using the cleared checkpoint's own streak. */
+export function applyGracePassEarning(
+  store: AlarmStore,
+  checkpointStreak: number,
+  earnedAt: string
+): AlarmStore {
+  if (!shouldEarnGracePass(checkpointStreak, store.gracePasses)) {
     return store;
   }
 
@@ -127,23 +68,17 @@ export function getGracePassRecovery(store: AlarmStore, alarmId: string): GraceP
     return { eligible: false, preservedStreak: 0, failure };
   }
 
-  const attempts = getStreakAttemptHistory(store.successHistory, store.failureHistory).filter(
-    (attempt) => attempt.alarmId === alarmId
-  );
-  const latestAttempt = attempts[attempts.length - 1];
-
-  if (!latestAttempt || latestAttempt.outcome !== 'missed') {
+  if (getLatestStreakOutcome(store, alarmId) !== 'missed') {
     return { eligible: false, preservedStreak: 0, failure };
   }
 
   const forgivenFailureHistory = store.failureHistory.map((entry) =>
     isSameFailure(entry, failure) ? { ...entry, gracedAt: 'preview' } : entry
   );
-  const preservedStreak = computeCheckpointStreakStats(
-    store.successHistory,
-    forgivenFailureHistory,
+  const preservedStreak = getCheckpointStreaks(
+    { ...store, failureHistory: forgivenFailureHistory },
     alarmId
-  ).currentStreak;
+  ).current;
 
   return {
     eligible: preservedStreak > 0,
@@ -168,14 +103,11 @@ export function spendGracePass(
   const failureHistory = store.failureHistory.map((entry) =>
     isSameFailure(entry, targetFailure) ? { ...entry, gracedAt: spentAt } : entry
   );
-  const streakStats = computeCheckpointStreakStats(store.successHistory, failureHistory, alarmId);
 
-  return {
+  return withStreakTotals({
     ...store,
     failureHistory,
-    currentStreak: streakStats.currentStreak,
-    longestStreak: Math.max(store.longestStreak, streakStats.longestStreak),
     gracePasses: normalizeGracePassCount(store.gracePasses) - 1,
     gracePassEarnedAt: undefined,
-  };
+  });
 }

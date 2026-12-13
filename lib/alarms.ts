@@ -9,8 +9,6 @@ import {
   CheckpointPreset,
   FailureHistoryEntry,
   MAX_CHECKPOINT_PRESETS,
-  MAX_FAILURE_HISTORY,
-  MAX_SUCCESS_HISTORY,
   RepeatSchedule,
   RepeatWeekday,
   SuccessHistoryEntry,
@@ -38,12 +36,17 @@ import { normalizeChecklistItems, normalizeCompletionMethod } from '@/lib/checkp
 import { normalizeUseCaseType } from '@/lib/checkpoint-templates';
 import { normalizeNotificationSoundId } from '@/lib/notification-sounds';
 import {
-  applyGracePassEarning,
-  computeCheckpointStreakStats,
-  getStreakAttemptHistory,
-  normalizeGracePassCount,
-  spendGracePass,
-} from '@/lib/grace-pass';
+  getCheckpointStreaks,
+  getStreaksByCheckpoint,
+  isFoldedIntoStreak,
+  mergeStreakCarries,
+  normalizeStreakCarry,
+  sortFailureHistory,
+  sortSuccessHistory,
+  trimStreakHistory,
+  withStreakTotals,
+} from '@/lib/checkpoint-streak';
+import { applyGracePassEarning, normalizeGracePassCount, spendGracePass } from '@/lib/grace-pass';
 import { endCheckpointActivity, syncCheckpointLiveActivity } from '@/lib/live-activity';
 import { getWeeklyCompletionStats } from '@/lib/progress';
 import { syncWidgetSnapshot } from '@/lib/widget-snapshot';
@@ -58,6 +61,7 @@ import {
 import { getMyAccountProgressState } from '@/lib/social/progress';
 import {
   enqueueAlarmEvent,
+  enqueueAlarmEvents,
   flushAlarmEventQueue,
   migrateGuestAlarmEventQueueToScope,
 } from '@/lib/social/queue';
@@ -441,18 +445,6 @@ function normalizeCheckpointPreset(rawPreset: unknown): CheckpointPreset | null 
   };
 }
 
-function sortFailureHistory(entries: FailureHistoryEntry[]) {
-  return [...entries]
-    .sort((left, right) => new Date(right.failedAt).getTime() - new Date(left.failedAt).getTime())
-    .slice(0, MAX_FAILURE_HISTORY);
-}
-
-function sortSuccessHistory(entries: SuccessHistoryEntry[]) {
-  return [...entries]
-    .sort((left, right) => new Date(right.confirmedAt).getTime() - new Date(left.confirmedAt).getTime())
-    .slice(0, MAX_SUCCESS_HISTORY);
-}
-
 function sortCheckpointPresets(entries: CheckpointPreset[]) {
   return [...entries]
     .sort((left, right) => new Date(right.lastUsedAt).getTime() - new Date(left.lastUsedAt).getTime())
@@ -560,10 +552,12 @@ export function resolveAlarmOutcomeInStore(
     lastOutcome: outcome,
     updatedAt: resolvedAt,
   };
-  const didRecordOutcome =
-    outcome === 'missed'
-      ? !hasFailureHistoryForOccurrence(store.failureHistory, alarm.id, scheduledFor)
-      : !hasSuccessHistoryForOccurrence(store.successHistory, alarm.id, scheduledFor);
+  const isAlreadyRecorded =
+    isFoldedIntoStreak(store.streakCarry, alarm.id, scheduledFor, resolvedAt) ||
+    (outcome === 'missed'
+      ? hasFailureHistoryForOccurrence(store.failureHistory, alarm.id, scheduledFor)
+      : hasSuccessHistoryForOccurrence(store.successHistory, alarm.id, scheduledFor));
+  const didRecordOutcome = !isAlreadyRecorded;
   const failureEntry: FailureHistoryEntry | null =
     didRecordOutcome && outcome === 'missed'
       ? {
@@ -588,28 +582,24 @@ export function resolveAlarmOutcomeInStore(
           completionMethod: alarm.completionMethod,
         }
       : null;
-  const nextFailureHistory = failureEntry
-    ? sortFailureHistory([failureEntry, ...store.failureHistory])
-    : store.failureHistory;
-  const nextSuccessHistory = successEntry
-    ? sortSuccessHistory([successEntry, ...store.successHistory])
-    : store.successHistory;
-  const checkpointStreakStats = computeCheckpointStreakStats(nextSuccessHistory, nextFailureHistory, alarm.id);
-  const resolvedStore: AlarmStore = {
+  const nextHistory = trimStreakHistory({
+    failureHistory: failureEntry ? [failureEntry, ...store.failureHistory] : store.failureHistory,
+    successHistory: successEntry ? [successEntry, ...store.successHistory] : store.successHistory,
+    streakCarry: store.streakCarry,
+  });
+  const checkpointStreak = getCheckpointStreaks(nextHistory, alarm.id).current;
+  const resolvedStore = withStreakTotals({
     ...store,
     alarms: sortAlarms(
       store.alarms.map((candidate) =>
         candidate.id === updatedAlarm.id ? stripAlarmRuntimeMetadata(updatedAlarm) : candidate
       )
     ),
-    currentStreak: checkpointStreakStats.currentStreak,
-    longestStreak: Math.max(store.longestStreak, checkpointStreakStats.longestStreak),
-    failureHistory: nextFailureHistory,
-    successHistory: nextSuccessHistory,
-  };
+    ...nextHistory,
+  });
   // Every 7th consecutive clear banks a Grace Pass (max 1).
   const nextStore = successEntry
-    ? applyGracePassEarning(resolvedStore, successEntry.confirmedAt)
+    ? applyGracePassEarning(resolvedStore, checkpointStreak, successEntry.confirmedAt)
     : resolvedStore;
 
   if (!didRecordOutcome) {
@@ -638,7 +628,7 @@ export function resolveAlarmOutcomeInStore(
     source: 'device',
     socialSettings: alarm.socialSettings,
     sharePayload: {
-      currentStreak: nextStore.currentStreak,
+      currentStreak: checkpointStreak,
       longestStreak: nextStore.longestStreak,
       gracePeriodSeconds: alarm.gracePeriodSeconds,
       timeToScanSeconds: successEntry?.timeToScanSeconds,
@@ -893,18 +883,20 @@ function parsePersistedAlarmStore(rawValue: string | null) {
           .filter((preset): preset is CheckpointPreset => preset !== null)
       : [];
 
-    return {
+    return withStreakTotals({
       alarms: sortAlarms(normalizedAlarms),
       lifetimeAlarmCreations:
         typeof parsed.lifetimeAlarmCreations === 'number' ? parsed.lifetimeAlarmCreations : 0,
-      currentStreak: typeof parsed.currentStreak === 'number' ? Math.max(0, parsed.currentStreak) : 0,
+      // Always replayed from history by withStreakTotals.
+      currentStreak: 0,
       longestStreak: typeof parsed.longestStreak === 'number' ? Math.max(0, parsed.longestStreak) : 0,
       failureHistory: sortFailureHistory(normalizedFailureHistory),
       successHistory: sortSuccessHistory(normalizedSuccessHistory),
+      streakCarry: normalizeStreakCarry(parsed.streakCarry),
       checkpointPresets: sortCheckpointPresets(normalizedCheckpointPresets),
       gracePasses: normalizeGracePassCount(parsed.gracePasses),
       gracePassEarnedAt: getOptionalIsoString(parsed.gracePassEarnedAt),
-    };
+    });
   } catch {
     return createDefaultStore();
   }
@@ -1479,6 +1471,7 @@ function mergeProgressHistories(
   remoteProgress: Awaited<ReturnType<typeof getMyAccountProgressState>> | null,
   alarmIdMap: Map<string, string>
 ) {
+  const streakCarry = mergeStreakCarries([localStore.streakCarry, guestStore.streakCarry], alarmIdMap);
   const failureHistoryByKey = new Map<string, FailureHistoryEntry>();
   const successHistoryByKey = new Map<string, SuccessHistoryEntry>();
 
@@ -1487,6 +1480,11 @@ function mergeProgressHistories(
     ...localStore.failureHistory.map((entry) => remapFailureHistoryEntry(entry, alarmIdMap)),
     ...guestStore.failureHistory.map((entry) => remapFailureHistoryEntry(entry, alarmIdMap)),
   ]) {
+    // The server still returns attempts this phone has already folded into the streak.
+    if (isFoldedIntoStreak(streakCarry, entry.alarmId, entry.scheduledFor, entry.failedAt)) {
+      continue;
+    }
+
     const historyKey = getFailureHistoryKey(entry);
     const existingEntry = failureHistoryByKey.get(historyKey);
 
@@ -1504,6 +1502,10 @@ function mergeProgressHistories(
     ...localStore.successHistory.map((entry) => remapSuccessHistoryEntry(entry, alarmIdMap)),
     ...guestStore.successHistory.map((entry) => remapSuccessHistoryEntry(entry, alarmIdMap)),
   ]) {
+    if (isFoldedIntoStreak(streakCarry, entry.alarmId, entry.scheduledFor, entry.confirmedAt)) {
+      continue;
+    }
+
     const historyKey = getSuccessHistoryKey(entry);
     const existingEntry = successHistoryByKey.get(historyKey);
 
@@ -1512,24 +1514,17 @@ function mergeProgressHistories(
     }
   }
 
-  const failureHistory = sortFailureHistory([...failureHistoryByKey.values()]);
-  const successHistory = sortSuccessHistory([...successHistoryByKey.values()]);
-  const attemptHistory = getStreakAttemptHistory(successHistory, failureHistory);
-  const latestAttempt = attemptHistory[attemptHistory.length - 1];
-  const checkpointStreakStats = latestAttempt
-    ? computeCheckpointStreakStats(successHistory, failureHistory, latestAttempt.alarmId)
-    : { currentStreak: 0, longestStreak: 0 };
-
   return {
-    currentStreak: checkpointStreakStats.currentStreak,
     longestStreak: Math.max(
       localStore.longestStreak,
       guestStore.longestStreak,
-      remoteProgress?.longestStreak ?? 0,
-      checkpointStreakStats.longestStreak
+      remoteProgress?.longestStreak ?? 0
     ),
-    failureHistory,
-    successHistory,
+    ...trimStreakHistory({
+      failureHistory: [...failureHistoryByKey.values()],
+      successHistory: [...successHistoryByKey.values()],
+      streakCarry,
+    }),
   };
 }
 
@@ -1567,14 +1562,15 @@ async function enqueueRecentGuestHistoryForSync(
   mergedStore: AlarmStore,
   alarmIdMap: Map<string, string>
 ) {
-  let importedHistoryCount = 0;
+  const events: AlarmEventRecord[] = [];
+  const streaksByAlarmId = getStreaksByCheckpoint(mergedStore);
 
   for (const entry of guestStore.failureHistory) {
     const alarmId = alarmIdMap.get(entry.alarmId) ?? entry.alarmId;
     const alarm = mergedStore.alarms.find((candidate) => candidate.id === alarmId);
     const idempotencyKey = createAlarmOutcomeIdempotencyKey(alarmId, entry.scheduledFor, 'missed');
 
-    await enqueueAlarmEvent({
+    events.push({
       id: idempotencyKey,
       occurrenceKey: createAlarmOccurrenceKey(alarmId, entry.scheduledFor),
       clientId: createAlarmOutcomeIdempotencyKey(entry.alarmId, entry.scheduledFor, 'missed'),
@@ -1589,7 +1585,7 @@ async function enqueueRecentGuestHistoryForSync(
       source: 'device',
       socialSettings: alarm?.socialSettings,
       sharePayload: {
-        currentStreak: mergedStore.currentStreak,
+        currentStreak: 0,
         longestStreak: mergedStore.longestStreak,
         gracePeriodSeconds: alarm?.gracePeriodSeconds ?? 120,
         weeklyCompletionRate: 0,
@@ -1597,7 +1593,6 @@ async function enqueueRecentGuestHistoryForSync(
         weeklyFailures: 0,
       },
     });
-    importedHistoryCount += 1;
   }
 
   for (const entry of guestStore.successHistory) {
@@ -1605,7 +1600,7 @@ async function enqueueRecentGuestHistoryForSync(
     const alarm = mergedStore.alarms.find((candidate) => candidate.id === alarmId);
     const idempotencyKey = createAlarmOutcomeIdempotencyKey(alarmId, entry.scheduledFor, 'confirmed');
 
-    await enqueueAlarmEvent({
+    events.push({
       id: idempotencyKey,
       occurrenceKey: createAlarmOccurrenceKey(alarmId, entry.scheduledFor),
       clientId: createAlarmOutcomeIdempotencyKey(entry.alarmId, entry.scheduledFor, 'confirmed'),
@@ -1620,7 +1615,7 @@ async function enqueueRecentGuestHistoryForSync(
       source: 'device',
       socialSettings: alarm?.socialSettings,
       sharePayload: {
-        currentStreak: mergedStore.currentStreak,
+        currentStreak: streaksByAlarmId.get(alarmId)?.current ?? 0,
         longestStreak: mergedStore.longestStreak,
         gracePeriodSeconds: entry.gracePeriodSeconds,
         timeToScanSeconds: entry.timeToScanSeconds,
@@ -1630,10 +1625,10 @@ async function enqueueRecentGuestHistoryForSync(
         weeklyFailures: 0,
       },
     });
-    importedHistoryCount += 1;
   }
 
-  return importedHistoryCount;
+  await enqueueAlarmEvents(events);
+  return events.length;
 }
 
 async function hydrateAlarmRuntimeForCurrentUserUncached() {
@@ -1711,7 +1706,7 @@ async function hydrateAlarmRuntimeForCurrentUserUncached() {
       remoteProgress,
       mergedAlarmState.alarmIdMap
     );
-    const mergedStore: AlarmStore = {
+    const mergedStore = withStreakTotals({
       ...localState.store,
       alarms: mergedAlarmState.alarms,
       lifetimeAlarmCreations: Math.max(
@@ -1719,16 +1714,13 @@ async function hydrateAlarmRuntimeForCurrentUserUncached() {
         guestState.store.lifetimeAlarmCreations,
         mergedAlarmState.alarms.length
       ),
-      currentStreak: progressState.currentStreak,
-      longestStreak: progressState.longestStreak,
-      failureHistory: progressState.failureHistory,
-      successHistory: progressState.successHistory,
+      ...progressState,
       checkpointPresets: mergeCheckpointPresets(localState.store, guestState.store),
       gracePasses: normalizeGracePassCount(
         Math.max(localState.store.gracePasses, guestState.store.gracePasses)
       ),
       gracePassEarnedAt: localState.store.gracePassEarnedAt ?? guestState.store.gracePassEarnedAt,
-    };
+    });
 
     const reconciledState = await reconcileAlarmOutcomesAndSchedules(mergedStore, nextRuntimeStore);
     await writeLocalAlarmState(reconciledState.store, reconciledState.runtimeStore);
@@ -2084,10 +2076,10 @@ export async function deleteAlarm(id: string) {
     getKnownAlarmNotificationIds(alarm, runtimeMetadata)
   );
 
-  const nextStore: AlarmStore = {
+  const nextStore = withStreakTotals({
     ...store,
     alarms: store.alarms.filter((alarm) => alarm.id !== id),
-  };
+  });
   let nextRuntimeStore: AlarmRuntimeStore = {
     ...runtimeStore,
     alarms: Object.fromEntries(

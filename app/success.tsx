@@ -38,6 +38,7 @@ import { formatAlarmRuntimeTime, formatScheduledFor, readAlarmStore } from '@/li
 import { getPrimaryAlarm } from '@/lib/dashboard';
 import { haptics } from '@/lib/haptics';
 import { endCheckpointActivity } from '@/lib/live-activity';
+import { getCheckpointStreaks } from '@/lib/checkpoint-streak';
 import { ProgressBadge, getProgressSummary } from '@/lib/progress';
 import { listMySocialCircles } from '@/lib/social/circles';
 import { findCircleName, getOutcomeShareConfirmation } from '@/lib/social/settings';
@@ -377,14 +378,19 @@ export default function SuccessScreen() {
           store.successHistory,
           store.failureHistory
         );
-        const progressSummary = getProgressSummary(store);
+        // This screen celebrates the checkpoint just cleared, so its streak and badges use
+        // that checkpoint's own run, not the app-wide best.
+        const checkpointStreak = params.alarmId
+          ? getCheckpointStreaks(store, params.alarmId).current
+          : store.currentStreak;
+        const progressSummary = getProgressSummary({ ...store, currentStreak: checkpointStreak });
         if (!active) return;
 
         setSuccessState({
           alarm,
           activeBadges: isSetupComplete ? [] : progressSummary.activeBadges,
           completedToday: todayProgress.completedToday,
-          currentStreak: store.currentStreak,
+          currentStreak: checkpointStreak,
           failuresToday: todayProgress.failuresToday,
           gracePassBanked: !isSetupComplete && progressSummary.gracePass.banked > 0,
           gracePassUnlocked:

@@ -73,10 +73,7 @@ function getCheckpointDetailsState(store: AlarmStore, checkpointId: string): Che
 }
 
 function getCheckpointStreakState(store: AlarmStore, checkpointId: string) {
-  const streaks = getCheckpointStreaks(
-    store.successHistory.filter((entry) => entry.alarmId === checkpointId),
-    store.failureHistory.filter((entry) => entry.alarmId === checkpointId)
-  );
+  const streaks = getCheckpointStreaks(store, checkpointId);
 
   return { currentStreak: streaks.current, longestStreak: streaks.longest };
 }

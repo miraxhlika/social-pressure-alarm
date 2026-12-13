@@ -3,6 +3,7 @@ import {
   getFailureOccurrenceTimestamp,
   getSuccessOccurrenceTimestamp,
 } from '@/lib/alarm-history';
+import { getStreaksByCheckpoint } from '@/lib/checkpoint-streak';
 import {
   GRACE_PASS_STREAK_INTERVAL,
   MAX_BANKED_GRACE_PASSES,
@@ -104,11 +105,18 @@ export type GracePassStatus = {
 
 export function getGracePassStatus(store: AlarmStore): GracePassStatus {
   const banked = normalizeGracePassCount(store.gracePasses);
-  const remainder = store.currentStreak % GRACE_PASS_STREAK_INTERVAL;
+  const streaksByAlarmId = getStreaksByCheckpoint(store);
+  // Any active checkpoint can earn the next pass, so count down to the closest one.
+  const clearsUntilNext = store.alarms
+    .filter((alarm) => alarm.isActive)
+    .map((alarm) => {
+      const streak = streaksByAlarmId.get(alarm.id)?.current ?? 0;
+      return GRACE_PASS_STREAK_INTERVAL - (streak % GRACE_PASS_STREAK_INTERVAL);
+    });
 
   return {
     banked,
-    clearsUntilNext: banked >= MAX_BANKED_GRACE_PASSES ? 0 : GRACE_PASS_STREAK_INTERVAL - remainder,
+    clearsUntilNext: banked >= MAX_BANKED_GRACE_PASSES ? 0 : Math.min(GRACE_PASS_STREAK_INTERVAL, ...clearsUntilNext),
     earnedAt: banked > 0 ? store.gracePassEarnedAt ?? null : null,
   };
 }
