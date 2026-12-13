@@ -9,6 +9,7 @@ import {
   writeScopedStorageValue,
   writeScopedStorageValueForScope,
 } from '@/lib/storage';
+import { getFailedEventAction, getRejectedEventAction } from '@/lib/social/sync-failure';
 import { SocialQueueSummary, SocialRuntimeSnapshot } from '@/lib/social/types';
 import {
   AlarmEventRecord,
@@ -350,6 +351,18 @@ export async function getSocialRuntimeSnapshot(): Promise<SocialRuntimeSnapshot>
   };
 }
 
+/** The outcome is part of the key so a late clear is not mistaken for the miss it replaces. */
+function getQueuedEventKey(event: QueuedAlarmEvent) {
+  return `${event.idempotencyKey ?? event.id}::${event.outcome}`;
+}
+
+async function isCheckpointOnPhone(alarmId: string) {
+  // Imported on use: lib/alarms imports this file.
+  const { readLocalAlarmStore } = await import('@/lib/alarms');
+  const store = await readLocalAlarmStore();
+  return store.alarms.some((alarm) => alarm.id === alarmId);
+}
+
 export async function flushAlarmEventQueue(): Promise<FlushAlarmEventQueueResult> {
   const [queue, meta] = await Promise.all([
     readAlarmEventQueueStorage(),
@@ -393,11 +406,28 @@ export async function flushAlarmEventQueue(): Promise<FlushAlarmEventQueueResult
     };
   }
 
-  const remainingQueue: QueuedAlarmEvent[] = [];
+  const settledEventKeys = new Set<string>();
+  const failedEvents = new Map<string, QueuedAlarmEvent>();
   let deliveredCount = 0;
   let latestError: string | undefined;
 
+  const keepForRetry = (event: QueuedAlarmEvent, lastSyncError?: string) => {
+    latestError = lastSyncError ?? latestError;
+    failedEvents.set(getQueuedEventKey(event), {
+      ...event,
+      attempts: event.attempts + 1,
+      lastAttemptAt: attemptedAt,
+      lastSyncError,
+    });
+  };
+
   for (const event of queue) {
+    // The server identifies a run by its scheduled time, so it can never accept an event without one.
+    if (!event.scheduledFor) {
+      settledEventKeys.add(getQueuedEventKey(event));
+      continue;
+    }
+
     try {
       const { data, error } = await client.rpc('resolve_alarm_occurrence', {
         alarm_id_input: event.alarmId,
@@ -412,26 +442,29 @@ export async function flushAlarmEventQueue(): Promise<FlushAlarmEventQueueResult
         throw error;
       }
 
-      const result = data && typeof data === 'object' ? (data as Record<string, unknown>) : null;
-      if (result?.status === 'rejected') {
-        throw new Error(
-          result.reason === 'proof_after_deadline'
-            ? 'The proof was captured after the checkpoint deadline.'
-            : 'The server rejected this checkpoint outcome.'
-        );
-      }
+      const result = isRecord(data) ? data : null;
 
-      deliveredCount += 1;
+      if (result?.status !== 'rejected') {
+        deliveredCount += 1;
+        settledEventKeys.add(getQueuedEventKey(event));
+      } else if (getRejectedEventAction(result.reason, await isCheckpointOnPhone(event.alarmId)) === 'wait') {
+        keepForRetry(event);
+      } else {
+        settledEventKeys.add(getQueuedEventKey(event));
+      }
     } catch (error) {
-      latestError = error instanceof Error ? error.message : 'Alarm event sync failed.';
-      remainingQueue.push({
-        ...event,
-        attempts: event.attempts + 1,
-        lastAttemptAt: attemptedAt,
-        lastSyncError: latestError,
-      });
+      if (getFailedEventAction(error) === 'drop') {
+        settledEventKeys.add(getQueuedEventKey(event));
+      } else {
+        keepForRetry(event, error instanceof Error ? error.message : 'Alarm event sync failed.');
+      }
     }
   }
+
+  // Read again: a checkpoint cleared while this was sending has added its own event.
+  const remainingQueue = (await readAlarmEventQueueStorage())
+    .filter((event) => !settledEventKeys.has(getQueuedEventKey(event)))
+    .map((event) => failedEvents.get(getQueuedEventKey(event)) ?? event);
 
   await Promise.all([
     writeAlarmEventQueueStorage(remainingQueue),

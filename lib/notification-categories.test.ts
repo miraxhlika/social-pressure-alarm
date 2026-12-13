@@ -138,13 +138,20 @@ Deno.test('notification response intent handles custom actions and default taps'
     { type: 'open-history' }
   );
 
-  assertEquals(
-    resolveNotificationResponseIntent({
-      actionIdentifier: 'expo.modules.notifications.actions.DEFAULT',
-      kind: 'circle-nudge',
-    }),
-    { type: 'open-circles' }
-  );
+  for (const kind of [
+    'circle-missed-checkpoint',
+    'circle-checkpoint-corrected',
+    'circle-nudge',
+    'circle-cheer',
+  ]) {
+    assertEquals(
+      resolveNotificationResponseIntent({
+        actionIdentifier: 'expo.modules.notifications.actions.DEFAULT',
+        kind,
+      }),
+      { type: 'open-circles' }
+    );
+  }
 
   assertEquals(
     resolveNotificationResponseIntent({

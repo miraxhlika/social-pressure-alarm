@@ -77,6 +77,8 @@ type TimelineItem = {
   sortAt: number;
   timeLabel: string;
   destination: 'ringing' | 'checkpoint' | 'missed';
+  /** A miss a Grace Pass was used on. Shown, but not counted against the day. */
+  isForgiven?: boolean;
 };
 
 type HeroMood = 'calm' | 'soon' | 'live' | 'cleared' | 'missed';
@@ -420,8 +422,9 @@ function getTodayTimeline(
     id: `miss-${entry.alarmId}-${entry.failedAt}`,
     alarmId: entry.alarmId,
     title: entry.label,
-    detail: 'Missed',
-    statusLabel: 'Missed',
+    detail: entry.gracedAt ? 'Missed · Grace Pass used' : 'Missed',
+    statusLabel: entry.gracedAt ? 'Forgiven' : 'Missed',
+    isForgiven: Boolean(entry.gracedAt),
     tone: 'danger',
     sortAt: new Date(getFailureOccurrenceTimestamp(entry)).getTime(),
     timeLabel: formatTimelineTime(getFailureOccurrenceTimestamp(entry)),
@@ -943,7 +946,7 @@ export default function TodayScreen() {
     () => todayTimeline.filter((item) => item.tone === 'success').length,
     [todayTimeline]
   );
-  const totalTodayCount = todayTimeline.length;
+  const totalTodayCount = todayTimeline.filter((item) => !item.isForgiven).length;
   const upcomingAlarms = useMemo(
     () => getUpcomingAlarms(state.alarms, primaryAlarm?.id, nowTick),
     [nowTick, primaryAlarm?.id, state.alarms]

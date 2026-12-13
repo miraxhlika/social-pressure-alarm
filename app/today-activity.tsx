@@ -39,7 +39,7 @@ type TodayActivityEvent = {
   description: string;
   occurredAt: string;
   statusLabel: string;
-  statusTone: 'success' | 'danger';
+  statusTone: 'success' | 'danger' | 'warning';
   title: string;
   type: 'cleared' | 'missed';
 };
@@ -78,11 +78,11 @@ function getTodayActivityEvents(store: AlarmStore): TodayActivityEvent[] {
     .filter((entry) => isSameLocalDay(getFailureOccurrenceTimestamp(entry)))
     .map<TodayActivityEvent>((entry) => ({
       alarmId: entry.alarmId,
-      description: 'No check-in received in time',
+      description: entry.gracedAt ? 'Missed, then a Grace Pass was used' : 'No check-in received in time',
       id: `miss-${entry.alarmId}-${entry.failedAt}`,
       occurredAt: getFailureOccurrenceTimestamp(entry),
-      statusLabel: 'Missed',
-      statusTone: 'danger',
+      statusLabel: entry.gracedAt ? 'Forgiven' : 'Missed',
+      statusTone: entry.gracedAt ? 'warning' : 'danger',
       title: entry.label,
       type: 'missed',
     }));
@@ -134,7 +134,7 @@ export default function TodayActivityScreen() {
 
   const events = useMemo(() => (store ? getTodayActivityEvents(store) : []), [store]);
   const clears = events.filter((event) => event.type === 'cleared').length;
-  const misses = events.filter((event) => event.type === 'missed').length;
+  const misses = events.filter((event) => event.type === 'missed' && event.statusLabel === 'Missed').length;
   const todayLabel = useMemo(
     () =>
       new Date().toLocaleDateString([], {

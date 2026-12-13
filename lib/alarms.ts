@@ -17,6 +17,7 @@ import {
   getFailureOccurrenceTimestamp,
   getSuccessOccurrenceTimestamp,
 } from '@/lib/alarm-history';
+import { mergeAlarmDefinitions } from '@/lib/alarm-merge';
 import {
   advanceRecurringOccurrence,
   createAlarmOccurrenceKey,
@@ -25,8 +26,6 @@ import {
   formatRepeatDays,
   getDeviceTimezone,
   getRepeatRule,
-  getRepeatRuleKey,
-  getZonedParts,
   isValidTimezone,
   normalizeRepeat,
   RepeatRule,
@@ -55,7 +54,6 @@ import {
   clearMyRemoteAlarms,
   deleteMyRemoteAlarm,
   listMyRemoteAlarms,
-  upsertMyRemoteAlarm,
   upsertMyRemoteAlarms,
 } from '@/lib/social/alarms';
 import { getMyAccountProgressState } from '@/lib/social/progress';
@@ -130,6 +128,8 @@ type AlarmRuntimeStore = {
   alarms: Record<string, AlarmRuntimeMetadata>;
   pendingUpserts: string[];
   pendingDeletes: string[];
+  /** Checkpoints known to have reached the account. One missing from it later was deleted on another phone. */
+  uploadedAlarmIds: string[];
 };
 
 type GuestMigrationState = {
@@ -155,6 +155,7 @@ function createDefaultRuntimeStore(): AlarmRuntimeStore {
     alarms: {},
     pendingUpserts: [],
     pendingDeletes: [],
+    uploadedAlarmIds: [],
   };
 }
 
@@ -361,16 +362,23 @@ function normalizeRuntimeStore(rawValue: unknown): AlarmRuntimeStore {
 
   return {
     alarms,
-    pendingUpserts: Array.isArray(rawValue.pendingUpserts)
-      ? rawValue.pendingUpserts
-          .map((value) => getTrimmedString(value))
-          .filter((value): value is string => Boolean(value))
-      : [],
-    pendingDeletes: Array.isArray(rawValue.pendingDeletes)
-      ? rawValue.pendingDeletes
-          .map((value) => getTrimmedString(value))
-          .filter((value): value is string => Boolean(value))
-      : [],
+    pendingUpserts: normalizeAlarmIds(rawValue.pendingUpserts),
+    pendingDeletes: normalizeAlarmIds(rawValue.pendingDeletes),
+    uploadedAlarmIds: normalizeAlarmIds(rawValue.uploadedAlarmIds),
+  };
+}
+
+function normalizeAlarmIds(rawValue: unknown) {
+  return Array.isArray(rawValue)
+    ? rawValue.map((value) => getTrimmedString(value)).filter((value): value is string => Boolean(value))
+    : [];
+}
+
+function markAlarmsUploaded(runtimeStore: AlarmRuntimeStore, alarmIds: string[]): AlarmRuntimeStore {
+  return {
+    ...runtimeStore,
+    pendingUpserts: runtimeStore.pendingUpserts.filter((alarmId) => !alarmIds.includes(alarmId)),
+    uploadedAlarmIds: [...new Set([...runtimeStore.uploadedAlarmIds, ...alarmIds])],
   };
 }
 
@@ -1039,11 +1047,8 @@ async function flushPendingAlarmSync(store: AlarmStore, runtimeStore: AlarmRunti
     }
 
     try {
-      await upsertMyRemoteAlarm(stripAlarmRuntimeMetadata(alarm));
-      nextRuntimeStore = {
-        ...nextRuntimeStore,
-        pendingUpserts: nextRuntimeStore.pendingUpserts.filter((candidate) => candidate !== alarmId),
-      };
+      await upsertMyRemoteAlarms([stripAlarmRuntimeMetadata(alarm)], nextRuntimeStore.uploadedAlarmIds);
+      nextRuntimeStore = markAlarmsUploaded(nextRuntimeStore, [alarmId]);
     } catch {
       // Keep pending upserts for the next sync attempt.
     }
@@ -1078,13 +1083,8 @@ async function reconcileOverdueAlarmOutcomesForState(store: AlarmStore, runtimeS
       .map(stripAlarmRuntimeMetadata);
 
     try {
-      await upsertMyRemoteAlarms(dirtyAlarms);
-      nextRuntimeStore = {
-        ...nextRuntimeStore,
-        pendingUpserts: nextRuntimeStore.pendingUpserts.filter(
-          (alarmId) => !outcomeState.dirtyAlarmIds.includes(alarmId)
-        ),
-      };
+      await upsertMyRemoteAlarms(dirtyAlarms, nextRuntimeStore.uploadedAlarmIds);
+      nextRuntimeStore = markAlarmsUploaded(nextRuntimeStore, outcomeState.dirtyAlarmIds);
     } catch {
       nextRuntimeStore = {
         ...nextRuntimeStore,
@@ -1112,7 +1112,7 @@ async function reconcileAlarmOutcomesAndSchedules(store: AlarmStore, runtimeStor
   // A checkpoint is semantically unique by its proof, time, and recurrence. Repair
   // older duplicate creations before reconciling notifications so the discarded
   // checkpoint's scheduled notifications are cancelled as orphans below.
-  const deduplicatedAlarms = mergeAlarmDefinitions([], store.alarms, []).alarms;
+  const deduplicatedAlarms = sortAlarms(mergeAlarmDefinitions([], store.alarms, []).alarms);
   const retainedAlarmIds = new Set(deduplicatedAlarms.map((alarm) => alarm.id));
   const duplicateAlarmIds = store.alarms
     .filter((alarm) => !retainedAlarmIds.has(alarm.id))
@@ -1175,7 +1175,8 @@ async function reconcileAlarmOutcomesAndSchedules(store: AlarmStore, runtimeStor
     await upsertMyRemoteAlarms(
       timezoneAdjustedStore.alarms
         .filter((alarm) => timezoneChangedAlarmIds.includes(alarm.id))
-        .map(stripAlarmRuntimeMetadata)
+        .map(stripAlarmRuntimeMetadata),
+      outcomeState.runtimeStore.uploadedAlarmIds
     ).catch(() => null);
   }
 
@@ -1268,7 +1269,7 @@ async function reconcileAlarmSchedules(store: AlarmStore, runtimeStore: AlarmRun
 
   if (alarmsToSyncRemotely.length > 0 && shouldSyncRemoteAlarms()) {
     try {
-      await upsertMyRemoteAlarms(alarmsToSyncRemotely);
+      await upsertMyRemoteAlarms(alarmsToSyncRemotely, nextRuntimeStore.uploadedAlarmIds);
     } catch {
       nextRuntimeStore = {
         ...nextRuntimeStore,
@@ -1287,120 +1288,6 @@ async function reconcileAlarmSchedules(store: AlarmStore, runtimeStore: AlarmRun
       ),
     },
     runtimeStore: nextRuntimeStore,
-  };
-}
-
-function getAlarmUpdatedTimestamp(alarm: AlarmDefinition) {
-  return new Date(alarm.updatedAt ?? alarm.scheduledFor ?? alarm.createdAt).getTime();
-}
-
-// Two one-time checkpoints at the same time on different dates are distinct.
-function getOneTimeWallDateKey(alarm: AlarmDefinition) {
-  if (alarm.repeatSchedule !== 'once' || !alarm.scheduledFor) {
-    return '';
-  }
-
-  const scheduledDate = new Date(alarm.scheduledFor);
-
-  if (Number.isNaN(scheduledDate.getTime())) {
-    return '';
-  }
-
-  const { year, month, day } = getZonedParts(scheduledDate, alarm.timezone);
-  return `${year}-${month}-${day}`;
-}
-
-function getAlarmSemanticKey(alarm: AlarmDefinition) {
-  return [
-    alarm.label.trim().toLowerCase(),
-    alarm.expectedQrPayload.trim(),
-    alarm.hour,
-    alarm.minute,
-    getRepeatRuleKey(getRepeatRule(alarm)),
-    getOneTimeWallDateKey(alarm),
-  ].join('::');
-}
-
-function mergeAlarmDefinition(existing: AlarmDefinition, incoming: AlarmDefinition) {
-  if (getAlarmUpdatedTimestamp(incoming) <= getAlarmUpdatedTimestamp(existing)) {
-    return existing;
-  }
-
-  return {
-    ...incoming,
-    id: existing.id,
-    clientId: existing.clientId ?? incoming.clientId ?? incoming.id,
-    createdAt: existing.createdAt,
-  };
-}
-
-function mergeAlarmDefinitions(
-  remoteAlarms: AlarmDefinition[],
-  localAlarms: AlarmDefinition[],
-  guestAlarms: AlarmDefinition[]
-) {
-  const mergedAlarms = [] as AlarmDefinition[];
-  const alarmIdMap = new Map<string, string>();
-  const dirtyAlarmIds = new Set<string>();
-  let importedAlarmCount = 0;
-  let mergedAlarmCount = 0;
-
-  const upsertAlarm = (alarm: AlarmDefinition, source: 'remote' | 'local' | 'guest') => {
-    const incomingAlarm = {
-      ...alarm,
-      clientId: alarm.clientId ?? alarm.id,
-      updatedAt: alarm.updatedAt ?? alarm.createdAt,
-    };
-    const semanticKey = getAlarmSemanticKey(incomingAlarm);
-    const existingIndex = mergedAlarms.findIndex(
-      (candidate) =>
-        candidate.id === incomingAlarm.id ||
-        candidate.clientId === incomingAlarm.clientId ||
-        getAlarmSemanticKey(candidate) === semanticKey
-    );
-
-    if (existingIndex === -1) {
-      mergedAlarms.push(incomingAlarm);
-      alarmIdMap.set(alarm.id, incomingAlarm.id);
-
-      if (source !== 'remote') {
-        dirtyAlarmIds.add(incomingAlarm.id);
-      }
-
-      if (source === 'guest') {
-        importedAlarmCount += 1;
-      }
-
-      return;
-    }
-
-    const existingAlarm = mergedAlarms[existingIndex];
-    const nextAlarm = mergeAlarmDefinition(existingAlarm, incomingAlarm);
-    mergedAlarms[existingIndex] = nextAlarm;
-
-    if (source !== 'remote' && nextAlarm !== existingAlarm) {
-      dirtyAlarmIds.add(nextAlarm.id);
-    }
-
-    if (source !== 'remote') {
-      alarmIdMap.set(alarm.id, nextAlarm.id);
-    }
-
-    if (source === 'guest') {
-      mergedAlarmCount += 1;
-    }
-  };
-
-  remoteAlarms.forEach((alarm) => upsertAlarm(alarm, 'remote'));
-  localAlarms.forEach((alarm) => upsertAlarm(alarm, 'local'));
-  guestAlarms.forEach((alarm) => upsertAlarm(alarm, 'guest'));
-
-  return {
-    alarms: sortAlarms(mergedAlarms),
-    alarmIdMap,
-    dirtyAlarmIds,
-    importedAlarmCount,
-    mergedAlarmCount,
   };
 }
 
@@ -1644,7 +1531,7 @@ async function hydrateAlarmRuntimeForCurrentUserUncached() {
   let nextRuntimeStore = await flushPendingAlarmSync(localState.store, localState.runtimeStore);
 
   try {
-    const [remoteAlarms, remoteProgress, rawGuestState, guestMigrationState] = await Promise.all([
+    const [listedRemoteAlarms, remoteProgress, rawGuestState, guestMigrationState] = await Promise.all([
       listMyRemoteAlarms(),
       getMyAccountProgressState().catch(() => null),
       activeScope === GUEST_STORAGE_SCOPE
@@ -1655,6 +1542,9 @@ async function hydrateAlarmRuntimeForCurrentUserUncached() {
         : readLocalAlarmStateForScope(GUEST_STORAGE_SCOPE),
       activeScope === GUEST_STORAGE_SCOPE ? Promise.resolve(null) : readGuestMigrationStateForScope(activeScope),
     ]);
+    // A delete that has not reached the account yet must not bring the checkpoint back here.
+    const pendingDeletes = new Set(nextRuntimeStore.pendingDeletes);
+    const remoteAlarms = listedRemoteAlarms.filter((alarm) => !pendingDeletes.has(alarm.id));
     const guestFingerprint = getGuestStoreFingerprint(rawGuestState.store);
     const shouldMigrateGuestState =
       activeScope !== GUEST_STORAGE_SCOPE &&
@@ -1669,7 +1559,8 @@ async function hydrateAlarmRuntimeForCurrentUserUncached() {
     const mergedAlarmState = mergeAlarmDefinitions(
       remoteAlarms,
       localState.store.alarms,
-      guestState.store.alarms
+      guestState.store.alarms,
+      new Set(nextRuntimeStore.uploadedAlarmIds)
     );
     const knownAlarmIds = new Set(mergedAlarmState.alarms.map((alarm) => alarm.id));
     nextRuntimeStore = mergeRuntimeStoresForMergedAlarms(
@@ -1679,22 +1570,19 @@ async function hydrateAlarmRuntimeForCurrentUserUncached() {
       knownAlarmIds,
       mergedAlarmState.dirtyAlarmIds
     );
-
-    let syncedRemoteAlarms = remoteAlarms;
+    nextRuntimeStore = { ...nextRuntimeStore, uploadedAlarmIds: remoteAlarms.map((alarm) => alarm.id) };
 
     if (mergedAlarmState.dirtyAlarmIds.size > 0) {
       try {
-        syncedRemoteAlarms = await upsertMyRemoteAlarms(
+        const uploadedAlarms = await upsertMyRemoteAlarms(
           mergedAlarmState.alarms
             .filter((alarm) => mergedAlarmState.dirtyAlarmIds.has(alarm.id))
             .map(stripAlarmRuntimeMetadata)
         );
-        nextRuntimeStore = {
-          ...nextRuntimeStore,
-          pendingUpserts: nextRuntimeStore.pendingUpserts.filter(
-            (alarmId) => !syncedRemoteAlarms.some((alarm) => alarm.id === alarmId)
-          ),
-        };
+        nextRuntimeStore = markAlarmsUploaded(
+          nextRuntimeStore,
+          uploadedAlarms.map((alarm) => alarm.id)
+        );
       } catch {
         // Keep merged local data visible and mark account-scope writes as unsynced for retry.
       }
@@ -1708,7 +1596,7 @@ async function hydrateAlarmRuntimeForCurrentUserUncached() {
     );
     const mergedStore = withStreakTotals({
       ...localState.store,
-      alarms: mergedAlarmState.alarms,
+      alarms: sortAlarms(mergedAlarmState.alarms),
       lifetimeAlarmCreations: Math.max(
         localState.store.lifetimeAlarmCreations,
         guestState.store.lifetimeAlarmCreations,
@@ -1912,11 +1800,8 @@ export async function saveNewAlarm(alarm: Alarm) {
 
   if (shouldSyncRemoteAlarms()) {
     try {
-      await upsertMyRemoteAlarm(stripAlarmRuntimeMetadata(alarmToSave));
-      nextRuntimeStore = {
-        ...nextRuntimeStore,
-        pendingUpserts: nextRuntimeStore.pendingUpserts.filter((candidate) => candidate !== alarmToSave.id),
-      };
+      await upsertMyRemoteAlarms([stripAlarmRuntimeMetadata(alarmToSave)]);
+      nextRuntimeStore = markAlarmsUploaded(nextRuntimeStore, [alarmToSave.id]);
       await writeRuntimeStore(nextRuntimeStore);
     } catch {
       // Keep the checkpoint cached locally and retry its remote write later.
@@ -1979,11 +1864,8 @@ export async function updateAlarm(updatedAlarm: Alarm) {
 
   if (shouldSyncRemoteAlarms()) {
     try {
-      await upsertMyRemoteAlarm(stripAlarmRuntimeMetadata(alarmToSave));
-      nextRuntimeStore = {
-        ...nextRuntimeStore,
-        pendingUpserts: nextRuntimeStore.pendingUpserts.filter((candidate) => candidate !== alarmToSave.id),
-      };
+      await upsertMyRemoteAlarms([stripAlarmRuntimeMetadata(alarmToSave)], nextRuntimeStore.uploadedAlarmIds);
+      nextRuntimeStore = markAlarmsUploaded(nextRuntimeStore, [alarmToSave.id]);
       await writeRuntimeStore(nextRuntimeStore);
     } catch {
       // Keep the update queued for the next hydration pass.
@@ -2086,6 +1968,7 @@ export async function deleteAlarm(id: string) {
       Object.entries(runtimeStore.alarms).filter(([alarmId]) => alarmId !== id)
     ),
     pendingUpserts: runtimeStore.pendingUpserts.filter((candidate) => candidate !== id),
+    uploadedAlarmIds: runtimeStore.uploadedAlarmIds.filter((candidate) => candidate !== id),
     pendingDeletes: shouldSyncRemoteAlarms()
       ? [...new Set([...runtimeStore.pendingDeletes, id])]
       : runtimeStore.pendingDeletes,
@@ -2169,11 +2052,8 @@ export async function resolveAlarm(
 
   if (shouldSyncRemoteAlarms()) {
     try {
-      await upsertMyRemoteAlarm(stripAlarmRuntimeMetadata(updatedAlarm));
-      nextRuntimeStore = {
-        ...nextRuntimeStore,
-        pendingUpserts: nextRuntimeStore.pendingUpserts.filter((candidate) => candidate !== updatedAlarm.id),
-      };
+      await upsertMyRemoteAlarms([stripAlarmRuntimeMetadata(updatedAlarm)], nextRuntimeStore.uploadedAlarmIds);
+      nextRuntimeStore = markAlarmsUploaded(nextRuntimeStore, [updatedAlarm.id]);
       await writeRuntimeStore(nextRuntimeStore);
     } catch {
       // Keep the remote alarm state dirty while the local alarm flow continues.

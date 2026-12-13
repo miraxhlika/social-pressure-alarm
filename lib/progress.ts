@@ -1,15 +1,16 @@
-import { getUseCaseLabel } from '@/lib/checkpoint-templates';
+import { getUseCaseLabel } from './checkpoint-templates';
 import {
+  getCountedMisses,
   getFailureOccurrenceTimestamp,
   getSuccessOccurrenceTimestamp,
-} from '@/lib/alarm-history';
-import { getStreaksByCheckpoint } from '@/lib/checkpoint-streak';
+} from './alarm-history';
+import { getStreaksByCheckpoint } from './checkpoint-streak';
 import {
   GRACE_PASS_STREAK_INTERVAL,
   MAX_BANKED_GRACE_PASSES,
   normalizeGracePassCount,
-} from '@/lib/grace-pass';
-import { AlarmOutcome, AlarmStore, SuccessHistoryEntry, UseCaseType } from '@/types/alarm';
+} from './grace-pass';
+import type { AlarmOutcome, AlarmStore, SuccessHistoryEntry, UseCaseType } from '../types/alarm';
 
 const WEEK_IN_MS = 7 * 24 * 60 * 60 * 1000;
 
@@ -72,13 +73,17 @@ export type UseCaseReliability = {
   lastResolvedAt: string | null;
 };
 
-export type WeeklyReview = {
-  title: string;
-  body: string;
+/** A span of time, start included and end not. */
+export type ProgressPeriod = {
+  start: Date;
+  end: Date;
+};
+
+export type PeriodReliability = {
+  stats: WeeklyCompletionStats;
+  useCases: UseCaseReliability[];
   strongestUseCase: UseCaseReliability | null;
   recoveryUseCase: UseCaseReliability | null;
-  speedLabel: string;
-  speedBody: string;
 };
 
 export type MilestoneProgress = {
@@ -93,7 +98,7 @@ export {
   getGracePassRecovery,
   spendGracePass,
   type GracePassRecovery,
-} from '@/lib/grace-pass';
+} from './grace-pass';
 
 export type GracePassStatus = {
   banked: number;
@@ -127,8 +132,6 @@ export type ProgressSummary = {
   nextStreakMilestone: (typeof STREAK_MILESTONES)[number] | null;
   milestoneProgress: MilestoneProgress;
   weeklyStats: WeeklyCompletionStats;
-  useCaseReliability: UseCaseReliability[];
-  weeklyReview: WeeklyReview;
   activeBadges: ProgressBadge[];
   recentWins: SuccessHistoryEntry[];
   latestSuccess: SuccessHistoryEntry | null;
@@ -167,11 +170,10 @@ function getUseCaseTypeForAlarm(useCaseTypesByAlarmId: Map<string, UseCaseType>,
   return useCaseTypesByAlarmId.get(alarmId) ?? 'custom';
 }
 
-function getWeeklyAttemptRecords(store: AlarmStore, now = Date.now()): AttemptRecord[] {
-  const windowStart = now - WEEK_IN_MS;
+function getAttemptRecords(store: AlarmStore, isInPeriod: (occurredAt: number) => boolean): AttemptRecord[] {
   const useCaseTypesByAlarmId = getUseCaseTypesByAlarmId(store);
   const successAttempts = store.successHistory
-    .filter((entry) => new Date(getSuccessOccurrenceTimestamp(entry)).getTime() >= windowStart)
+    .filter((entry) => isInPeriod(new Date(getSuccessOccurrenceTimestamp(entry)).getTime()))
     .map<AttemptRecord>((entry) => ({
       alarmId: entry.alarmId,
       label: entry.label,
@@ -181,8 +183,8 @@ function getWeeklyAttemptRecords(store: AlarmStore, now = Date.now()): AttemptRe
       gracePeriodSeconds: entry.gracePeriodSeconds,
       useCaseType: getUseCaseTypeForAlarm(useCaseTypesByAlarmId, entry.alarmId),
     }));
-  const failureAttempts = store.failureHistory
-    .filter((entry) => new Date(getFailureOccurrenceTimestamp(entry)).getTime() >= windowStart)
+  const failureAttempts = getCountedMisses(store.failureHistory)
+    .filter((entry) => isInPeriod(new Date(getFailureOccurrenceTimestamp(entry)).getTime()))
     .map<AttemptRecord>((entry) => ({
       alarmId: entry.alarmId,
       label: entry.label,
@@ -196,6 +198,10 @@ function getWeeklyAttemptRecords(store: AlarmStore, now = Date.now()): AttemptRe
   return [...successAttempts, ...failureAttempts].sort(
     (left, right) => new Date(right.resolvedAt).getTime() - new Date(left.resolvedAt).getTime()
   );
+}
+
+function getWeeklyAttemptRecords(store: AlarmStore, now: number) {
+  return getAttemptRecords(store, (occurredAt) => occurredAt >= now - WEEK_IN_MS);
 }
 
 function buildWeeklyCompletionStats(attempts: AttemptRecord[]): WeeklyCompletionStats {
@@ -324,10 +330,6 @@ function buildUseCaseReliability(attempts: AttemptRecord[]): UseCaseReliability[
     });
 }
 
-export function getUseCaseReliability(store: AlarmStore, now = Date.now()): UseCaseReliability[] {
-  return buildUseCaseReliability(getWeeklyAttemptRecords(store, now));
-}
-
 function getStrongestUseCase(useCaseReliability: UseCaseReliability[]) {
   return (
     [...useCaseReliability]
@@ -364,90 +366,23 @@ function getRecoveryUseCase(useCaseReliability: UseCaseReliability[]) {
   );
 }
 
-function buildWeeklyReview(
-  weeklyStats: WeeklyCompletionStats,
-  useCaseReliability: UseCaseReliability[]
-): WeeklyReview {
-  const strongestUseCase = getStrongestUseCase(useCaseReliability);
-  const recoveryUseCase = getRecoveryUseCase(useCaseReliability);
-
-  if (weeklyStats.attempts === 0) {
-    return {
-      title: 'No weekly review yet',
-      body: 'Your first live clear or miss will turn this into a weekly review instead of a setup placeholder.',
-      strongestUseCase: null,
-      recoveryUseCase: null,
-      speedLabel: 'No clear-time baseline yet',
-      speedBody: 'Once a checkpoint clears, the app will show how fast you checked in.',
-    };
-  }
-
-  const speedLabel =
-    weeklyStats.averageTimeToClearSeconds === null
-      ? 'No clear-time baseline yet'
-      : `Average clear in ${weeklyStats.averageTimeToClearSeconds}s`;
-  const speedBody =
-    weeklyStats.fastestClearSeconds === null
-      ? 'Clear-time context appears once a successful run is logged.'
-      : `Fastest clear this week: ${weeklyStats.fastestClearSeconds}s.`;
-
-  if (weeklyStats.completionRate >= 90 && weeklyStats.attempts >= 3) {
-    return {
-      title: strongestUseCase ? `${strongestUseCase.label} is holding` : 'Your system held this week',
-      body: recoveryUseCase
-        ? `${weeklyStats.completionRate}% reliable overall. ${strongestUseCase?.label ?? 'Your routine'} led the week, and ${recoveryUseCase.label} is the only setup worth tightening next.`
-        : `${weeklyStats.completionRate}% reliable overall with no routine slipping hard enough to demand a reset.`,
-      strongestUseCase,
-      recoveryUseCase,
-      speedLabel,
-      speedBody,
-    };
-  }
-
-  if (weeklyStats.completionRate >= 70) {
-    return {
-      title: strongestUseCase ? `${strongestUseCase.label} stayed reliable` : 'Mostly reliable this week',
-      body: recoveryUseCase
-        ? `${weeklyStats.completionRate}% reliable overall. ${recoveryUseCase.label} caused ${recoveryUseCase.failures} miss${
-            recoveryUseCase.failures === 1 ? '' : 'es'
-          }, so adjust that setup before the next cycle.`
-        : `${weeklyStats.completionRate}% reliable overall. Keep the current setups and add repetition before making bigger changes.`,
-      strongestUseCase,
-      recoveryUseCase,
-      speedLabel,
-      speedBody,
-    };
-  }
-
-  if (recoveryUseCase) {
-    return {
-      title: `${recoveryUseCase.label} needs tightening`,
-      body: `${weeklyStats.completionRate}% reliable overall. ${recoveryUseCase.label} accounted for ${recoveryUseCase.failures} miss${
-        recoveryUseCase.failures === 1 ? '' : 'es'
-      }, so change the timing or reach window before the next run.`,
-      strongestUseCase,
-      recoveryUseCase,
-      speedLabel,
-      speedBody,
-    };
-  }
+/**
+ * Everything Progress says about the selected period. The rate, the categories and the insight all
+ * come from the same attempts, so they cannot disagree.
+ */
+export function getPeriodReliability(store: AlarmStore, period: ProgressPeriod): PeriodReliability {
+  const attempts = getAttemptRecords(
+    store,
+    (occurredAt) => occurredAt >= period.start.getTime() && occurredAt < period.end.getTime()
+  );
+  const useCases = buildUseCaseReliability(attempts);
 
   return {
-    title: 'This week needs a sturdier setup',
-    body: `${weeklyStats.completionRate}% reliable overall. Keep one commitment simple, reachable, and repeatable until the baseline improves.`,
-    strongestUseCase,
-    recoveryUseCase: null,
-    speedLabel,
-    speedBody,
+    stats: buildWeeklyCompletionStats(attempts),
+    useCases,
+    strongestUseCase: getStrongestUseCase(useCases),
+    recoveryUseCase: getRecoveryUseCase(useCases),
   };
-}
-
-export function getWeeklyReview(store: AlarmStore, now = Date.now()): WeeklyReview {
-  const attempts = getWeeklyAttemptRecords(store, now);
-  const weeklyStats = buildWeeklyCompletionStats(attempts);
-  const useCaseReliability = buildUseCaseReliability(attempts);
-
-  return buildWeeklyReview(weeklyStats, useCaseReliability);
 }
 
 export function getProgressSummary(store: AlarmStore, now = Date.now()): ProgressSummary {
@@ -459,8 +394,6 @@ export function getProgressSummary(store: AlarmStore, now = Date.now()): Progres
   const milestoneProgress = getMilestoneProgress(store.currentStreak);
   const weeklyAttempts = getWeeklyAttemptRecords(store, now);
   const weeklyStats = buildWeeklyCompletionStats(weeklyAttempts);
-  const useCaseReliability = buildUseCaseReliability(weeklyAttempts);
-  const weeklyReview = buildWeeklyReview(weeklyStats, useCaseReliability);
 
   return {
     checkpointTitle: getTitleForScore(store.longestStreak),
@@ -468,8 +401,6 @@ export function getProgressSummary(store: AlarmStore, now = Date.now()): Progres
     nextStreakMilestone,
     milestoneProgress,
     weeklyStats,
-    useCaseReliability,
-    weeklyReview,
     activeBadges: buildProgressBadges(store, weeklyStats),
     recentWins: store.successHistory.slice(0, 3),
     latestSuccess: store.successHistory[0] ?? null,

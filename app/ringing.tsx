@@ -70,6 +70,7 @@ import {
 import { getRepeatRule } from '@/lib/alarm-schedule';
 import { trackAnalyticsEvent } from '@/lib/analytics';
 import { getCheckpointLiveCopy, getCheckpointTemplate } from '@/lib/checkpoint-templates';
+import { readCheckedItemIds, saveCheckedItemIds } from '@/lib/checklist-progress';
 import { haptics } from '@/lib/haptics';
 import { endCheckpointActivity, startOrUpdateCheckpointActivity } from '@/lib/live-activity';
 import {
@@ -855,6 +856,9 @@ export default function RingingScreen() {
   const validScanInFlightRef = useRef(false);
   const criticalHapticFiredRef = useRef(false);
   const hasAutoOpenedScannerRef = useRef(false);
+  const restoredItemIdsRef = useRef<string[]>([]);
+  // Read by the tap handler, so quick taps build on each other before the screen redraws.
+  const checkedItemIdsRef = useRef<Set<string>>(new Set());
 
   const checklistBadgeScale = useSharedValue(1);
   const prevChecklistCompleteRef = useRef(false);
@@ -882,7 +886,11 @@ export default function RingingScreen() {
     const loadAlarm = async () => {
       if (!params.alarmId) return null;
       await hydrateAlarmRuntimeForCurrentUser().catch(() => null);
-      return getAlarmById(params.alarmId);
+      const result = await getAlarmById(params.alarmId);
+      const itemIds = result ? await readCheckedItemIds(result).catch(() => []) : [];
+      // Applied with the rest of the screen's reset, once this checkpoint is on screen.
+      if (mounted) restoredItemIdsRef.current = itemIds;
+      return result;
     };
     void loadAlarm()
       .then((result) => {
@@ -924,7 +932,8 @@ export default function RingingScreen() {
     setScanError('');
     setIsScannerVisible(false);
     setIsTorchEnabled(false);
-    setCheckedItemIds(new Set());
+    checkedItemIdsRef.current = new Set(restoredItemIdsRef.current);
+    setCheckedItemIds(checkedItemIdsRef.current);
     setShowHoldHint(false);
     setIsHolding(false);
     setHoldResetKey((k) => k + 1);
@@ -997,28 +1006,29 @@ export default function RingingScreen() {
 
   const toggleChecklistItem = useCallback(
     (itemId: string) => {
-      setCheckedItemIds((currentIds) => {
-        const nextIds = new Set(currentIds);
-        const wasChecked = nextIds.has(itemId);
+      const nextIds = new Set(checkedItemIdsRef.current);
 
-        if (wasChecked) {
-          nextIds.delete(itemId);
-          haptics.selection();
+      if (nextIds.delete(itemId)) {
+        haptics.selection();
+      } else {
+        nextIds.add(itemId);
+
+        if (checklistItems.length > 0 && nextIds.size === checklistItems.length) {
+          haptics.medium();
         } else {
-          nextIds.add(itemId);
-          const unlockedCompletion =
-            checklistItems.length > 0 && nextIds.size === checklistItems.length;
-          if (unlockedCompletion) {
-            haptics.medium();
-          } else {
-            haptics.selection();
-          }
+          haptics.selection();
         }
+      }
 
-        return nextIds;
-      });
+      checkedItemIdsRef.current = nextIds;
+      setCheckedItemIds(nextIds);
+
+      // Saved from the tap itself: snoozing right after it closes the screen before the next redraw.
+      if (alarm) {
+        void saveCheckedItemIds(alarm, [...nextIds]);
+      }
     },
-    [checklistItems.length]
+    [alarm, checklistItems.length]
   );
 
   useEffect(() => {

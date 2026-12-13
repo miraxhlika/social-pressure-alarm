@@ -31,6 +31,7 @@ import {
 } from '@/constants/theme';
 import { useColorScheme } from '@/hooks/use-color-scheme';
 import {
+  getCountedMisses,
   getFailureOccurrenceTimestamp,
   getSuccessOccurrenceTimestamp,
 } from '@/lib/alarm-history';
@@ -107,6 +108,7 @@ function getTodayProgress(
   const failuresToday = failureHistory.filter((entry) =>
     isSameLocalDay(getFailureOccurrenceTimestamp(entry))
   );
+  const countedMissesToday = getCountedMisses(failuresToday).length;
   const resolvedAlarmIds = new Set([
     ...successesToday.map((entry) => entry.alarmId),
     ...failuresToday.map((entry) => entry.alarmId),
@@ -121,8 +123,8 @@ function getTodayProgress(
 
   return {
     completedToday: successesToday.length,
-    failuresToday: failuresToday.length,
-    totalToday: Math.max(1, successesToday.length + failuresToday.length + pendingToday.length),
+    failuresToday: countedMissesToday,
+    totalToday: Math.max(1, successesToday.length + countedMissesToday + pendingToday.length),
   };
 }
 
