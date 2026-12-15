@@ -38,8 +38,9 @@ import { AppButton } from '@/components/ui/app-button';
 import { AppIconButton } from '@/components/ui/app-icon-button';
 import { AppInput } from '@/components/ui/app-input';
 import { AppScreen } from '@/components/ui/app-screen';
+import { MadeCodeImage } from '@/components/ui/made-code-image';
 import { StatusPill } from '@/components/ui/status-pill';
-import { TimePickerSheet } from '@/components/ui/time-picker-sheet';
+import { DateTimeSheet } from '@/components/ui/date-time-sheet';
 import {
   FlowFooterButton,
   FlowIconBadge,
@@ -74,6 +75,8 @@ import {
   getRepeatRuleDays,
 } from '@/lib/alarm-schedule';
 import { createChecklistItemId, normalizeChecklistItems } from '@/lib/checkpoint-completion';
+import { createMadeCode, printSticker, shareSticker } from '@/lib/code-sticker';
+import { isMadeCode } from '@/lib/code-sticker-plan';
 import { getExactAlarmAccessState } from '@/lib/exact-alarm-access';
 import { haptics } from '@/lib/haptics';
 import {
@@ -126,7 +129,7 @@ import {
 } from '@/types/alarm';
 
 const SCAN_DEDUPE_WINDOW_MS = 3000;
-type LinkMode = 'scanQr' | 'scanBarcode' | 'saved';
+type LinkMode = 'scanQr' | 'scanBarcode' | 'saved' | 'make';
 type ScannerPurpose = 'link' | 'test';
 type ExpandedField =
   | 'name'
@@ -332,6 +335,8 @@ function getLinkModeLabel(linkMode: LinkMode) {
       return 'Scanned barcode';
     case 'saved':
       return 'Saved code';
+    case 'make':
+      return 'Made here';
     default:
       return 'Scanned QR';
   }
@@ -1000,6 +1005,52 @@ export default function CreateAlarmScreen() {
       expectedQrPayload: undefined,
     }));
   }, []);
+
+  const handleMakeCode = useCallback(() => {
+    setLinkMode('make');
+    setIsScannerVisible(false);
+    setScannerPurpose('link');
+    setScannerMessage('');
+    lastScannedPayloadRef.current = null;
+
+    // Making another would leave an already printed sticker useless.
+    if (isMadeCode(expectedQrPayload)) {
+      return;
+    }
+
+    haptics.success();
+    setExpectedQrPayload(createMadeCode());
+    setProofCodeCapturedAt(new Date().toISOString());
+    setProofCodeVerifiedAt(null);
+    setSelectedSavedCodePresetId(null);
+    setErrors((currentErrors) => ({
+      ...currentErrors,
+      expectedQrPayload: undefined,
+    }));
+  }, [expectedQrPayload]);
+
+  const stickerLabel = placeObject.trim() || label.trim() || 'Checkpoint';
+  const [isPreparingSticker, setIsPreparingSticker] = useState(false);
+
+  const handleSticker = useCallback(
+    async (action: 'print' | 'share') => {
+      setIsPreparingSticker(true);
+
+      try {
+        await (action === 'print' ? printSticker : shareSticker)(expectedQrPayload.trim(), stickerLabel);
+      } catch {
+        haptics.error();
+        void alert({
+          title: action === 'print' ? 'Unable to print' : 'Unable to share',
+          description: 'The sticker could not be prepared. Your code is still linked to this checkpoint.',
+          tone: 'warning',
+        });
+      } finally {
+        setIsPreparingSticker(false);
+      }
+    },
+    [alert, expectedQrPayload, stickerLabel]
+  );
 
   const handleOpenTestScanner = useCallback(async () => {
     if (!expectedQrPayload.trim()) {
@@ -1711,7 +1762,11 @@ export default function CreateAlarmScreen() {
           onBarcodeScanned={handleBarcodeScanned}
           onCameraFallbackAction={handleCameraFallbackAction}
           onClearCode={handleClearProofCode}
+          isPreparingSticker={isPreparingSticker}
           onHideScanner={() => setIsScannerVisible(false)}
+          onMakeCode={handleMakeCode}
+          onSticker={(action) => void handleSticker(action)}
+          stickerLabel={stickerLabel}
           onOpenSavedCodes={handleOpenSavedCodes}
           onOpenScanner={handleOpenScanner}
           onOpenTestScanner={handleOpenTestScanner}
@@ -2124,7 +2179,9 @@ function CreateDetailsStep({
               <Text style={[styles.timeButtonAction, { color: colors.primary }]}>Change</Text>
             </Pressable>
             {Platform.OS === 'android' ? null : (
-              <TimePickerSheet
+              <DateTimeSheet
+                confirmLabel="Set time"
+                mode="time"
                 onClose={() => setIsTimePickerVisible(false)}
                 onConfirm={(nextTime) => {
                   setIsTimePickerVisible(false);
@@ -2433,6 +2490,7 @@ function LinkCodeStep({
   colors,
   error,
   expectedQrPayload,
+  isPreparingSticker,
   isScannerEnabled,
   isScannerVisible,
   linkMode,
@@ -2442,9 +2500,11 @@ function LinkCodeStep({
   onCameraFallbackAction,
   onClearCode,
   onHideScanner,
+  onMakeCode,
   onOpenSavedCodes,
   onOpenScanner,
   onOpenTestScanner,
+  onSticker,
   onUseConfirmInstead,
   onUseSavedCode,
   permissionGranted,
@@ -2453,6 +2513,7 @@ function LinkCodeStep({
   scannerMessage,
   scannerPurpose,
   shouldShowCameraFallback,
+  stickerLabel,
 }: {
   cameraFallbackActionLabel: string;
   cameraFallbackTitle: string;
@@ -2467,7 +2528,11 @@ function LinkCodeStep({
   onBarcodeScanned: (result: BarcodeScanningResult) => void;
   onCameraFallbackAction: () => void;
   onClearCode: () => void;
+  isPreparingSticker: boolean;
   onHideScanner: () => void;
+  onMakeCode: () => void;
+  onSticker: (action: 'print' | 'share') => void;
+  stickerLabel: string;
   onOpenSavedCodes: () => void;
   onOpenScanner: (mode: Extract<LinkMode, 'scanQr' | 'scanBarcode'>) => void;
   onOpenTestScanner: () => void;
@@ -2485,6 +2550,7 @@ function LinkCodeStep({
     scannerPurpose === 'test' || linkMode === 'scanBarcode' ? PROOF_CODE_BARCODE_TYPES : QR_BARCODE_TYPES;
   const cameraScannerKey = `${scannerPurpose}:${linkMode}`;
   const selectedSavedCodePreset = savedCodePresets.find((preset) => preset.id === selectedSavedCodePresetId) ?? null;
+  const isMade = isMadeCode(expectedQrPayload);
 
   useEffect(() => {
     if (!isScannerVisible) {
@@ -2512,6 +2578,12 @@ function LinkCodeStep({
           label="Use saved code"
           onPress={onOpenSavedCodes}
           selected={linkMode === 'saved'}
+        />
+        <LinkModeTile
+          glyph="print-outline"
+          label="Make a code"
+          onPress={onMakeCode}
+          selected={linkMode === 'make'}
         />
       </View>
 
@@ -2621,13 +2693,20 @@ function LinkCodeStep({
                 variant="danger"
               />
             </View>
-            <View style={[styles.linkedCodeIcon, { backgroundColor: colors.panelMuted }]}>
-              <Ionicons
-                color={colors.text}
-                name={linkMode === 'scanBarcode' ? 'barcode-outline' : 'qr-code-outline'}
-                size={44}
-              />
-            </View>
+            {isMade ? (
+              <>
+                <MadeCodeImage payload={expectedQrPayload.trim()} />
+                <Text style={[TextPresets.label, styles.stickerLabel, { color: colors.text }]}>{stickerLabel}</Text>
+              </>
+            ) : (
+              <View style={[styles.linkedCodeIcon, { backgroundColor: colors.panelMuted }]}>
+                <Ionicons
+                  color={colors.text}
+                  name={linkMode === 'scanBarcode' ? 'barcode-outline' : 'qr-code-outline'}
+                  size={44}
+                />
+              </View>
+            )}
             <Text style={[styles.codeId, { color: colors.text }]}>ID: {buildSavedCodeId(expectedQrPayload)}</Text>
             <Text style={[styles.codeTimestamp, { color: colors.textSoft }]}>
               {selectedSavedCodePreset
@@ -2641,13 +2720,37 @@ function LinkCodeStep({
                   })}`
                 : getLinkModeLabel(linkMode)}
             </Text>
+            {isMade ? (
+              <>
+                <View style={styles.stickerActions}>
+                  <AppButton
+                    disabled={isPreparingSticker}
+                    icon="print-outline"
+                    label="Print sticker"
+                    onPress={() => onSticker('print')}
+                    size="compact"
+                  />
+                  <AppButton
+                    disabled={isPreparingSticker}
+                    icon="share-outline"
+                    label="Share"
+                    onPress={() => onSticker('share')}
+                    size="compact"
+                    variant="secondary"
+                  />
+                </View>
+                <Text style={[TextPresets.body, styles.smallBody, styles.stickerLabel, { color: colors.textSoft }]}>
+                  Stick it where the routine happens. A photo of it would scan too, so it only helps if you go to it.
+                </Text>
+              </>
+            ) : null}
           </View>
         ) : (
           <View style={[styles.emptyCodePreview, { borderColor: colors.line }]}>
             <FlowIconBadge icon="qr-code-outline" tone="muted" />
             <Text style={[TextPresets.label, { color: colors.text }]}>No code linked yet</Text>
             <Text style={[TextPresets.body, styles.smallBody, { color: colors.textSoft }]}>
-              Scan a QR code, scan a barcode, or choose a saved code to link proof.
+              Scan a code, choose a saved one, or make your own to print.
             </Text>
             {error ? <Text style={[styles.errorText, { color: colors.danger }]}>{error}</Text> : null}
           </View>
@@ -2655,8 +2758,8 @@ function LinkCodeStep({
         {!expectedQrPayload ? (
           <>
             <Text style={[TextPresets.body, styles.smallBody, { color: colors.textSoft }]}>
-              No code nearby? Any barcode works, like the one on your toothpaste. Or use Confirm now and add a
-              code later.
+              No code nearby? Any barcode works, like the one on your toothpaste. You can also make a code to print,
+              or use Confirm now and add one later.
             </Text>
             <AppButton
               icon="checkmark-done-outline"
@@ -3807,8 +3910,8 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     borderRadius: 10,
     borderWidth: 1,
-    flex: 1,
-    flexBasis: 96,
+    flexBasis: '47%',
+    flexGrow: 1,
     gap: 7,
     justifyContent: 'center',
     minHeight: 84,
@@ -3870,6 +3973,16 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     gap: Spacing.sm,
     padding: Spacing.lg,
+  },
+  stickerLabel: {
+    textAlign: 'center',
+  },
+  stickerActions: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 8,
+    justifyContent: 'center',
+    marginTop: 4,
   },
   linkedCodeIcon: {
     alignItems: 'center',

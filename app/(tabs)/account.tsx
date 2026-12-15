@@ -20,6 +20,7 @@ import { disclosureCloseTiming, disclosureOpenTiming } from '@/constants/motion'
 import { Fonts, Radius, Spacing, TextPresets, Type, getAppColors } from '@/constants/theme';
 import { useColorScheme } from '@/hooks/use-color-scheme';
 import { readAlarmStore, readLocalAlarmStore, resetAlarmStore } from '@/lib/alarms';
+import { clearDayOffRecords } from '@/lib/day-off';
 import {
   ExactAlarmAccessState,
   getExactAlarmAccessState,
@@ -33,6 +34,7 @@ import {
   saveLiveActivityPreference,
   syncCheckpointLiveActivity,
 } from '@/lib/live-activity';
+import { clearMissReasons } from '@/lib/miss-reasons';
 import {
   DEFAULT_NOTIFICATION_PREFERENCES,
   NotificationPermissionState,
@@ -541,7 +543,7 @@ export default function AccountScreen() {
       if (user) {
         await clearMyRemoteCheckpointData();
       }
-      await Promise.all([resetAlarmStore(), resetSocialSyncState()]);
+      await Promise.all([resetAlarmStore(), resetSocialSyncState(), clearDayOffRecords(), clearMissReasons()]);
       await loadReminderSettings();
       haptics.success();
       setDataFeedback({

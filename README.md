@@ -55,6 +55,7 @@ While a checkpoint is ringing, or within 15 minutes of ringing while the app is 
 
 - `targets/checkpoint-live-activity/` holds the widget extension (SwiftUI). [`@bacons/apple-targets`](https://github.com/EvanBacon/expo-apple-targets) generates it into `ios/` during prebuild, with the bundle id `com.miraxhlika.socialpressurealarm.liveactivity`.
 - `modules/checkpoint-live-activity/` is a local Expo module that wraps ActivityKit for the app.
+- `modules/checkpoint-done-taps/` is a local Expo module that saves a "Done" tap on a reminder before JavaScript starts. `lib/lock-screen-done.ts` turns it into a clear, so it works with the app closed. Builds without the module open the app instead.
 - `lib/live-activity.ts` is the JS bridge. It does nothing on Android, on web, in Expo Go, on iOS below 16.2, or when Live Activities are turned off in Settings (in the app or in iOS).
 - `CheckpointActivityAttributes.swift` exists in both native folders and the two copies must match. `npm run test:scheduling` fails if they don't.
 

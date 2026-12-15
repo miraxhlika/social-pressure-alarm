@@ -10,18 +10,21 @@ import {
   isOnRepeatDay,
   shiftWeekdayAndTime,
 } from '@/lib/alarm-schedule';
+import { getHeldDays, getHeldRuns } from '@/lib/held-reminders';
 import {
   getNotificationAlarmId,
   getNotificationIdsForAlarms,
   getOrphanedNotificationIds,
 } from '@/lib/notification-identity';
 import {
+  NOTIFICATION_ACTION_IDS,
   NOTIFICATION_CATEGORY_DEFINITIONS,
   NOTIFICATION_CATEGORY_IDS,
   getCheckpointInterruptionLevel,
   getCheckpointNotificationCategory,
   getCheckpointNotificationCategoryForKind,
 } from '@/lib/notification-categories';
+import { canRecordDoneInBackground } from '@/lib/lock-screen-done';
 import {
   getCheckpointNotificationCopy,
   getCheckpointReadinessNotificationCopy,
@@ -160,18 +163,22 @@ export async function configureNotificationsAsync() {
   }
 
   if (Platform.OS === 'ios' || Platform.OS === 'android') {
-    await Promise.all(
-      NOTIFICATION_CATEGORY_DEFINITIONS.map((category) =>
-        Notifications.setNotificationCategoryAsync(
-          category.identifier,
-          category.actions.map((action) => ({
-            identifier: action.identifier,
-            buttonTitle: action.buttonTitle,
-            options: { ...action.options },
-          }))
-        ).catch(() => null)
-      )
-    );
+    // One at a time: expo-notifications drops categories that are registered at the same moment,
+    // and a reminder without its category has no buttons.
+    for (const category of NOTIFICATION_CATEGORY_DEFINITIONS) {
+      await Notifications.setNotificationCategoryAsync(
+        category.identifier,
+        category.actions.map((action) => ({
+          identifier: action.identifier,
+          buttonTitle: action.buttonTitle,
+          options: {
+            opensAppToForeground:
+              action.options.opensAppToForeground ||
+              (action.identifier === NOTIFICATION_ACTION_IDS.MARK_DONE && !canRecordDoneInBackground()),
+          },
+        }))
+      ).catch(() => null);
+    }
   }
 }
 
@@ -398,7 +405,7 @@ function buildRecurringItems(
 ) {
   const rule = getRepeatRule(alarm);
 
-  if (rule === 'daily') {
+  if (rule === 'daily' && !weekdays) {
     return [
       createPlanItem(
         alarm,
@@ -447,7 +454,8 @@ function buildSingleRunItems(
   alarm: Alarm,
   preferences: NotificationPreferences,
   scheduledFor: Date,
-  primaryCopy: { title: string; body: string }
+  primaryCopy: { title: string; body: string },
+  options: { optional?: boolean; withLastCall?: boolean } = {}
 ) {
   const items = [
     createPlanItem(
@@ -461,10 +469,10 @@ function buildSingleRunItems(
         channelId: ALARM_CHANNEL_ID,
       },
       primaryCopy,
-      false
+      options.optional ?? false
     ),
   ];
-  const reminderDelaySeconds = preferences.urgencyRemindersEnabled
+  const reminderDelaySeconds = preferences.urgencyRemindersEnabled && options.withLastCall !== false
     ? getUrgencyReminderDelaySeconds(alarm.gracePeriodSeconds)
     : null;
 
@@ -505,6 +513,21 @@ export function buildAlarmNotificationPlan(
     return buildSingleRunItems(alarm, preferences, scheduledFor, titledPrimaryCopy);
   }
 
+  const rule = getRepeatRule(alarm);
+  const repeatWeekdays = getExpoRepeatWeekdays(alarm);
+  const heldInput = {
+    scheduledFor,
+    hour: alarm.hour,
+    minute: alarm.minute,
+    repeat: rule,
+    timezone: alarm.timezone,
+    now: new Date(),
+  };
+  // Undefined means no day is held, so a daily checkpoint keeps its single daily trigger.
+  const getRemindableWeekdays = (heldDays: readonly number[]) =>
+    heldDays.length === 0 ? undefined : repeatWeekdays.filter((weekday) => !heldDays.includes(weekday - 1));
+
+  const heldDays = getHeldDays(heldInput);
   const items = buildRecurringItems(
     alarm,
     preferences,
@@ -512,11 +535,22 @@ export function buildAlarmNotificationPlan(
     alarm.hour,
     alarm.minute,
     titledPrimaryCopy,
-    false
+    false,
+    getRemindableWeekdays(heldDays)
   );
 
-  if (!isOnRepeatDay(scheduledFor, getRepeatRule(alarm), alarm.timezone)) {
+  if (!isOnRepeatDay(scheduledFor, rule, alarm.timezone)) {
     items.push(...buildSingleRunItems(alarm, preferences, scheduledFor, titledPrimaryCopy));
+  }
+
+  for (const run of getHeldRuns(heldInput, heldDays)) {
+    const isNextRun = run.getTime() === scheduledFor.getTime();
+    items.push(
+      ...buildSingleRunItems(alarm, preferences, run, titledPrimaryCopy, {
+        optional: !isNextRun,
+        withLastCall: isNextRun,
+      })
+    );
   }
 
   const urgencyDelaySeconds = preferences.urgencyRemindersEnabled
@@ -529,12 +563,15 @@ export function buildAlarmNotificationPlan(
       alarm,
       alarm.gracePeriodSeconds - urgencyDelayMinutes * 60
     );
+    const urgencyWeekdays = getRemindableWeekdays(
+      getHeldDays(heldInput, (run) => new Date(run.getTime() + urgencyDelayMinutes * 60_000))
+    );
 
-    if (getRepeatRule(alarm) === 'daily') {
+    if (rule === 'daily' && !urgencyWeekdays) {
       const shifted = shiftWeekdayAndTime(1, alarm.hour, alarm.minute, urgencyDelayMinutes);
       items.push(...buildRecurringItems(alarm, preferences, 'urgency', shifted.hour, shifted.minute, urgencyCopy, true));
     } else {
-      for (const sourceWeekday of getExpoRepeatWeekdays(alarm)) {
+      for (const sourceWeekday of urgencyWeekdays ?? repeatWeekdays) {
         const shifted = shiftWeekdayAndTime(sourceWeekday, alarm.hour, alarm.minute, urgencyDelayMinutes);
         items.push(
           ...buildRecurringItems(
@@ -554,6 +591,7 @@ export function buildAlarmNotificationPlan(
 
   if (preferences.eveningReadinessRemindersEnabled && scheduledFor.getHours() < 12) {
     const readinessCopy = getCheckpointReadinessNotificationCopy(alarm);
+    const readinessWeekdays = getRemindableWeekdays(getHeldDays(heldInput, getEveningReadinessDate));
     items.push(
       ...buildRecurringItems(
         alarm,
@@ -564,9 +602,9 @@ export function buildAlarmNotificationPlan(
         readinessCopy,
         true,
         // The evening before each repeat day; daily alarms keep a single daily trigger.
-        getRepeatRule(alarm) === 'daily'
+        rule === 'daily' && !readinessWeekdays
           ? undefined
-          : getExpoRepeatWeekdays(alarm).map((weekday) => ((weekday + 5) % 7) + 1)
+          : (readinessWeekdays ?? repeatWeekdays).map((weekday) => ((weekday + 5) % 7) + 1)
       )
     );
   }

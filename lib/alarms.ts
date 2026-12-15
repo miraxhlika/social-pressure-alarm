@@ -16,6 +16,7 @@ import {
 import {
   getFailureOccurrenceTimestamp,
   getSuccessOccurrenceTimestamp,
+  wasClearedEarly,
 } from '@/lib/alarm-history';
 import { mergeAlarmDefinitions } from '@/lib/alarm-merge';
 import {
@@ -45,6 +46,7 @@ import {
   trimStreakHistory,
   withStreakTotals,
 } from '@/lib/checkpoint-streak';
+import { rezoneRecurringRun } from '@/lib/day-off-plan';
 import { applyGracePassEarning, normalizeGracePassCount, spendGracePass } from '@/lib/grace-pass';
 import {
   applyUsedGracePasses,
@@ -52,6 +54,8 @@ import {
   mergeGracePassBanks,
 } from '@/lib/grace-pass-sync';
 import { endCheckpointActivity, syncCheckpointLiveActivity } from '@/lib/live-activity';
+import { readDoneTaps } from '@/lib/lock-screen-done';
+import { planLockScreenClears } from '@/lib/lock-screen-done-plan';
 import { getWeeklyCompletionStats } from '@/lib/progress';
 import { syncWidgetSnapshot } from '@/lib/widget-snapshot';
 import { hasSocialBackendConfig } from '@/lib/social/config';
@@ -645,7 +649,8 @@ export function resolveAlarmOutcomeInStore(
       currentStreak: checkpointStreak,
       longestStreak: nextStore.longestStreak,
       gracePeriodSeconds: alarm.gracePeriodSeconds,
-      timeToScanSeconds: successEntry?.timeToScanSeconds,
+      timeToScanSeconds:
+        successEntry && !wasClearedEarly(successEntry) ? successEntry.timeToScanSeconds : undefined,
       completionMethod: alarm.completionMethod,
       checklistItemCount: alarm.checklistItems?.length ?? 0,
       weeklyCompletionRate: weeklyStats.completionRate,
@@ -1160,13 +1165,7 @@ async function reconcileAlarmOutcomesAndSchedules(store: AlarmStore, runtimeStor
               fromTimezone: alarm.timezone,
               toTimezone: currentTimezone,
             })
-          : createNextOccurrenceDate(
-              alarm.hour,
-              alarm.minute,
-              getRepeatRule(alarm),
-              new Date(),
-              currentTimezone
-            )
+          : rezoneRecurringRun(alarm, currentTimezone)
         ).toISOString(),
         updatedAt: new Date().toISOString(),
       };
@@ -1524,8 +1523,63 @@ async function enqueueRecentGuestHistoryForSync(
   return events.length;
 }
 
+/**
+ * Turns "Done" taps on reminders into clears. Runs before anything else looks at
+ * the store, so a run finished from the Lock Screen is never marked missed first.
+ */
+async function applyLockScreenClears(localState: Awaited<ReturnType<typeof readLocalAlarmState>>) {
+  const { remove, taps } = readDoneTaps();
+
+  if (taps.length === 0) {
+    return localState;
+  }
+
+  let { store } = localState;
+  const clearedIds: string[] = [];
+  const eventRecords: AlarmEventRecord[] = [];
+
+  for (const clear of planLockScreenClears(store.alarms, taps)) {
+    const resolution = resolveAlarmOutcomeInStore(store, clear.alarmId, 'confirmed', {
+      scheduledFor: clear.scheduledFor,
+      capturedAt: clear.capturedAt,
+      resolvedAt: clear.capturedAt,
+    });
+
+    if (resolution) {
+      store = resolution.store;
+      clearedIds.push(clear.alarmId);
+
+      if (resolution.eventRecord) {
+        eventRecords.push(resolution.eventRecord);
+      }
+    }
+  }
+
+  if (clearedIds.length === 0) {
+    remove();
+    return localState;
+  }
+
+  const runtimeStore = shouldSyncRemoteAlarms()
+    ? {
+        ...localState.runtimeStore,
+        pendingUpserts: [...new Set([...localState.runtimeStore.pendingUpserts, ...clearedIds])],
+      }
+    : localState.runtimeStore;
+
+  await writeLocalAlarmState(store, runtimeStore);
+  await enqueueAlarmEvents(eventRecords);
+  // Only now: until the clear is saved, the tap is the only record of it.
+  remove();
+  // Ended here because no screen opens to do it, and before iOS suspends the app again.
+  await Promise.all(clearedIds.map((alarmId) => endCheckpointActivity(alarmId)));
+  void flushAlarmEventQueue();
+
+  return { store, runtimeStore };
+}
+
 async function hydrateAlarmRuntimeForCurrentUserUncached() {
-  const localState = await readLocalAlarmState();
+  const localState = await applyLockScreenClears(await readLocalAlarmState());
 
   if (!shouldSyncRemoteAlarms()) {
     const reconciledState = await reconcileAlarmOutcomesAndSchedules(localState.store, localState.runtimeStore);
@@ -2006,6 +2060,37 @@ export async function deleteAlarm(id: string) {
   return nextStore;
 }
 
+async function registerReminders(alarm: Alarm): Promise<AlarmRuntimeMetadata> {
+  const { scheduleAlarmNotificationAsync } = await import('@/lib/notifications');
+  const scheduled = await scheduleAlarmNotificationAsync(alarm, { scheduledFor: alarm.scheduledFor });
+
+  return {
+    notificationIds: scheduled.notificationIds,
+    notificationRegistrations: scheduled.notificationRegistrations,
+    scheduledFor: scheduled.scheduledFor,
+    notificationStrategyKey: scheduled.strategyKey,
+  };
+}
+
+/**
+ * Moves a checkpoint's next run, for a day off or to undo one. Unlike
+ * `rescheduleAlarm` this keeps the last result and works without notifications.
+ */
+export async function moveNextRun(alarm: Alarm, scheduledFor: string) {
+  const { isNotificationPermissionRequiredError } = await import('@/lib/notifications');
+  const movedAlarm: Alarm = { ...alarm, scheduledFor };
+
+  try {
+    return await updateAlarm({ ...movedAlarm, ...(await registerReminders(movedAlarm)) });
+  } catch (error) {
+    if (!isNotificationPermissionRequiredError(error)) {
+      throw error;
+    }
+
+    return updateAlarm(movedAlarm);
+  }
+}
+
 export async function resolveAlarm(
   id: string,
   outcome: AlarmOutcome,
@@ -2063,6 +2148,20 @@ export async function resolveAlarm(
   }
 
   await writeLocalAlarmState(nextStore, nextRuntimeStore);
+
+  // This run may still have reminders to come: the one at its start after an
+  // early check-in, or the last call. Nobody should be asked again.
+  if (outcome === 'confirmed' && updatedAlarm.isActive && updatedAlarm.notificationIds?.length && !updatedAlarm.isPracticeRun) {
+    const registered = await registerReminders(updatedAlarm).catch(() => null);
+
+    if (registered) {
+      nextRuntimeStore = {
+        ...nextRuntimeStore,
+        alarms: { ...nextRuntimeStore.alarms, [updatedAlarm.id]: registered },
+      };
+      await writeRuntimeStore(nextRuntimeStore);
+    }
+  }
 
   if (shouldSyncRemoteAlarms()) {
     try {

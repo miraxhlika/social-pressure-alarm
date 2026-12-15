@@ -25,6 +25,7 @@ import { useColorScheme } from '@/hooks/use-color-scheme';
 import {
   getFailureOccurrenceTimestamp,
   getSuccessOccurrenceTimestamp,
+  wasClearedEarly,
 } from '@/lib/alarm-history';
 import { ALARM_RUNTIME_CACHE_MAX_AGE_MS, hydrateAlarmRuntimeForCurrentUser, readAlarmStore } from '@/lib/alarms';
 import { getCompletionMethodLabel } from '@/lib/checkpoint-completion';
@@ -66,7 +67,9 @@ function getTodayActivityEvents(store: AlarmStore): TodayActivityEvent[] {
     .filter((entry) => isSameLocalDay(getSuccessOccurrenceTimestamp(entry)))
     .map<TodayActivityEvent>((entry) => ({
       alarmId: entry.alarmId,
-      description: `${getCompletionMethodLabel(entry.completionMethod)} in ${entry.timeToScanSeconds}s`,
+      description: wasClearedEarly(entry)
+        ? `${getCompletionMethodLabel(entry.completionMethod)}, ahead of time`
+        : `${getCompletionMethodLabel(entry.completionMethod)} in ${entry.timeToScanSeconds}s`,
       id: `clear-${entry.alarmId}-${entry.confirmedAt}`,
       occurredAt: getSuccessOccurrenceTimestamp(entry),
       statusLabel: 'Cleared',

@@ -16,6 +16,7 @@ import Animated, {
   withTiming,
 } from 'react-native-reanimated';
 
+import { MissReasonCard } from '@/components/miss-reason-card';
 import { AppScreen } from '@/components/ui/app-screen';
 import { EmptyState } from '@/components/ui/empty-state';
 import {
@@ -39,6 +40,7 @@ import {
 } from '@/lib/alarms';
 import { trackAnalyticsEvent } from '@/lib/analytics';
 import { rememberComebackOfferForMiss } from '@/lib/comeback';
+import { getComebackOfferKey } from '@/lib/comeback-plan';
 import { getCheckpointRoutineCopy } from '@/lib/checkpoint-templates';
 import { haptics } from '@/lib/haptics';
 import { endCheckpointActivity } from '@/lib/live-activity';
@@ -472,6 +474,7 @@ export default function MissedScreen() {
     }
   }, [alert, gracePhase, state.alarm, state.graceRecovery?.eligible]);
 
+  const missKey = state.latestFailure ? getComebackOfferKey(state.latestFailure) : null;
   const isBusy = processingAction !== null || confirmedAction !== null || gracePhase === 'spending';
 
   if (isLoading) {
@@ -613,6 +616,16 @@ export default function MissedScreen() {
           </GentleReveal>
         </GlassSurface>
       </GentleReveal>
+
+      {missKey && state.alarm.isActive && state.alarm.repeatSchedule !== 'once' ? (
+        <MissReasonCard
+          alarm={state.alarm}
+          disabled={isBusy}
+          key={missKey}
+          missKey={missKey}
+          onAlarmChange={(alarm) => setState((current) => ({ ...current, alarm }))}
+        />
+      ) : null}
 
       <GentleReveal delayMs={350} distance={8} style={styles.bottomCopy}>
         <View style={styles.recoveryFootnote}>
