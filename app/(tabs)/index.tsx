@@ -39,6 +39,7 @@ import { useSnoozedUntil } from '@/hooks/use-snoozed-until';
 import {
   getFailureOccurrenceTimestamp,
   getSuccessOccurrenceTimestamp,
+  wasClearedEarly,
 } from '@/lib/alarm-history';
 import {
   ALARM_RUNTIME_CACHE_MAX_AGE_MS,
@@ -51,6 +52,7 @@ import { trackAnalyticsEvent } from '@/lib/analytics';
 import { readOfferedComebacks, rememberComebackOffer } from '@/lib/comeback';
 import { ComebackMoment, getComebackMoment } from '@/lib/comeback-plan';
 import { getAlarmPhaseLabel, getPrimaryAlarm } from '@/lib/dashboard';
+import { canCheckInEarly } from '@/lib/early-check-in';
 import { haptics } from '@/lib/haptics';
 import {
   getNotificationPermissionState,
@@ -433,7 +435,7 @@ function getTodayTimeline(
     id: `success-${entry.alarmId}-${entry.confirmedAt}`,
     alarmId: entry.alarmId,
     title: entry.label,
-    detail: `Checked in · ${entry.timeToScanSeconds}s`,
+    detail: wasClearedEarly(entry) ? 'Checked in early' : `Checked in · ${entry.timeToScanSeconds}s`,
     statusLabel: 'Done',
     tone: 'success',
     sortAt: new Date(getSuccessOccurrenceTimestamp(entry)).getTime(),
@@ -1075,8 +1077,14 @@ export default function TodayScreen() {
     [nowTick, primaryAlarm?.id, state.alarms]
   );
 
+  const canCheckIn =
+    focusedPhaseLabel === 'Check in now' ||
+    (focusedAlarm !== null && canCheckInEarly(focusedAlarm, nowTick));
+  const heroActionLabel =
+    focusedPhaseLabel === 'Check in now' ? 'Check in now' : canCheckIn ? 'Check in early' : 'View checkpoint';
+
   const handleHeroPrimaryPress = useCallback(() => {
-    if (focusedAlarm && focusedPhaseLabel === 'Check in now') {
+    if (focusedAlarm && canCheckIn) {
       haptics.medium();
       router.push(`/ringing?alarmId=${focusedAlarm.id}`);
       return;
@@ -1089,7 +1097,7 @@ export default function TodayScreen() {
     }
 
     router.push({ pathname: '/create', params: { returnTo: '/' } });
-  }, [focusedAlarm, focusedPhaseLabel, router]);
+  }, [canCheckIn, focusedAlarm, router]);
 
   const handleTogglePreview = useCallback(
     (alarmId: string) => {
@@ -1367,8 +1375,8 @@ export default function TodayScreen() {
 
               <SpringPressable
                 accessibilityLabel={
-                  focusedPhaseLabel === 'Check in now'
-                    ? 'Check in now'
+                  canCheckIn
+                    ? heroActionLabel
                     : hero.isFutureDay
                       ? `View checkpoint for ${hero.dayHeadline}`
                       : 'Open checkpoint'
@@ -1377,22 +1385,20 @@ export default function TodayScreen() {
                 style={[
                   styles.checkInButton,
                   {
-                    backgroundColor:
-                      focusedPhaseLabel === 'Check in now' ? colors.primary : colors.panelMuted,
+                    backgroundColor: canCheckIn ? colors.primary : colors.panelMuted,
                   },
                 ]}>
                 <Text
                   style={[
                     styles.checkInLabel,
                     {
-                      color:
-                        focusedPhaseLabel === 'Check in now' ? colors.primaryText : colors.text,
+                      color: canCheckIn ? colors.primaryText : colors.text,
                     },
                   ]}>
-                  {focusedPhaseLabel === 'Check in now' ? 'Check in now' : 'View checkpoint'}
+                  {heroActionLabel}
                 </Text>
                 <Ionicons
-                  color={focusedPhaseLabel === 'Check in now' ? colors.primaryText : colors.text}
+                  color={canCheckIn ? colors.primaryText : colors.text}
                   name="arrow-forward"
                   size={16}
                 />

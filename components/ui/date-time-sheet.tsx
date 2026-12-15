@@ -14,24 +14,40 @@ import { scheduleOnRN } from 'react-native-worklets';
 import { AppButton } from '@/components/ui/app-button';
 import { GlassMaterial } from '@/components/ui/glass-surface';
 import { dialogExitTiming, dockSpring } from '@/constants/motion';
-import { Fonts, Radius, Spacing, getAppColors } from '@/constants/theme';
+import { Fonts, Radius, Spacing, TextPresets, getAppColors } from '@/constants/theme';
 import { useColorScheme } from '@/hooks/use-color-scheme';
 import { useMaterialPreferences } from '@/providers/material-preferences';
 
-type TimePickerSheetProps = {
+type DateTimeSheetProps = {
+  confirmLabel: string;
+  description?: string;
+  maximumDate?: Date;
+  minimumDate?: Date;
+  mode: 'date' | 'time';
   onClose: () => void;
-  /** Only called by "Set time", so closing the sheet any other way keeps the old time. */
-  onConfirm: (time: Date) => void;
+  /** Only called by the confirm button, so closing the sheet any other way changes nothing. */
+  onConfirm: (value: Date) => void;
   title: string;
   value: Date;
   visible: boolean;
 };
 
 /**
- * The iOS time wheel, away from the form. Inside a scrolling form the wheel
- * catches the scroll and changes the time by accident.
+ * The iOS time wheel or calendar, away from the form. Inside a scrolling form
+ * the wheel catches the scroll and changes the time by accident.
  */
-export function TimePickerSheet({ onClose, onConfirm, title, value, visible }: TimePickerSheetProps) {
+export function DateTimeSheet({
+  confirmLabel,
+  description,
+  maximumDate,
+  minimumDate,
+  mode,
+  onClose,
+  onConfirm,
+  title,
+  value,
+  visible,
+}: DateTimeSheetProps) {
   const colorScheme = useColorScheme();
   const colors = getAppColors(colorScheme);
   const insets = useSafeAreaInsets();
@@ -78,7 +94,7 @@ export function TimePickerSheet({ onClose, onConfirm, title, value, visible }: T
 
   const backdropStyle = useAnimatedStyle(() => ({ opacity: progress.get() }));
   const sheetStyle = useAnimatedStyle(() => ({
-    transform: [{ translateY: interpolate(progress.get(), [0, 1], [420, 0]) }],
+    transform: [{ translateY: interpolate(progress.get(), [0, 1], [mode === 'date' ? 620 : 420, 0]) }],
   }));
 
   return (
@@ -92,7 +108,7 @@ export function TimePickerSheet({ onClose, onConfirm, title, value, visible }: T
         <Animated.View
           style={[StyleSheet.absoluteFill, { backgroundColor: colors.overlay }, backdropStyle]}>
           <Pressable
-            accessibilityLabel="Close without changing the time"
+            accessibilityLabel="Close without changing anything"
             accessibilityRole="button"
             onPress={onClose}
             style={StyleSheet.absoluteFill}
@@ -109,21 +125,27 @@ export function TimePickerSheet({ onClose, onConfirm, title, value, visible }: T
           <Text accessibilityRole="header" style={[styles.title, { color: colors.text }]}>
             {title}
           </Text>
+          {description ? (
+            <Text style={[styles.description, { color: colors.textSoft }]}>{description}</Text>
+          ) : null}
           <DateTimePicker
-            display="spinner"
-            mode="time"
+            accentColor={colors.primary}
+            display={mode === 'time' ? 'spinner' : 'inline'}
+            maximumDate={maximumDate}
+            minimumDate={minimumDate}
+            mode={mode}
             onChange={(event, selectedTime) => {
               if (event.type === 'set' && selectedTime) {
                 setDraft(selectedTime);
               }
             }}
-            style={styles.wheel}
+            style={mode === 'time' ? styles.wheel : styles.calendar}
             themeVariant={colorScheme === 'dark' ? 'dark' : 'light'}
             value={draft}
           />
           <View style={styles.actions}>
             <AppButton label="Cancel" onPress={onClose} style={styles.action} variant="secondary" />
-            <AppButton label="Set time" onPress={() => onConfirm(draft)} style={styles.action} />
+            <AppButton label={confirmLabel} onPress={() => onConfirm(draft)} style={styles.action} />
           </View>
         </Animated.View>
       </View>
@@ -159,6 +181,16 @@ const styles = StyleSheet.create({
     alignSelf: 'center',
     height: 216,
     width: 320,
+  },
+  calendar: {
+    alignSelf: 'center',
+    height: 340,
+    width: 320,
+  },
+  description: {
+    ...TextPresets.body,
+    fontSize: 13,
+    lineHeight: 19,
   },
   actions: {
     flexDirection: 'row',

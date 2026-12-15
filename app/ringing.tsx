@@ -59,6 +59,7 @@ import {
 import { useColorScheme } from '@/hooks/use-color-scheme';
 import {
   createNextAlarmDateForSchedule,
+  formatAlarmRuntimeTime,
   getAlarmById,
   getAlarmDeadlineTimestamp,
   getAlarmPhase,
@@ -71,6 +72,7 @@ import { getRepeatRule } from '@/lib/alarm-schedule';
 import { trackAnalyticsEvent } from '@/lib/analytics';
 import { getCheckpointLiveCopy, getCheckpointTemplate } from '@/lib/checkpoint-templates';
 import { readCheckedItemIds, saveCheckedItemIds } from '@/lib/checklist-progress';
+import { canCheckInEarly, getEarlyCheckInLead } from '@/lib/early-check-in';
 import { haptics } from '@/lib/haptics';
 import { endCheckpointActivity, startOrUpdateCheckpointActivity } from '@/lib/live-activity';
 import {
@@ -811,15 +813,8 @@ function HoldToConfirmButton({
   );
 }
 
-// Allows for a notification that fires a moment before the device clock reaches the run.
-const EARLY_OPEN_TOLERANCE_MS = 60_000;
-
 function isNotYetDue(alarm: Alarm, now = Date.now()) {
-  if (getAlarmPhase(alarm, now) !== 'scheduled' || !alarm.scheduledFor) {
-    return false;
-  }
-
-  return new Date(alarm.scheduledFor).getTime() - now > EARLY_OPEN_TOLERANCE_MS;
+  return getAlarmPhase(alarm, now) === 'scheduled' && !canCheckInEarly(alarm, now);
 }
 
 export default function RingingScreen() {
@@ -839,6 +834,8 @@ export default function RingingScreen() {
   const [alarm, setAlarm] = useState<Alarm | null>(null);
   const [isLoadingAlarm, setIsLoadingAlarm] = useState(true);
   const [remainingSeconds, setRemainingSeconds] = useState<number | null>(null);
+  /** Set while the run has not opened yet and is being checked in early. */
+  const [opensInSeconds, setOpensInSeconds] = useState<number | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [scanError, setScanError] = useState('');
   const [scanEnabled, setScanEnabled] = useState(true);
@@ -1037,13 +1034,15 @@ export default function RingingScreen() {
   );
 
   useEffect(() => {
-    if (!deadline) {
+    if (!alarm || !deadline) {
       return;
     }
 
     const updateRemainingSeconds = () => {
-      const secondsLeft = Math.max(0, Math.ceil((deadline - Date.now()) / 1000));
-      setRemainingSeconds(secondsLeft);
+      const now = Date.now();
+      const lead = getEarlyCheckInLead(alarm, now);
+      setRemainingSeconds(Math.max(0, Math.ceil((deadline - now) / 1000)));
+      setOpensInSeconds(lead === null ? null : Math.ceil(lead / 1000));
     };
 
     const subscription = AppState.addEventListener('change', (state) => {
@@ -1058,7 +1057,7 @@ export default function RingingScreen() {
       clearInterval(interval);
       subscription.remove();
     };
-  }, [deadline]);
+  }, [alarm, deadline]);
 
   useEffect(() => {
     if (
@@ -1250,7 +1249,9 @@ export default function RingingScreen() {
     }
   }, []);
 
-  const snoozeMinutes = getAvailableSnoozeMinutes(remainingSeconds);
+  const isEarly = opensInSeconds !== null;
+  // Before the run opens there is nothing to put off: its own reminder is still to come.
+  const snoozeMinutes = isEarly ? 0 : getAvailableSnoozeMinutes(remainingSeconds);
 
   const handleSnooze = useCallback(async () => {
     if (!alarm || !deadline || isSubmitting || hasResolvedRef.current || snoozeMinutes < 1) {
@@ -1560,8 +1561,9 @@ export default function RingingScreen() {
         ? liveCopy.warningDescription
         : liveCopy.description;
 
-  const eyebrowLabel =
-    countdownTone === 'danger'
+  const eyebrowLabel = isEarly
+    ? 'AHEAD OF TIME'
+    : countdownTone === 'danger'
       ? 'FINAL CALL'
       : countdownTone === 'warning'
         ? 'RUNNING SHORT'
@@ -1589,7 +1591,7 @@ export default function RingingScreen() {
             <View style={styles.activeHeader}>
               <GlassSurface material="control" style={styles.livePill}>
                 <View style={[styles.liveDot, { backgroundColor: toneAccent }]} />
-                <Text maxFontSizeMultiplier={HEADER_MAX_FONT_SCALE} style={[styles.livePillText, { color: urgentText }]}>CHECKPOINT LIVE</Text>
+                <Text maxFontSizeMultiplier={HEADER_MAX_FONT_SCALE} style={[styles.livePillText, { color: urgentText }]}>{isEarly ? 'EARLY CHECK-IN' : 'CHECKPOINT LIVE'}</Text>
               </GlassSurface>
               <View style={styles.windowPill}>
                 <Ionicons color={urgentTextSoft} name="timer-outline" size={14} />
@@ -1646,15 +1648,19 @@ export default function RingingScreen() {
                           : 'primary'
                     }
                     style={styles.timerOrbInner}>
-                    <Text maxFontSizeMultiplier={TIMER_MAX_FONT_SCALE} style={[styles.timerLabel, { color: urgentTextSoft }]}>TIME REMAINING</Text>
+                    <Text maxFontSizeMultiplier={TIMER_MAX_FONT_SCALE} style={[styles.timerLabel, { color: urgentTextSoft }]}>{isEarly ? 'OPENS IN' : 'TIME REMAINING'}</Text>
                     <Text
-                      accessibilityLabel={`${remainingSeconds ?? alarm.gracePeriodSeconds} seconds left`}
+                      accessibilityLabel={
+                        isEarly
+                          ? `Opens in ${opensInSeconds} seconds. You can check in now.`
+                          : `${remainingSeconds ?? alarm.gracePeriodSeconds} seconds left`
+                      }
                       accessibilityLiveRegion="none"
                       adjustsFontSizeToFit
                       maxFontSizeMultiplier={TIMER_MAX_FONT_SCALE}
                       numberOfLines={1}
                       style={[styles.activeTime, { color: activeTimeColor }]}>
-                      {formatRemainingClock(remainingSeconds, alarm.gracePeriodSeconds)}
+                      {formatRemainingClock(opensInSeconds ?? remainingSeconds, alarm.gracePeriodSeconds)}
                     </Text>
                   </GlassSurface>
                 </View>
@@ -1782,6 +1788,8 @@ export default function RingingScreen() {
               <Text maxFontSizeMultiplier={ACTION_MAX_FONT_SCALE} style={[styles.activeLockText, { color: urgentTextSoft }]}>
                 {showHoldHint
                   ? 'Keep holding for a moment to confirm.'
+                  : isEarly
+                    ? `Checking in now counts for ${formatAlarmRuntimeTime(alarm)}. You won’t be reminded again.`
                   : isConfirmCheckpoint
                     ? 'Only counts once you check in. Snoozing does not.'
                     : 'Only the linked code can clear this checkpoint'}

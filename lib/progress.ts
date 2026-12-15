@@ -3,6 +3,7 @@ import {
   getCountedMisses,
   getFailureOccurrenceTimestamp,
   getSuccessOccurrenceTimestamp,
+  wasClearedEarly,
 } from './alarm-history';
 import { getStreaksByCheckpoint } from './checkpoint-streak';
 import {
@@ -179,7 +180,7 @@ function getAttemptRecords(store: AlarmStore, isInPeriod: (occurredAt: number) =
       label: entry.label,
       outcome: 'confirmed',
       resolvedAt: getSuccessOccurrenceTimestamp(entry),
-      timeToScanSeconds: entry.timeToScanSeconds,
+      timeToScanSeconds: wasClearedEarly(entry) ? null : entry.timeToScanSeconds,
       gracePeriodSeconds: entry.gracePeriodSeconds,
       useCaseType: getUseCaseTypeForAlarm(useCaseTypesByAlarmId, entry.alarmId),
     }));

@@ -20,7 +20,12 @@ Deno.test('category selection maps scan, checklist, and confirm checkpoints clea
     NOTIFICATION_CATEGORY_IDS.CHECKPOINT_SCAN
   );
   assertEquals(
-    getCheckpointNotificationCategory({ completionMethod: 'confirm' }),
+    getCheckpointNotificationCategory({ completionMethod: 'confirm', useCaseType: 'medication' }),
+    NOTIFICATION_CATEGORY_IDS.CHECKPOINT_DONE
+  );
+  // Waking up takes more than a tap from bed.
+  assertEquals(
+    getCheckpointNotificationCategory({ completionMethod: 'confirm', useCaseType: 'wake_up' }),
     NOTIFICATION_CATEGORY_IDS.CHECKPOINT_CONFIRM
   );
   assertEquals(
@@ -88,6 +93,7 @@ Deno.test('every registered category opens the app cleanly with expected actions
     NOTIFICATION_CATEGORY_IDS.CHECKPOINT_SCAN,
     NOTIFICATION_CATEGORY_IDS.CHECKPOINT_CHECKLIST,
     NOTIFICATION_CATEGORY_IDS.CHECKPOINT_CONFIRM,
+    NOTIFICATION_CATEGORY_IDS.CHECKPOINT_DONE,
     NOTIFICATION_CATEGORY_IDS.WEEKLY_REVIEW,
     NOTIFICATION_CATEGORY_IDS.CIRCLE_NUDGE,
   ]);
@@ -104,6 +110,23 @@ Deno.test('every registered category opens the app cleanly with expected actions
       { id: NOTIFICATION_ACTION_IDS.OPEN_SCANNER, opensAppToForeground: true },
       { id: NOTIFICATION_ACTION_IDS.SNOOZE_5M, opensAppToForeground: true },
     ]
+  );
+});
+
+Deno.test('Done is the only action that leaves the app closed, and the native side knows its name', async () => {
+  const backgroundActions = NOTIFICATION_CATEGORY_DEFINITIONS.flatMap((category) => category.actions)
+    .filter((action) => !action.options.opensAppToForeground)
+    .map((action) => action.identifier);
+  assertEquals(backgroundActions, [NOTIFICATION_ACTION_IDS.MARK_DONE]);
+
+  const swift = await Deno.readTextFile(
+    new URL('../modules/checkpoint-done-taps/ios/CheckpointDoneTapsModule.swift', import.meta.url)
+  );
+  assertEquals(swift.includes(`markDoneActionIdentifier = "${NOTIFICATION_ACTION_IDS.MARK_DONE}"`), true);
+
+  assertEquals(
+    resolveNotificationResponseIntent({ actionIdentifier: NOTIFICATION_ACTION_IDS.MARK_DONE, alarmId: 'alarm-1' }),
+    { type: 'mark-done', alarmId: 'alarm-1' }
   );
 });
 

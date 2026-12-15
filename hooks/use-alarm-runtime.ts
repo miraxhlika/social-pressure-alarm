@@ -15,6 +15,7 @@ import { advanceRecurringOccurrence, createNextOccurrenceDate, getRepeatRule } f
 import { trackAnalyticsEvent } from '@/lib/analytics';
 import { getExactAlarmAccessState } from '@/lib/exact-alarm-access';
 import { isLiveActivitySupported, syncCheckpointLiveActivity } from '@/lib/live-activity';
+import { finishDoneBackgroundWork, holdDoneTap, readDoneTaps } from '@/lib/lock-screen-done';
 import { resolveNotificationResponseIntent } from '@/lib/notification-categories';
 import {
   configureNotificationsAsync,
@@ -29,9 +30,12 @@ import {
 } from '@/lib/snooze';
 import { getSupabaseClient } from '@/lib/social/client';
 import { sendCircleNudgeReply } from '@/lib/social/push';
+import { flushAlarmEventQueue } from '@/lib/social/queue';
 import { Alarm } from '@/types/alarm';
 
 const NOTIFICATION_ACTION_GRACE_MS = 1200;
+/** How long ago a Done tap can have been saved by the time this code has started. */
+const DONE_TAP_MATCH_MS = 60_000;
 /** How often the foregrounded app checks whether a checkpoint is now within the Live Activity lead time. */
 const LIVE_ACTIVITY_SYNC_INTERVAL_MS = 30_000;
 
@@ -284,6 +288,63 @@ export function useAlarmRuntime() {
       }
     };
 
+    /** Reading the store turns the saved tap into a clear. See `applyLockScreenClears`. */
+    const handleDoneFromNotification = async (
+      alarmId: string,
+      response: Notifications.NotificationResponse
+    ) => {
+      try {
+        const tappedAtMs = Date.now();
+        const scheduleRevision = getScheduleRevisionFromNotification(response);
+        const { deliveredAt } = getNotificationDeliveryContext(response);
+
+        if (scheduleRevision !== null && deliveredAt !== null) {
+          holdDoneTap({ alarmId, scheduleRevision, deliveredAtMs: deliveredAt, tappedAtMs });
+        }
+
+        const openRun = (await readLocalAlarmStore()).alarms.find((alarm) => alarm.id === alarmId);
+        const wasOnScreen = openRun ? isRingingVisible(openRun) : false;
+        let store = await hydrateAlarmRuntimeForCurrentUser();
+
+        // The store may have been on its way in before the tap was saved.
+        if (readDoneTaps().taps.length > 0) {
+          store = await hydrateAlarmRuntimeForCurrentUser({ force: true });
+        }
+
+        const clear = store.successHistory.find(
+          (entry) =>
+            entry.alarmId === alarmId &&
+            new Date(entry.confirmedAt).getTime() > tappedAtMs - DONE_TAP_MATCH_MS
+        );
+
+        if (clear) {
+          await trackAnalyticsEvent('checkpoint_cleared', {
+            checkpointId: alarmId,
+            useCaseType: openRun?.useCaseType,
+            repeatSchedule: openRun?.repeatSchedule,
+            gracePeriodSeconds: openRun?.gracePeriodSeconds,
+            completionMethod: openRun?.completionMethod,
+            checklistItemCount: 0,
+            timeToClearSeconds: clear.timeToScanSeconds,
+          }).catch(() => null);
+
+          // Left open, the live screen would ask for this run again.
+          if (wasOnScreen || AppState.currentState === 'active') {
+            router.replace({
+              pathname: '/success',
+              params: { alarmId, label: clear.label, confirmedAt: clear.confirmedAt },
+            });
+          }
+        }
+
+        await flushAlarmEventQueue().catch(() => null);
+        return Boolean(clear);
+      } finally {
+        await Notifications.clearLastNotificationResponseAsync().catch(() => null);
+        finishDoneBackgroundWork();
+      }
+    };
+
     const handleNotificationResponse = async (response: Notifications.NotificationResponse) => {
       const intent = resolveNotificationResponseIntent({
         actionIdentifier: response.actionIdentifier,
@@ -308,6 +369,8 @@ export function useAlarmRuntime() {
             getScheduleRevisionFromNotification(response),
             getNotificationDeliveryContext(response)
           );
+        case 'mark-done':
+          return handleDoneFromNotification(intent.alarmId, response);
         case 'open-circles':
           router.replace('/circles');
           await Notifications.clearLastNotificationResponseAsync().catch(() => null);

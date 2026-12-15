@@ -1,7 +1,12 @@
+import type { UseCaseType } from '../types/alarm';
+import { canFinishFromLockScreen } from './lock-screen-done-plan';
+
 export const NOTIFICATION_CATEGORY_IDS = {
   CHECKPOINT_SCAN: 'checkpoint-scan',
   CHECKPOINT_CHECKLIST: 'checkpoint-checklist',
   CHECKPOINT_CONFIRM: 'checkpoint-confirm',
+  /** A confirm checkpoint that Done can clear without opening the app. */
+  CHECKPOINT_DONE: 'checkpoint-done',
   WEEKLY_REVIEW: 'weekly-review',
   /** Sent with nudge pushes by the send-circle-alert function. */
   CIRCLE_NUDGE: 'circle-nudge',
@@ -15,6 +20,8 @@ export const NOTIFICATION_ACTION_IDS = {
   SNOOZE_5M: 'snooze-5m',
   OPEN_CHECKLIST: 'open-checklist',
   OPEN_CHECK_IN: 'open-check-in',
+  /** Also read by CheckpointDoneTapsModule.swift. */
+  MARK_DONE: 'mark-done',
   VIEW_PROGRESS: 'view-progress',
   REPLY_NUDGE: 'reply-nudge',
 } as const;
@@ -72,6 +79,21 @@ export const NOTIFICATION_CATEGORY_DEFINITIONS: readonly NotificationCategoryDef
     ],
   },
   {
+    identifier: NOTIFICATION_CATEGORY_IDS.CHECKPOINT_DONE,
+    actions: [
+      {
+        identifier: NOTIFICATION_ACTION_IDS.MARK_DONE,
+        buttonTitle: 'Done',
+        options: { opensAppToForeground: false },
+      },
+      {
+        identifier: NOTIFICATION_ACTION_IDS.OPEN_CHECK_IN,
+        buttonTitle: 'Open check-in',
+        options: { opensAppToForeground: true },
+      },
+    ],
+  },
+  {
     identifier: NOTIFICATION_CATEGORY_IDS.WEEKLY_REVIEW,
     actions: [
       {
@@ -95,7 +117,8 @@ export const NOTIFICATION_CATEGORY_DEFINITIONS: readonly NotificationCategoryDef
 
 export type CheckpointCategoryAlarmInput = {
   completionMethod?: 'confirm' | 'scan';
-  checklistItems?: readonly { id: string; label: string }[];
+  checklistItems?: { id: string; label: string }[];
+  useCaseType?: UseCaseType;
 };
 
 export function getCheckpointNotificationCategory(
@@ -109,7 +132,9 @@ export function getCheckpointNotificationCategory(
     return NOTIFICATION_CATEGORY_IDS.CHECKPOINT_SCAN;
   }
 
-  return NOTIFICATION_CATEGORY_IDS.CHECKPOINT_CONFIRM;
+  return canFinishFromLockScreen(alarm)
+    ? NOTIFICATION_CATEGORY_IDS.CHECKPOINT_DONE
+    : NOTIFICATION_CATEGORY_IDS.CHECKPOINT_CONFIRM;
 }
 
 export function getCheckpointNotificationCategoryForKind(
@@ -136,6 +161,7 @@ export function getCheckpointInterruptionLevel(
 export type NotificationResponseIntent =
   | { type: 'open-ringing'; alarmId: string; autoOpenScanner: boolean }
   | { type: 'snooze-alarm'; alarmId: string; requestedMinutes: number }
+  | { type: 'mark-done'; alarmId: string }
   | { type: 'open-circles' }
   | { type: 'reply-nudge'; alarmEventId: string }
   | { type: 'open-history' }
@@ -160,6 +186,10 @@ export function resolveNotificationResponseIntent(input: {
   if (alarmId) {
     if (actionId === NOTIFICATION_ACTION_IDS.SNOOZE_5M) {
       return { type: 'snooze-alarm', alarmId, requestedMinutes: 5 };
+    }
+
+    if (actionId === NOTIFICATION_ACTION_IDS.MARK_DONE) {
+      return { type: 'mark-done', alarmId };
     }
 
     if (actionId === NOTIFICATION_ACTION_IDS.OPEN_SCANNER) {

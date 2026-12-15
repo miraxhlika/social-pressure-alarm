@@ -1,10 +1,13 @@
 import { GlassSurface } from '@/components/ui/glass-surface';
 import { Ionicons } from '@expo/vector-icons';
-import { useCallback, useMemo, useRef, useState } from 'react';
-import { Pressable, StyleSheet, Text, View } from 'react-native';
+import { DateTimePickerAndroid } from '@react-native-community/datetimepicker';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Platform, Pressable, StyleSheet, Text, View } from 'react-native';
 import { useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router';
 
 import { AppScreen } from '@/components/ui/app-screen';
+import { AppButton } from '@/components/ui/app-button';
+import { DateTimeSheet } from '@/components/ui/date-time-sheet';
 import { EmptyState } from '@/components/ui/empty-state';
 import {
   FlowTopBar,
@@ -27,10 +30,13 @@ import {
   rescheduleAlarm,
   updateAlarm,
 } from '@/lib/alarms';
-import { getCountedMisses } from '@/lib/alarm-history';
+import { getCountedMisses, wasClearedEarly } from '@/lib/alarm-history';
 import { getProofCodeType } from '@/lib/checkpoint-completion';
 import { getCheckpointStreaks } from '@/lib/checkpoint-streak';
 import { formatGracePeriodLabel, getUseCaseLabel } from '@/lib/checkpoint-templates';
+import { endDayOff, pauseUntil, readNextSkipDate, skipNextRun } from '@/lib/day-off';
+import { DayOff, getDayOff, MAX_PAUSE_DAYS } from '@/lib/day-off-plan';
+import { canCheckInEarly } from '@/lib/early-check-in';
 import { haptics } from '@/lib/haptics';
 import { getProgressSummary, ProgressSummary } from '@/lib/progress';
 import { getCheckpointSocialDescription } from '@/lib/social/settings';
@@ -42,6 +48,7 @@ import { useGoBack } from '@/hooks/use-go-back';
 
 type CheckpointDetailsState = {
   alarm: Alarm | null;
+  dayOff: DayOff | null;
   progressSummary: ProgressSummary | null;
   successes: SuccessHistoryEntry[];
   failures: FailureHistoryEntry[];
@@ -52,6 +59,7 @@ type CheckpointDetailsState = {
 function createEmptyCheckpointDetailsState(): CheckpointDetailsState {
   return {
     alarm: null,
+    dayOff: null,
     progressSummary: null,
     successes: [],
     failures: [],
@@ -65,8 +73,11 @@ function getCheckpointDetailsKey(storageScope: string, checkpointId: string) {
 }
 
 function getCheckpointDetailsState(store: AlarmStore, checkpointId: string): CheckpointDetailsState {
+  const alarm = store.alarms.find((candidate) => candidate.id === checkpointId) ?? null;
+
   return {
-    alarm: store.alarms.find((candidate) => candidate.id === checkpointId) ?? null,
+    alarm,
+    dayOff: alarm ? getDayOff(alarm, store) : null,
     progressSummary: getProgressSummary(store),
     successes: store.successHistory.filter((entry) => entry.alarmId === checkpointId),
     failures: getCountedMisses(store.failureHistory).filter((entry) => entry.alarmId === checkpointId),
@@ -163,6 +174,25 @@ function getHeroCategory(phase: ReturnType<typeof getAlarmPhase>, scheduledFor?:
   }
 }
 
+/** Such as "Wed 16 Dec", in the order the phone's language uses. */
+function formatRunDay(date: Date) {
+  return date.toLocaleDateString([], { weekday: 'short', month: 'short', day: 'numeric' });
+}
+
+function formatDayOffSummary(dayOff: DayOff) {
+  return dayOff.skippedCount === 1
+    ? `Skipping ${formatRunDay(dayOff.skippedRun)}. Your streak is safe.`
+    : `Paused until ${formatRunDay(dayOff.resumesAt)}. Your streak is safe.`;
+}
+
+/** The first day worth pausing until: the one after the next run. */
+function getFirstResumeDay(alarm: Alarm) {
+  const day = new Date(alarm.scheduledFor ?? Date.now());
+  day.setHours(12, 0, 0, 0);
+  day.setDate(day.getDate() + 1);
+  return day;
+}
+
 function formatScheduledForCompact(timestamp: string) {
   const date = new Date(timestamp).toLocaleDateString([], {
     weekday: 'short',
@@ -192,6 +222,17 @@ export default function CheckpointDetailsScreen() {
   const [state, setState] = useState<CheckpointDetailsState>(
     initialDetailsState ?? createEmptyCheckpointDetailsState
   );
+
+  const [nextSkipDate, setNextSkipDate] = useState<Date | null>(null);
+  const [isPauseSheetVisible, setIsPauseSheetVisible] = useState(false);
+  const [isChangingDayOff, setIsChangingDayOff] = useState(false);
+  const [now, setNow] = useState(() => Date.now());
+
+  // Keeps "Check in early" and the live state right while the screen stays open.
+  useEffect(() => {
+    const interval = setInterval(() => setNow(Date.now()), 15_000);
+    return () => clearInterval(interval);
+  }, []);
 
   const loadDetails = useCallback(async () => {
     const requestId = loadDetailsRequestRef.current + 1;
@@ -228,10 +269,14 @@ export default function CheckpointDetailsScreen() {
     }
 
     try {
-      const store = await hydrateAlarmRuntimeForCurrentUser({ maxAgeMs: ALARM_RUNTIME_CACHE_MAX_AGE_MS });
+      const [store, skipDate] = await Promise.all([
+        hydrateAlarmRuntimeForCurrentUser({ maxAgeMs: ALARM_RUNTIME_CACHE_MAX_AGE_MS }),
+        readNextSkipDate(checkpointId),
+      ]);
 
       if (loadDetailsRequestRef.current === requestId) {
         setLoadError('');
+        setNextSkipDate(skipDate);
         setState(getCheckpointDetailsState(store, checkpointId));
       }
     } catch (error) {
@@ -259,14 +304,93 @@ export default function CheckpointDetailsScreen() {
   const attemptCount = state.successes.length + state.failures.length;
   const clearRateValue = attemptCount === 0 ? 0 : Math.round((state.successes.length / attemptCount) * 100);
   const averageClearSeconds = useMemo(() => {
-    if (state.successes.length === 0) {
+    const timedClears = state.successes.filter((entry) => !wasClearedEarly(entry));
+
+    if (timedClears.length === 0) {
       return null;
     }
 
-    const totalSeconds = state.successes.reduce((sum, entry) => sum + entry.timeToScanSeconds, 0);
-    return Math.round(totalSeconds / state.successes.length);
+    const totalSeconds = timedClears.reduce((sum, entry) => sum + entry.timeToScanSeconds, 0);
+    return Math.round(totalSeconds / timedClears.length);
   }, [state.successes]);
-  const alarmPhase = alarm ? getAlarmPhase(alarm) : 'unscheduled';
+  const alarmPhase = alarm ? getAlarmPhase(alarm, now) : 'unscheduled';
+  const canStartEarly = alarm ? canCheckInEarly(alarm, now) : false;
+  const { dayOff } = state;
+  const canTakeDayOff =
+    alarm !== null && alarm.repeatSchedule !== 'once' && alarmPhase === 'scheduled' && dayOff === null;
+
+  const changeDayOff = useCallback(
+    async (change: () => Promise<void>) => {
+      setIsChangingDayOff(true);
+
+      try {
+        await change();
+        haptics.success();
+        await loadDetails();
+      } catch (error) {
+        await alert({
+          description: error instanceof Error ? error.message : 'The day off could not be saved right now.',
+          icon: 'calendar-outline',
+          title: 'Day off not changed',
+          tone: 'warning',
+        });
+      } finally {
+        setIsChangingDayOff(false);
+      }
+    },
+    [alert, loadDetails]
+  );
+
+  const handleSkipNextRun = useCallback(async () => {
+    if (!alarm?.scheduledFor) {
+      return;
+    }
+
+    if (nextSkipDate) {
+      await alert({
+        description: `Each checkpoint can skip one run a week. You can skip again from ${formatRunDay(nextSkipDate)}, or pause until a date for a longer break.`,
+        icon: 'calendar-outline',
+        title: 'This week’s skip is used',
+        tone: 'primary',
+      });
+      return;
+    }
+
+    const shouldSkip = await confirm({
+      confirmLabel: 'Skip this run',
+      description: `No reminder on ${formatRunDay(new Date(alarm.scheduledFor))} at ${formatAlarmRuntimeTime(alarm)}, and it won’t count as missed. Each checkpoint can skip one run a week.`,
+      icon: 'cafe-outline',
+      title: 'Take the next run off?',
+    });
+
+    if (shouldSkip) {
+      await changeDayOff(() => skipNextRun(alarm.id));
+    }
+  }, [alarm, alert, changeDayOff, confirm, nextSkipDate]);
+
+  const handlePauseUntil = useCallback(() => {
+    if (!alarm) {
+      return;
+    }
+
+    if (Platform.OS === 'android') {
+      const firstDay = getFirstResumeDay(alarm);
+      DateTimePickerAndroid.open({
+        maximumDate: new Date(firstDay.getTime() + MAX_PAUSE_DAYS * 24 * 60 * 60 * 1000),
+        minimumDate: firstDay,
+        mode: 'date',
+        onChange: (event, day) => {
+          if (event.type === 'set' && day) {
+            void changeDayOff(() => pauseUntil(alarm.id, day));
+          }
+        },
+        value: firstDay,
+      });
+      return;
+    }
+
+    setIsPauseSheetVisible(true);
+  }, [alarm, changeDayOff]);
 
   const handlePause = useCallback(async () => {
     if (!alarm) {
@@ -429,7 +553,7 @@ export default function CheckpointDetailsScreen() {
       <GlassSurface tone="primary" style={styles.heroPanel}>
         <View style={styles.heroHeader}>
           <Text style={[styles.heroCategory, { color: colors.textSoft }]}>{getHeroCategory(alarmPhase, alarm.scheduledFor)}</Text>
-          <StatusPill label={phase.label} tone={phase.tone} />
+          <StatusPill label={dayOff ? 'Day off' : phase.label} tone={dayOff ? 'default' : phase.tone} />
         </View>
         <Text
           adjustsFontSizeToFit
@@ -450,11 +574,24 @@ export default function CheckpointDetailsScreen() {
             Finish within {formatGracePeriodLabel(alarm.gracePeriodSeconds)}
           </Text>
         </View>
-        {alarmPhase === 'ringing' || alarmPhase === 'missed' || alarmPhase === 'inactive' ? (
+        {dayOff ? (
+          <View style={[styles.dayOffRow, { borderTopColor: colors.line }]}>
+            <Ionicons color={colors.primary} name="cafe-outline" size={18} />
+            <Text style={[styles.dayOffText, { color: colors.text }]}>{formatDayOffSummary(dayOff)}</Text>
+            <AppButton
+              disabled={isChangingDayOff}
+              label="Undo"
+              onPress={() => void changeDayOff(() => endDayOff(alarm.id))}
+              size="compact"
+              variant="secondary"
+            />
+          </View>
+        ) : null}
+        {canStartEarly || alarmPhase === 'ringing' || alarmPhase === 'missed' || alarmPhase === 'inactive' ? (
           <Pressable
             accessibilityRole="button"
             onPress={
-              alarmPhase === 'ringing'
+              canStartEarly || alarmPhase === 'ringing'
                 ? () => {
                     haptics.tap();
                     router.push(`/ringing?alarmId=${alarm.id}`);
@@ -463,7 +600,7 @@ export default function CheckpointDetailsScreen() {
             }
             style={({ pressed }) => [styles.primaryAction, { backgroundColor: colors.primary }, pressed && styles.pressed]}>
             <Text style={[styles.primaryActionText, { color: colors.primaryText }]}>
-              {alarmPhase === 'ringing' ? 'Open live run' : alarmPhase === 'missed' ? 'Reschedule' : 'Resume checkpoint'}
+              {canStartEarly ? 'Check in early' : alarmPhase === 'ringing' ? 'Open live run' : alarmPhase === 'missed' ? 'Reschedule' : 'Resume checkpoint'}
             </Text>
             <Ionicons color={colors.primaryText} name="arrow-forward" size={16} />
           </Pressable>
@@ -551,10 +688,36 @@ export default function CheckpointDetailsScreen() {
       <View style={styles.optionsSection}>
         <Text style={[styles.sectionTitle, { color: colors.text }]}>Manage checkpoint</Text>
         <GlassSurface style={styles.optionsPanel}>
+          {canTakeDayOff ? (
+            <>
+              <DetailActionRow
+                accessibilityHint="Skips one run without breaking the streak"
+                description={
+                  nextSkipDate
+                    ? `This week’s skip is used. Available again ${formatRunDay(nextSkipDate)}.`
+                    : 'Take one run off without breaking your streak.'
+                }
+                disabled={isChangingDayOff}
+                icon="cafe-outline"
+                label="Skip next run"
+                onPress={() => void handleSkipNextRun()}
+                showDivider
+              />
+              <DetailActionRow
+                accessibilityHint="Opens a calendar"
+                description="Going away? It starts again by itself on the day you pick."
+                disabled={isChangingDayOff}
+                icon="calendar-outline"
+                label="Pause until a date"
+                onPress={handlePauseUntil}
+                showDivider
+              />
+            </>
+          ) : null}
           {alarm.isActive ? (
             <DetailActionRow
               accessibilityHint="Stops scheduled runs until resumed"
-              description="Stop future alerts while keeping its setup and history."
+              description="Stop future alerts until you resume it yourself."
               icon="pause-outline"
               label="Pause checkpoint"
               onPress={handlePause}
@@ -571,6 +734,23 @@ export default function CheckpointDetailsScreen() {
           />
         </GlassSurface>
       </View>
+      {canTakeDayOff && Platform.OS === 'ios' ? (
+        <DateTimeSheet
+          confirmLabel="Pause"
+          description="Runs before this day are skipped and your streak is kept."
+          maximumDate={new Date(getFirstResumeDay(alarm).getTime() + MAX_PAUSE_DAYS * 24 * 60 * 60 * 1000)}
+          minimumDate={getFirstResumeDay(alarm)}
+          mode="date"
+          onClose={() => setIsPauseSheetVisible(false)}
+          onConfirm={(day) => {
+            setIsPauseSheetVisible(false);
+            void changeDayOff(() => pauseUntil(alarm.id, day));
+          }}
+          title="Start again on"
+          value={getFirstResumeDay(alarm)}
+          visible={isPauseSheetVisible}
+        />
+      ) : null}
     </AppScreen>
   );
 }
@@ -605,6 +785,7 @@ function DetailActionRow({
   accessibilityHint,
   description,
   destructive,
+  disabled,
   icon,
   label,
   onPress,
@@ -613,6 +794,7 @@ function DetailActionRow({
   accessibilityHint?: string;
   description: string;
   destructive?: boolean;
+  disabled?: boolean;
   icon: keyof typeof Ionicons.glyphMap;
   label: string;
   onPress: () => void;
@@ -626,6 +808,8 @@ function DetailActionRow({
       accessibilityHint={accessibilityHint}
       accessibilityLabel={label}
       accessibilityRole="button"
+      accessibilityState={{ disabled }}
+      disabled={disabled}
       onPress={() => {
         haptics.selection();
         onPress();
@@ -684,6 +868,20 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     flexDirection: 'row',
     gap: 6,
+  },
+  dayOffRow: {
+    alignItems: 'center',
+    borderTopWidth: StyleSheet.hairlineWidth,
+    flexDirection: 'row',
+    gap: Spacing.sm,
+    marginTop: Spacing.sm,
+    paddingTop: Spacing.md,
+  },
+  dayOffText: {
+    ...TextPresets.label,
+    flex: 1,
+    fontSize: 13,
+    lineHeight: 18,
   },
   heroMetaText: {
     ...TextPresets.body,

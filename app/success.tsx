@@ -34,6 +34,7 @@ import {
   getCountedMisses,
   getFailureOccurrenceTimestamp,
   getSuccessOccurrenceTimestamp,
+  wasClearedEarly,
 } from '@/lib/alarm-history';
 import { formatAlarmRuntimeTime, formatScheduledFor, readAlarmStore } from '@/lib/alarms';
 import { getPrimaryAlarm } from '@/lib/dashboard';
@@ -440,7 +441,7 @@ export default function SuccessScreen() {
   }, [successState]);
 
   const rawClearSpeedSeconds =
-    !isSetupComplete && typeof successState?.successEntry?.timeToScanSeconds === 'number'
+    !isSetupComplete && successState?.successEntry && !wasClearedEarly(successState.successEntry)
       ? successState.successEntry.timeToScanSeconds
       : null;
   const animatedClearSpeed = useAnimatedCountUp({
