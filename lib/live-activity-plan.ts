@@ -1,4 +1,5 @@
 import type { Alarm } from '../types/alarm';
+import { getEnteredPlace } from './checkpoint-templates';
 
 /**
  * Pure planning for the checkpoint Live Activity: which checkpoint to show and
@@ -35,6 +36,7 @@ type PlannableAlarm = Pick<
   | 'proofCodeType'
   | 'checklistItems'
   | 'placeObject'
+  | 'useCaseType'
 >;
 
 export function getCheckpointActivityWindow(alarm: PlannableAlarm) {
@@ -139,7 +141,7 @@ export function buildCheckpointActivityPayload(
     title: alarm.label.trim() || 'Checkpoint',
     badgeKind: badge.kind,
     badgeLabel: badge.label,
-    placeHint: alarm.placeObject?.trim() ?? '',
+    placeHint: getEnteredPlace(alarm),
     firesAtMs: window.firesAtMs,
     deadlineMs: window.deadlineMs,
     ringingUrl: buildCheckpointDeepLink(alarm.id, scheme),

@@ -536,9 +536,7 @@ export default function SuccessScreen() {
   const showAccountabilityAction = isFirstClear && !shouldPromptSecondCheckpoint;
   const hasBadges = !isSetupComplete && successState.activeBadges.length > 0;
   const nextRevealDelay = hasBadges ? 545 : 465;
-  const rhythmLabel = `${successState.currentStreak}-${
-    successState.alarm?.repeatSchedule === 'once' ? 'clear' : 'day'
-  } rhythm`;
+  const streakLabel = `${successState.currentStreak}-clear streak`;
 
   return (
     <AppScreen
@@ -643,7 +641,7 @@ export default function SuccessScreen() {
             <View
               accessibilityLabel={
                 successState.gracePassUnlocked
-                  ? `${rhythmLabel} unlocked a Grace Pass`
+                  ? `${streakLabel} unlocked a Grace Pass`
                   : 'Grace Pass banked. It can protect your streak from one miss.'
               }
               accessible
@@ -665,7 +663,7 @@ export default function SuccessScreen() {
                   { color: successState.gracePassUnlocked ? colors.warning : colors.textSoft },
                 ]}>
                 {successState.gracePassUnlocked
-                  ? `${rhythmLabel} unlocked a Grace Pass`
+                  ? `${streakLabel} unlocked a Grace Pass`
                   : 'Grace Pass banked · covers one future miss'}
               </Text>
             </View>
@@ -1041,11 +1039,11 @@ const styles = StyleSheet.create({
     position: 'absolute',
     width: 86,
   },
+  // Exact radii: clipping to the oversized pill radius cuts the circle's sides flat.
   medalOuter: {
-    borderRadius: Radius.pill,
+    borderRadius: 43,
     borderWidth: 3,
     height: 86,
-    overflow: 'hidden',
     shadowOffset: { width: 0, height: 10 },
     shadowOpacity: 0.28,
     shadowRadius: 18,
@@ -1053,8 +1051,10 @@ const styles = StyleSheet.create({
   },
   medalGradient: {
     alignItems: 'center',
+    borderRadius: 40,
     flex: 1,
     justifyContent: 'center',
+    overflow: 'hidden',
     padding: 5,
   },
   medalInnerRing: {

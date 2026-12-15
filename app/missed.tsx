@@ -547,7 +547,6 @@ export default function MissedScreen() {
             phase={gracePhase}
             preservedStreak={state.graceRecovery.preservedStreak}
             reduceMotion={reduceMotion}
-            unitLabel={state.alarm.repeatSchedule === 'once' ? 'clear' : 'day'}
           />
         </GentleReveal>
       ) : null}
@@ -583,7 +582,9 @@ export default function MissedScreen() {
                   ? RECOVERY_CONFIRMATION_COPY.adjust.detail
                   : processingAction === 'adjust'
                     ? 'Opening checkpoint...'
-                    : 'Change time, schedule, or code location'
+                    : state.alarm.completionMethod === 'scan'
+                      ? 'Change time, schedule, or code location'
+                      : 'Change time, schedule, or how you finish'
               }
               disabled={isBusy}
               icon="options-outline"
@@ -638,13 +639,11 @@ function GracePassCard({
   phase,
   preservedStreak,
   reduceMotion,
-  unitLabel,
 }: {
   onUse: () => void;
   phase: GracePassPhase;
   preservedStreak: number;
   reduceMotion: boolean;
-  unitLabel: 'day' | 'clear';
 }) {
   const colorScheme = useColorScheme();
   const colors = getAppColors(colorScheme);
@@ -652,7 +651,7 @@ function GracePassCard({
   const pressScale = useSharedValue(1);
   const seal = useSharedValue(phase === 'spent' ? 1 : 0);
   const isSpent = phase === 'spent';
-  const streakLabel = `${preservedStreak}-${unitLabel} streak`;
+  const streakLabel = `${preservedStreak}-clear streak`;
 
   useEffect(() => {
     cancelAnimation(seal);
@@ -737,7 +736,7 @@ function GracePassCard({
               ? 'This miss is forgiven. Earn another with 7 clears in a row.'
               : phase === 'spending'
                 ? 'Using your pass…'
-                : 'Your 7-clear rhythm earned this. One tap and this slip doesn’t count.'}
+                : 'Your 7-clear streak earned this. One tap and this slip doesn’t count.'}
           </Text>
         </View>
         {!isSpent ? <Ionicons color={gold} name="chevron-forward" size={17} /> : null}

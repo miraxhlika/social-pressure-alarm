@@ -880,6 +880,17 @@ export default function CirclesScreen() {
       return;
     }
 
+    // Joining needs an account, so keep the code and show the invite with "Sign in to join".
+    if (!user) {
+      const nextInvite = { code: normalizedInviteCode };
+      haptics.success();
+      setInvite(nextInvite);
+      void savePendingCircleInvite(nextInvite).catch(() => null);
+      setInviteCode('');
+      closeCircleSheet();
+      return;
+    }
+
     setIsSubmitting(true);
 
     try {
@@ -1194,8 +1205,14 @@ export default function CirclesScreen() {
           icon="scan-outline"
           onAction={() => router.push({ pathname: '/create', params: { returnTo: '/circles' } })}
           title="Clear one checkpoint first"
-          tone="primary"
-        />
+          tone="primary">
+          <AppButton
+            icon="ticket-outline"
+            label="Join with a code"
+            onPress={() => openCircleSheet('join')}
+            variant="secondary"
+          />
+        </EmptyState>
       ) : !user && invite ? (
         <CircleInviteCard
           actionLabel="Sign in to join"
@@ -1211,6 +1228,9 @@ export default function CirclesScreen() {
           primaryActionLabel="Sign in to start a circle"
           primaryIcon="people-outline"
           onPrimaryAction={() => router.push('/sync')}
+          onSecondaryAction={() => openCircleSheet('join')}
+          secondaryActionLabel="Join with a code"
+          secondaryIcon="ticket-outline"
           subtitle="Create a private crew for morning wake-ups or gym check-ins. Cleared proofs build shared momentum, and one tap nudges a friend who slips."
           title="Accountability works better with 2–4 people you trust."
         />
@@ -1550,38 +1570,41 @@ export default function CirclesScreen() {
                   </Pressable>
                 </View>
 
-                <View style={[styles.sheetModePicker, { backgroundColor: colors.panelMuted }]}>
-                  {(['create', 'join'] as const).map((mode) => {
-                    const isSelected = circleSheetMode === mode;
+                {/* Starting a circle needs an account first, so guests only get the code field. */}
+                {user ? (
+                  <View style={[styles.sheetModePicker, { backgroundColor: colors.panelMuted }]}>
+                    {(['create', 'join'] as const).map((mode) => {
+                      const isSelected = circleSheetMode === mode;
 
-                    return (
-                      <Pressable
-                        accessibilityRole="button"
-                        accessibilityState={{ selected: isSelected }}
-                        key={mode}
-                        onPress={() => {
-                          haptics.selection();
-                          setSheetError('');
-                          setCircleSheetMode(mode);
-                        }}
-                        style={[
-                          styles.sheetModeButton,
-                          {
-                            backgroundColor: isSelected ? colors.elevated : 'transparent',
-                            borderColor: isSelected ? colors.line : 'transparent',
-                          },
-                        ]}>
-                        <Text
+                      return (
+                        <Pressable
+                          accessibilityRole="button"
+                          accessibilityState={{ selected: isSelected }}
+                          key={mode}
+                          onPress={() => {
+                            haptics.selection();
+                            setSheetError('');
+                            setCircleSheetMode(mode);
+                          }}
                           style={[
-                            styles.sheetModeLabel,
-                            { color: isSelected ? colors.text : colors.textSoft },
+                            styles.sheetModeButton,
+                            {
+                              backgroundColor: isSelected ? colors.elevated : 'transparent',
+                              borderColor: isSelected ? colors.line : 'transparent',
+                            },
                           ]}>
-                          {mode === 'create' ? 'Create new' : 'Join with code'}
-                        </Text>
-                      </Pressable>
-                    );
-                  })}
-                </View>
+                          <Text
+                            style={[
+                              styles.sheetModeLabel,
+                              { color: isSelected ? colors.text : colors.textSoft },
+                            ]}>
+                            {mode === 'create' ? 'Create new' : 'Join with code'}
+                          </Text>
+                        </Pressable>
+                      );
+                    })}
+                  </View>
+                ) : null}
 
                 {circleSheetMode === 'create' ? (
                   <View style={styles.sheetForm}>
@@ -1647,7 +1670,7 @@ export default function CirclesScreen() {
                     <AppButton
                       disabled={isSubmitting}
                       icon="enter-outline"
-                      label={isSubmitting ? 'Joining…' : 'Join circle'}
+                      label={isSubmitting ? 'Joining…' : user ? 'Join circle' : 'Continue'}
                       onPress={handleJoinCircle}
                       style={styles.sheetButton}
                     />
@@ -2251,7 +2274,7 @@ function NudgePillButton({
             styles.nudgePillLabel,
             { color: hasNudged ? colors.success : colors.primaryText },
           ]}>
-          {hasNudged ? 'Nudged ✓' : isNudging ? 'Sending…' : 'Nudge'}
+          {hasNudged ? 'Nudged' : isNudging ? 'Sending…' : 'Nudge'}
         </Text>
       </AnimatedPressable>
     </View>

@@ -59,7 +59,7 @@
       [
         "expo-camera",
         {
-          "cameraPermission": "Allow $(PRODUCT_NAME) to access your camera so you can scan proof codes.",
+          "cameraPermission": "Allow Checkpoint Alarm to use your camera so you can scan proof codes.",
           "recordAudioAndroid": false
         }
       ],

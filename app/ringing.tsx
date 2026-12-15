@@ -94,6 +94,11 @@ const PRACTICE_TO_FIRST_REMINDER_BUFFER_MS = 15 * 60 * 1000;
 const TIMER_RING_SIZE = 252;
 const TIMER_RING_SEGMENT_COUNT = 72;
 const TIMER_RING_SEGMENT_RADIUS = 122;
+// The clock and the buttons have to stay on screen together, so the text around them can only grow so far.
+const TIMER_MAX_FONT_SCALE = 1.15;
+const TITLE_MAX_FONT_SCALE = 1.2;
+const HEADER_MAX_FONT_SCALE = 1.3;
+const ACTION_MAX_FONT_SCALE = 1.5;
 const LOCK_ON_TRANSITION_MS = 360;
 const LOCK_ON_REDUCED_TRANSITION_MS = 120;
 
@@ -760,7 +765,7 @@ function HoldToConfirmButton({
         <View style={styles.scanButtonIcon}>
           <Ionicons color={actionForeground} name="checkmark-circle-outline" size={22} />
         </View>
-        <Text style={[styles.activePrimaryButtonText, { color: actionForeground }]}>{label}</Text>
+        <Text maxFontSizeMultiplier={ACTION_MAX_FONT_SCALE} style={[styles.activePrimaryButtonText, { color: actionForeground }]}>{label}</Text>
       </Pressable>
     );
   }
@@ -800,7 +805,7 @@ function HoldToConfirmButton({
         <View style={styles.scanButtonIcon}>
           <Ionicons color={actionForeground} name="checkmark-circle-outline" size={22} />
         </View>
-        <Text style={[styles.activePrimaryButtonText, { color: actionForeground }]}>{label}</Text>
+        <Text maxFontSizeMultiplier={ACTION_MAX_FONT_SCALE} style={[styles.activePrimaryButtonText, { color: actionForeground }]}>{label}</Text>
       </Animated.View>
     </GestureDetector>
   );
@@ -1572,36 +1577,41 @@ export default function RingingScreen() {
   if (!isScannerVisible) {
     return (
       <SafeAreaView style={[styles.safeArea, { backgroundColor: urgentBackground }]}>
+        {/* Outside the padded screen, so it also covers the status bar and home indicator areas. */}
+        <GlassBackdrop />
         <StatusBar style={isDark ? 'light' : 'dark'} />
         <View style={styles.activeScreen}>
-          <GlassBackdrop />
           <ScrollView
             bounces={false}
             contentContainerStyle={styles.activeContent}
-            showsVerticalScrollIndicator={false}>
+            showsVerticalScrollIndicator={false}
+            style={styles.activeScroll}>
             <View style={styles.activeHeader}>
               <GlassSurface material="control" style={styles.livePill}>
                 <View style={[styles.liveDot, { backgroundColor: toneAccent }]} />
-                <Text style={[styles.livePillText, { color: urgentText }]}>CHECKPOINT LIVE</Text>
+                <Text maxFontSizeMultiplier={HEADER_MAX_FONT_SCALE} style={[styles.livePillText, { color: urgentText }]}>CHECKPOINT LIVE</Text>
               </GlassSurface>
               <View style={styles.windowPill}>
                 <Ionicons color={urgentTextSoft} name="timer-outline" size={14} />
-                <Text style={[styles.windowPillText, { color: urgentTextSoft }]}>
+                <Text maxFontSizeMultiplier={HEADER_MAX_FONT_SCALE} style={[styles.windowPillText, { color: urgentTextSoft }]}>
                   {Math.ceil(gracePeriodSeconds / 60)} MIN WINDOW
                 </Text>
               </View>
             </View>
 
             <View style={styles.activeHeroCopy}>
-              <Text style={[styles.activeEyebrow, { color: toneAccent }]}>{eyebrowLabel}</Text>
+              <Text maxFontSizeMultiplier={HEADER_MAX_FONT_SCALE} style={[styles.activeEyebrow, { color: toneAccent }]}>{eyebrowLabel}</Text>
               <Text
                 adjustsFontSizeToFit
+                maxFontSizeMultiplier={TITLE_MAX_FONT_SCALE}
                 minimumFontScale={0.7}
                 numberOfLines={3}
                 style={[styles.activeTitle, { color: urgentText }]}>
                 {alarm.label}
               </Text>
-              <Text style={[styles.activeDescription, { color: urgentTextSoft }]}>
+              <Text
+                maxFontSizeMultiplier={ACTION_MAX_FONT_SCALE}
+                style={[styles.activeDescription, { color: urgentTextSoft }]}>
                 {liveInstructionCopy}
               </Text>
             </View>
@@ -1636,10 +1646,13 @@ export default function RingingScreen() {
                           : 'primary'
                     }
                     style={styles.timerOrbInner}>
-                    <Text style={[styles.timerLabel, { color: urgentTextSoft }]}>TIME REMAINING</Text>
+                    <Text maxFontSizeMultiplier={TIMER_MAX_FONT_SCALE} style={[styles.timerLabel, { color: urgentTextSoft }]}>TIME REMAINING</Text>
                     <Text
                       accessibilityLabel={`${remainingSeconds ?? alarm.gracePeriodSeconds} seconds left`}
                       accessibilityLiveRegion="none"
+                      adjustsFontSizeToFit
+                      maxFontSizeMultiplier={TIMER_MAX_FONT_SCALE}
+                      numberOfLines={1}
                       style={[styles.activeTime, { color: activeTimeColor }]}>
                       {formatRemainingClock(remainingSeconds, alarm.gracePeriodSeconds)}
                     </Text>
@@ -1691,85 +1704,90 @@ export default function RingingScreen() {
                 ))}
               </GlassSurface>
             ) : null}
-
-            <View style={styles.activeActions}>
-              {isConfirmCheckpoint ? (
-                <HoldToConfirmButton
-                  actionForeground={actionForeground}
-                  actionGradient={actionGradient}
-                  busy={completionStatus === 'saving'}
-                  disabled={isSubmitting || !isChecklistComplete}
-                  isInstantAccessibleMode={isInstantAccessibleMode}
-                  label={confirmActionLabel}
-                  onConfirm={handleConfirmLockIn}
-                  onEarlyRelease={handleEarlyHoldRelease}
-                  onHoldingChange={handleHoldingChange}
-                  resetKey={holdResetKey}
-                />
-              ) : (
-                <Pressable
-                  accessibilityHint={!isChecklistComplete ? 'Tick every checklist item first' : undefined}
-                  accessibilityLabel={scanActionLabel}
-                  accessibilityRole="button"
-                  accessibilityState={{
-                    busy: completionStatus === 'saving',
-                    disabled: isSubmitting || !isChecklistComplete,
-                  }}
-                  disabled={isSubmitting || !isChecklistComplete}
-                  onPress={() => {
-                    void handleStartScanner();
-                  }}
-                  style={({ pressed }) => [
-                    styles.activePrimaryButton,
-                    { opacity: isSubmitting || !isChecklistComplete ? 0.55 : 1 },
-                    pressed && styles.pressed,
-                  ]}>
-                  <LinearGradient colors={actionGradient} style={StyleSheet.absoluteFillObject} />
-                  <View style={styles.scanButtonIcon}>
-                    <Ionicons color={actionForeground} name="scan-outline" size={22} />
-                  </View>
-                  <Text style={[styles.activePrimaryButtonText, { color: actionForeground }]}>
-                    {scanActionLabel}
-                  </Text>
-                </Pressable>
-              )}
-
-              {snoozeMinutes >= 1 ? (
-                <Pressable
-                  accessibilityHint="Sends one more reminder before the window closes. It does not count as done."
-                  accessibilityRole="button"
-                  disabled={isSubmitting}
-                  onPress={() => {
-                    void handleSnooze();
-                  }}
-                  style={({ pressed }) => [
-                    styles.snoozeButton,
-                    { borderColor: colors.border, opacity: isSubmitting ? 0.55 : 1 },
-                    pressed && styles.pressed,
-                  ]}>
-                  <Ionicons color={urgentText} name="time-outline" size={18} />
-                  <Text style={[styles.snoozeButtonText, { color: urgentText }]}>
-                    Remind me in {snoozeMinutes} min
-                  </Text>
-                </Pressable>
-              ) : null}
-
-              <View style={styles.activeLockRow}>
-                <Ionicons
-                  color={urgentTextSoft}
-                  name={isConfirmCheckpoint ? 'information-circle-outline' : 'lock-closed-outline'}
-                  size={13}
-                />
-                <Text style={[styles.activeLockText, { color: urgentTextSoft }]}>
-                  {showHoldHint
-                    ? 'Keep holding for a moment to confirm.'
-                    : isConfirmCheckpoint
-                      ? 'Only counts once you check in. Snoozing does not.'
-                      : 'Only the linked code can clear this checkpoint'}
-                </Text>
-              </View>
-            </View>
           </ScrollView>
+
+          <View style={styles.activeActions}>
+            <LinearGradient
+              colors={[withAlpha(urgentBackground, '00'), withAlpha(urgentBackground, 'E6')]}
+              pointerEvents="none"
+              style={styles.activeActionsFade}
+            />
+            {isConfirmCheckpoint ? (
+              <HoldToConfirmButton
+                actionForeground={actionForeground}
+                actionGradient={actionGradient}
+                busy={completionStatus === 'saving'}
+                disabled={isSubmitting || !isChecklistComplete}
+                isInstantAccessibleMode={isInstantAccessibleMode}
+                label={confirmActionLabel}
+                onConfirm={handleConfirmLockIn}
+                onEarlyRelease={handleEarlyHoldRelease}
+                onHoldingChange={handleHoldingChange}
+                resetKey={holdResetKey}
+              />
+            ) : (
+              <Pressable
+                accessibilityHint={!isChecklistComplete ? 'Tick every checklist item first' : undefined}
+                accessibilityLabel={scanActionLabel}
+                accessibilityRole="button"
+                accessibilityState={{
+                  busy: completionStatus === 'saving',
+                  disabled: isSubmitting || !isChecklistComplete,
+                }}
+                disabled={isSubmitting || !isChecklistComplete}
+                onPress={() => {
+                  void handleStartScanner();
+                }}
+                style={({ pressed }) => [
+                  styles.activePrimaryButton,
+                  { opacity: isSubmitting || !isChecklistComplete ? 0.55 : 1 },
+                  pressed && styles.pressed,
+                ]}>
+                <LinearGradient colors={actionGradient} style={StyleSheet.absoluteFillObject} />
+                <View style={styles.scanButtonIcon}>
+                  <Ionicons color={actionForeground} name="scan-outline" size={22} />
+                </View>
+                <Text maxFontSizeMultiplier={ACTION_MAX_FONT_SCALE} style={[styles.activePrimaryButtonText, { color: actionForeground }]}>
+                  {scanActionLabel}
+                </Text>
+              </Pressable>
+            )}
+
+            {snoozeMinutes >= 1 ? (
+              <Pressable
+                accessibilityHint="Sends one more reminder before the window closes. It does not count as done."
+                accessibilityRole="button"
+                disabled={isSubmitting}
+                onPress={() => {
+                  void handleSnooze();
+                }}
+                style={({ pressed }) => [
+                  styles.snoozeButton,
+                  { borderColor: colors.border, opacity: isSubmitting ? 0.55 : 1 },
+                  pressed && styles.pressed,
+                ]}>
+                <Ionicons color={urgentText} name="time-outline" size={18} />
+                <Text maxFontSizeMultiplier={ACTION_MAX_FONT_SCALE} style={[styles.snoozeButtonText, { color: urgentText }]}>
+                  Remind me in {snoozeMinutes} min
+                </Text>
+              </Pressable>
+            ) : null}
+
+            <View style={styles.activeLockRow}>
+              <Ionicons
+                color={urgentTextSoft}
+                name={isConfirmCheckpoint ? 'information-circle-outline' : 'lock-closed-outline'}
+                size={13}
+              />
+              <Text maxFontSizeMultiplier={ACTION_MAX_FONT_SCALE} style={[styles.activeLockText, { color: urgentTextSoft }]}>
+                {showHoldHint
+                  ? 'Keep holding for a moment to confirm.'
+                  : isConfirmCheckpoint
+                    ? 'Only counts once you check in. Snoozing does not.'
+                    : 'Only the linked code can clear this checkpoint'}
+              </Text>
+            </View>
+          </View>
         </View>
       </SafeAreaView>
     );
@@ -1973,9 +1991,13 @@ const styles = StyleSheet.create({
     paddingTop: Spacing.md,
     position: 'relative',
   },
+  activeScroll: {
+    flex: 1,
+  },
   activeContent: {
     flexGrow: 1,
     gap: 12,
+    paddingBottom: Spacing.xl,
     width: '100%',
   },
   activeHeader: {
@@ -2118,6 +2140,7 @@ const styles = StyleSheet.create({
     paddingBottom: 4,
   },
   checklistTitle: {
+    flexShrink: 1,
     fontFamily: Fonts.rounded,
     fontSize: 13,
     fontWeight: '900',
@@ -2223,8 +2246,15 @@ const styles = StyleSheet.create({
   },
   activeActions: {
     gap: 11,
-    marginTop: 'auto',
+    paddingTop: Spacing.sm,
     width: '100%',
+  },
+  activeActionsFade: {
+    height: Spacing.xl,
+    left: 0,
+    position: 'absolute',
+    right: 0,
+    top: -Spacing.xl,
   },
   activePrimaryButton: {
     alignItems: 'center',

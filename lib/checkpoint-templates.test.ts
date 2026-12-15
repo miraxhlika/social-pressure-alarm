@@ -4,6 +4,7 @@ import {
   getCheckpointLiveCopy,
   getCheckpointNotificationCopy,
   getCheckpointReadinessNotificationCopy,
+  getEnteredPlace,
 } from './checkpoint-templates';
 
 function assertEquals<T>(actual: T, expected: T) {
@@ -95,4 +96,15 @@ Deno.test('confirm reminders are unchanged', () => {
     title: 'Time to check in: Wake up',
     body: 'Get out of bed and onto your feet, then hold to confirm. You have 10 min.',
   });
+});
+
+Deno.test('only a place someone chose counts as their place', () => {
+  const confirm = { useCaseType: 'wake_up', label: 'Wake up', completionMethod: 'confirm' } as const;
+
+  assertEquals(getEnteredPlace({ ...confirm, placeObject: 'Bathroom sink' }), '');
+  assertEquals(getEnteredPlace({ ...confirm, placeObject: ' Kitchen ' }), 'Kitchen');
+  assertEquals(getEnteredPlace({ ...confirm, placeObject: 'wake up' }), '');
+  assertEquals(getEnteredPlace({ ...confirm, placeObject: undefined }), '');
+  // A scan checkpoint really does send people to the example place.
+  assertEquals(getEnteredPlace({ ...confirm, completionMethod: 'scan', placeObject: 'Bathroom sink' }), 'Bathroom sink');
 });

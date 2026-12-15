@@ -483,7 +483,7 @@ function HowItWorksStep({
   onNext: () => void;
   width: number;
 }) {
-  const { styles } = useOnboardingTheme();
+  const { styles, colors } = useOnboardingTheme();
   return (
     <ScrollView style={{ width }} contentContainerStyle={styles.screen} showsVerticalScrollIndicator={false}>
       <Header title="How it works" description="Three simple steps to follow through." />
@@ -500,15 +500,14 @@ function HowItWorksStep({
         ))}
       </GlassSurface>
 
-      <GlassSurface tone="muted" style={styles.worksWithCard}>
-        <View>
-          <Text style={styles.worksLabel}>Optional stricter check</Text>
-          <Text style={styles.worksBody}>QR codes and barcodes</Text>
+      <GlassSurface tone="muted" style={styles.circlesCard}>
+        <View style={styles.circlesCopy}>
+          <Text style={styles.circlesLabel}>Optional: bring a friend</Text>
+          <Text style={styles.circlesBody}>
+            People in your circle can cheer you on, or nudge you after a miss.
+          </Text>
         </View>
-        <View style={styles.codeSamples}>
-          <MiniQr />
-          <MiniBarcode />
-        </View>
+        <Ionicons color={colors.primary} name="people-outline" size={34} />
       </GlassSurface>
 
       <View style={styles.actions}>
@@ -610,10 +609,6 @@ function PermissionsStep({
         ? 'Blocked'
         : 'When you save';
   const cameraBadge = isCameraEnabled ? 'Ready' : cameraDenied ? 'Blocked' : 'When you scan';
-  const requirementMessage =
-    notificationDenied || cameraDenied
-      ? 'A permission is blocked in system settings. You can fix it now, or continue and enable it when setup asks.'
-      : 'No account needed. Camera and notifications are requested only when you need them.';
 
   return (
     <ScrollView style={{ width }} contentContainerStyle={styles.screen} showsVerticalScrollIndicator={false}>
@@ -623,7 +618,7 @@ function PermissionsStep({
             Local-first.{'\n'}Ask later.
           </>
         }
-        description="Start without an account. Permissions are requested in context, not up front."
+        description="Start without an account. We only ask for access when you need it."
       />
 
       <GlassSurface material="sheet" style={styles.permissionList}>
@@ -681,20 +676,15 @@ function PermissionsStep({
           onPress={onOptionalSignIn}
           variant="secondary"
         />
-        <View style={[styles.controlNote, notificationDenied || cameraDenied ? styles.requirementNote : null]}>
-          <Ionicons
-            color={notificationDenied || cameraDenied ? colors.warning : colors.textSoft}
-            name={notificationDenied || cameraDenied ? 'information-circle-outline' : 'shield-checkmark-outline'}
-            size={18}
-          />
-          <Text
-            style={[
-              styles.controlText,
-              notificationDenied || cameraDenied ? styles.requirementText : null,
-            ]}>
-            {requirementMessage}
-          </Text>
-        </View>
+        {notificationDenied || cameraDenied ? (
+          <View style={styles.controlNote}>
+            <Ionicons color={colors.warning} name="information-circle-outline" size={18} />
+            <Text style={styles.controlText}>
+              A permission is blocked in system settings. You can fix it now, or continue and enable it when setup
+              asks.
+            </Text>
+          </View>
+        ) : null}
       </View>
     </ScrollView>
   );
@@ -863,53 +853,33 @@ function StepProofIcon() {
   const { styles } = useOnboardingTheme();
   return (
     <View style={styles.stepProofIcon}>
-      <QrCodeGlyph variant="step" />
-      <BarcodeGlyph variant="step" />
+      <QrCodeGlyph />
+      <BarcodeGlyph />
     </View>
   );
 }
 
-function MiniQr() {
+function QrCodeGlyph() {
   const { styles } = useOnboardingTheme();
-  return (
-    <View style={styles.miniQr}>
-      <QrCodeGlyph variant="mini" />
-    </View>
-  );
-}
-
-function MiniBarcode() {
-  const { styles } = useOnboardingTheme();
-  return (
-    <View style={styles.miniBarcode}>
-      <BarcodeGlyph variant="mini" />
-    </View>
-  );
-}
-
-function QrCodeGlyph({ variant }: { variant: 'mini' | 'step' }) {
-  const { styles } = useOnboardingTheme();
-  const cellStyle = variant === 'step' ? styles.qrCellStep : styles.qrCellMini;
 
   return (
-    <View style={[styles.qrCodeGlyph, variant === 'step' ? styles.qrCodeStep : styles.qrCodeMini]}>
+    <View style={styles.qrCodeGlyph}>
       {Array.from({ length: 49 }).map((_, index) => {
         const row = Math.floor(index / 7);
         const col = index % 7;
 
-        return <View key={index} style={[cellStyle, isQrCellOn(row, col) ? styles.qrBitOn : null]} />;
+        return <View key={index} style={[styles.qrCell, isQrCellOn(row, col) ? styles.qrBitOn : null]} />;
       })}
     </View>
   );
 }
 
-function BarcodeGlyph({ variant }: { variant: 'mini' | 'step' }) {
+function BarcodeGlyph() {
   const { styles } = useOnboardingTheme();
-  const bars = variant === 'step' ? STEP_BARCODE_BARS : MINI_BARCODE_BARS;
 
   return (
-    <View style={[styles.barcodeGlyph, variant === 'step' ? styles.barcodeStep : styles.barcodeMini]}>
-      {bars.map((bar, index) => (
+    <View style={styles.barcodeGlyph}>
+      {BARCODE_BARS.map((bar, index) => (
         <View
           key={`${bar.height}-${bar.width}-${index}`}
           style={[styles.barcodeGlyphBar, { height: bar.height, width: bar.width }]}
@@ -947,27 +917,16 @@ const QR_DETAIL_CELLS = [
   [6, 3],
   [6, 5],
 ] as const;
-const STEP_BARCODE_BARS = [
-  { height: 15, width: 2 },
-  { height: 9, width: 1 },
-  { height: 16, width: 3 },
-  { height: 11, width: 1 },
-  { height: 17, width: 2 },
-  { height: 13, width: 3 },
+const BARCODE_BARS = [
+  { height: 11, width: 2 },
+  { height: 7, width: 1 },
+  { height: 12, width: 2 },
   { height: 8, width: 1 },
-  { height: 16, width: 2 },
-  { height: 10, width: 1 },
-] as const;
-const MINI_BARCODE_BARS = [
-  { height: 23, width: 2 },
-  { height: 13, width: 1 },
-  { height: 25, width: 3 },
-  { height: 17, width: 1 },
-  { height: 27, width: 2 },
-  { height: 20, width: 3 },
-  { height: 12, width: 1 },
-  { height: 25, width: 2 },
-  { height: 15, width: 1 },
+  { height: 12, width: 2 },
+  { height: 9, width: 2 },
+  { height: 6, width: 1 },
+  { height: 11, width: 2 },
+  { height: 7, width: 1 },
 ] as const;
 
 const createStyles = (colors: AppColors) => StyleSheet.create({
@@ -1120,72 +1079,39 @@ const createStyles = (colors: AppColors) => StyleSheet.create({
     fontWeight: '600',
     lineHeight: 18,
   },
-  worksWithCard: {
+  circlesCard: {
     alignItems: 'center',
     flexDirection: 'row',
-    justifyContent: 'space-between',
+    gap: Spacing.md,
     paddingVertical: Spacing.md,
     paddingHorizontal: Spacing.lg,
   },
-  worksLabel: {
+  circlesCopy: {
+    flex: 1,
+    minWidth: 0,
+  },
+  circlesLabel: {
     color: colors.text,
     fontFamily: Fonts.rounded,
     fontSize: 13,
     fontWeight: '800',
     lineHeight: 18,
   },
-  worksBody: {
+  circlesBody: {
     color: colors.textSoft,
     fontFamily: Fonts.sans,
     fontSize: 13,
     fontWeight: '600',
     lineHeight: 18,
   },
-  codeSamples: {
-    alignItems: 'center',
-    flexDirection: 'row',
-    gap: Spacing.sm,
-  },
-  miniQr: {
-    alignItems: 'center',
-    backgroundColor: colors.elevated,
-    borderColor: colors.border,
-    borderRadius: 8,
-    borderWidth: 1,
-    height: 44,
-    justifyContent: 'center',
-    padding: 6,
-    width: 44,
-  },
-  miniBarcode: {
-    alignItems: 'center',
-    backgroundColor: colors.elevated,
-    borderColor: colors.border,
-    borderRadius: 8,
-    borderWidth: 1,
-    height: 44,
-    justifyContent: 'center',
-    paddingHorizontal: 6,
-  },
   qrCodeGlyph: {
     flexDirection: 'row',
     flexWrap: 'wrap',
-  },
-  qrCodeStep: {
-    height: 40,
-    width: 40,
-  },
-  qrCodeMini: {
     height: 28,
     width: 28,
   },
-  qrCellStep: {
+  qrCell: {
     backgroundColor: 'transparent',
-    height: 5.7,
-    width: 5.7,
-  },
-  qrCellMini: {
-    backgroundColor: colors.elevated,
     height: 4,
     width: 4,
   },
@@ -1193,12 +1119,7 @@ const createStyles = (colors: AppColors) => StyleSheet.create({
     alignItems: 'flex-end',
     flexDirection: 'row',
     gap: 2.5,
-  },
-  barcodeStep: {
-    height: 20,
-  },
-  barcodeMini: {
-    height: 28,
+    height: 12,
   },
   barcodeGlyphBar: {
     backgroundColor: colors.primary,
@@ -1295,27 +1216,18 @@ const createStyles = (colors: AppColors) => StyleSheet.create({
     paddingVertical: Spacing.md,
   },
   controlNote: {
-    alignItems: 'center',
+    alignItems: 'flex-start',
     flexDirection: 'row',
     gap: Spacing.sm,
-    justifyContent: 'center',
     paddingTop: Spacing.xs,
   },
-  requirementNote: {
-    alignItems: 'flex-start',
-  },
   controlText: {
-    color: colors.textSoft,
+    color: colors.text,
     flexShrink: 1,
     fontFamily: Fonts.sans,
     fontSize: 12,
     fontWeight: '600',
     lineHeight: 16,
-    textAlign: 'center',
-  },
-  requirementText: {
-    color: colors.text,
-    textAlign: 'left',
   },
 });
 

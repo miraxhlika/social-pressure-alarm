@@ -54,6 +54,17 @@ async function writeSnoozeStore(store: SnoozeStore) {
   const now = Date.now();
   const activeEntries = Object.entries(store).filter(([, record]) => new Date(record.until).getTime() > now);
   await writeScopedStorageValue(SNOOZE_STORAGE_KEY, JSON.stringify(Object.fromEntries(activeEntries)));
+  snoozeListeners.forEach((listener) => listener());
+}
+
+const snoozeListeners = new Set<() => void>();
+
+/** Calls back whenever a snooze is set or cleared. */
+export function subscribeToSnoozes(listener: () => void) {
+  snoozeListeners.add(listener);
+  return () => {
+    snoozeListeners.delete(listener);
+  };
 }
 
 export function getAvailableSnoozeMinutes(remainingSeconds: number | null) {
@@ -85,18 +96,24 @@ export async function clearAlarmSnooze(alarmId: string) {
   await writeSnoozeStore(store);
 }
 
+/** When each snoozed run will remind again, by alarm id. Runs that are not snoozed are left out. */
+export async function getSnoozedUntil(alarms: Pick<Alarm, 'id' | 'scheduledFor'>[], now = Date.now()) {
+  const store = await readSnoozeStore();
+  const snoozedUntil = new Map<string, number>();
+
+  for (const alarm of alarms) {
+    const record = store[alarm.id];
+    const until = record ? new Date(record.until).getTime() : 0;
+
+    if (record && record.scheduledFor === alarm.scheduledFor && until > now) {
+      snoozedUntil.set(alarm.id, until);
+    }
+  }
+
+  return snoozedUntil;
+}
+
 /** Snoozed alarms should not reopen the live screen until their reminder is due. */
 export async function getSnoozedAlarmIds(alarms: Pick<Alarm, 'id' | 'scheduledFor'>[], now = Date.now()) {
-  const store = await readSnoozeStore();
-
-  return new Set(
-    alarms
-      .filter((alarm) => {
-        const record = store[alarm.id];
-        return Boolean(
-          record && record.scheduledFor === alarm.scheduledFor && new Date(record.until).getTime() > now
-        );
-      })
-      .map((alarm) => alarm.id)
-  );
+  return new Set((await getSnoozedUntil(alarms, now)).keys());
 }

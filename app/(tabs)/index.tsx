@@ -35,6 +35,7 @@ import {
 } from '@/constants/theme';
 import { useColorScheme } from '@/hooks/use-color-scheme';
 import { useSavedCheckpoint } from '@/hooks/use-saved-checkpoint';
+import { useSnoozedUntil } from '@/hooks/use-snoozed-until';
 import {
   getFailureOccurrenceTimestamp,
   getSuccessOccurrenceTimestamp,
@@ -161,7 +162,19 @@ function formatDueDistance(timestamp: string | number | Date, now = new Date()) 
   return `Due in ${hours}h ${minutes}m`;
 }
 
-function getHeroPresentation(alarm: Alarm | null, phaseLabel: string, now = new Date()) {
+/** Null once the reminder is due, when the checkpoint is simply ringing again. */
+function formatSnoozedUntil(snoozedUntil: number | undefined, now: Date) {
+  return snoozedUntil && snoozedUntil > now.getTime()
+    ? `Reminding you at ${formatTimelineTime(snoozedUntil)}`
+    : null;
+}
+
+function getHeroPresentation(
+  alarm: Alarm | null,
+  phaseLabel: string,
+  now = new Date(),
+  snoozedUntil?: number
+) {
   if (!alarm) {
     return {
       badgeLabel: phaseLabel,
@@ -215,11 +228,13 @@ function getHeroPresentation(alarm: Alarm | null, phaseLabel: string, now = new 
       remainingRatio = Math.max(0.06, Math.min(1, remainingMs / graceMs));
     }
 
+    const snoozeLabel = formatSnoozedUntil(snoozedUntil, now);
+
     return {
-      badgeLabel: 'Live',
-      countdownReadout: 'Ringing now',
+      badgeLabel: snoozeLabel ? 'Snoozed' : 'Live',
+      countdownReadout: snoozeLabel ?? 'Ringing now',
       dayHeadline: null,
-      detail: `Window open · ${reachWindow}`,
+      detail: snoozeLabel ? reachWindow : `Window open · ${reachWindow}`,
       isFutureDay: false,
       kicker: 'READY TO CHECK IN',
       mood: 'live' as HeroMood,
@@ -405,7 +420,8 @@ function getTodayTimeline(
   successHistory: SuccessHistoryEntry[],
   failureHistory: FailureHistoryEntry[],
   alarms: Alarm[],
-  now = new Date()
+  now = new Date(),
+  snoozedUntil: ReadonlyMap<string, number> = new Map()
 ) {
   const todayClears = getUniqueTodayClears(successHistory);
   const todayMisses = getUniqueTodayMisses(failureHistory);
@@ -450,7 +466,7 @@ function getTodayTimeline(
         id: `scheduled-${alarm.id}`,
         alarmId: alarm.id,
         title: alarm.label,
-        detail: formatDueDistance(scheduledDate, now),
+        detail: formatSnoozedUntil(snoozedUntil.get(alarm.id), now) ?? formatDueDistance(scheduledDate, now),
         statusLabel: isDue ? 'Live' : 'Soon',
         tone: isDue ? 'warning' : 'primary',
         sortAt: scheduledDate.getTime(),
@@ -713,9 +729,9 @@ function MomentumStrip({
   const { reduceMotion } = useMaterialPreferences();
   const hasTodayPlan = totalToday > 0;
   const targetRatio = hasTodayPlan
-    ? Math.max(completedToday > 0 ? 0.08 : 0.03, Math.min(1, completedToday / totalToday))
-    : Math.max(weeklyProgress > 0 ? 0.08 : 0.03, Math.min(1, weeklyProgress));
-  const fill = useSharedValue(reduceMotion ? targetRatio : 0.03);
+    ? Math.min(1, completedToday / totalToday)
+    : Math.min(1, weeklyProgress);
+  const fill = useSharedValue(reduceMotion ? targetRatio : 0);
 
   useEffect(() => {
     cancelAnimation(fill);
@@ -734,7 +750,7 @@ function MomentumStrip({
   }, [fill, reduceMotion, targetRatio]);
 
   const fillStyle = useAnimatedStyle(() => ({
-    transform: [{ scaleX: Math.max(0.03, Math.min(1, fill.get())) }],
+    transform: [{ scaleX: fill.get() }],
   }));
 
   const headline = hasTodayPlan
@@ -745,7 +761,7 @@ function MomentumStrip({
 
   return (
     <SpringPressable
-      accessibilityLabel={`${headline}. ${currentStreak} clear streak. Open progress history.`}
+      accessibilityLabel={`${headline}. ${currentStreak}-clear streak. Open progress history.`}
       onPress={() => {
         haptics.selection();
         onPress();
@@ -835,7 +851,7 @@ function ComebackCard({
           <View style={styles.comebackCopy}>
             <Text style={[styles.comebackTitle, { color: colors.text }]}>You missed {comeback.label}</Text>
             <Text style={[styles.comebackBody, { color: colors.textSoft }]}>
-              Use your Grace Pass to keep your streak of {comeback.preservedStreak}.
+              Use your Grace Pass to keep your {comeback.preservedStreak}-clear streak.
             </Text>
           </View>
         </View>
@@ -885,6 +901,7 @@ export default function TodayScreen() {
     notificationsEnabled: true,
   });
   const savedCheckpoint = useSavedCheckpoint(state.alarms);
+  const snoozedUntil = useSnoozedUntil(state.alarms);
 
   useEffect(() => {
     const interval = setInterval(() => {
@@ -1007,14 +1024,20 @@ export default function TodayScreen() {
   );
   const focusedPhaseLabel = getAlarmPhaseLabel(focusedAlarm);
   const hero = useMemo(
-    () => getHeroPresentation(focusedAlarm, focusedPhaseLabel, nowDate),
-    [focusedAlarm, focusedPhaseLabel, nowDate]
+    () =>
+      getHeroPresentation(
+        focusedAlarm,
+        focusedPhaseLabel,
+        nowDate,
+        focusedAlarm ? snoozedUntil.get(focusedAlarm.id) : undefined
+      ),
+    [focusedAlarm, focusedPhaseLabel, nowDate, snoozedUntil]
   );
 
   const weeklyReliability = getWeeklyReliabilityCopy(state.progressSummary);
   const todayTimeline = useMemo(
-    () => getTodayTimeline(state.successHistory, state.failureHistory, state.alarms, nowDate),
-    [nowDate, state.alarms, state.failureHistory, state.successHistory]
+    () => getTodayTimeline(state.successHistory, state.failureHistory, state.alarms, nowDate, snoozedUntil),
+    [nowDate, snoozedUntil, state.alarms, state.failureHistory, state.successHistory]
   );
   const dayScaleEvents = useMemo<DayScaleEvent[]>(
     () =>
@@ -1402,7 +1425,7 @@ export default function TodayScreen() {
               {todayTimeline.length > 0 ? (
                 todayTimeline.map((item, index) => {
                   const canPreviewOnHorizon =
-                    todayTimeline.length > 1 && alarmById.has(item.alarmId);
+                    todayTimeline.length > 1 && alarmById.has(item.alarmId) && !canRecover(item);
                   const isFocusedOnHorizon = focusedAlarm?.id === item.alarmId;
 
                   return (
@@ -1546,6 +1569,11 @@ function UpcomingCheckpointCard({
   );
 }
 
+/** A miss that still counts and can be acted on. */
+function canRecover(item: TimelineItem) {
+  return item.destination === 'missed' && !item.isForgiven;
+}
+
 function TimelineRow({
   canPreview,
   isFocused,
@@ -1571,6 +1599,8 @@ function TimelineRow({
           ? colors.warning
           : colors.primary;
   const isSuccess = item.tone === 'success';
+  const isMissed = item.tone === 'danger';
+  const showRecover = canRecover(item);
 
   return (
     <View
@@ -1587,6 +1617,7 @@ function TimelineRow({
           : null,
       ]}>
       <SpringPressable
+        accessibilityHint={showRecover ? 'Opens ways to recover from this miss' : undefined}
         accessibilityLabel={`${item.title}. ${item.detail}. ${item.timeLabel}`}
         onPress={onPress}
         style={styles.timelineRow}>
@@ -1598,11 +1629,12 @@ function TimelineRow({
             style={[
               styles.timelineDot,
               {
-                backgroundColor: isSuccess ? dotColor : colors.elevated,
+                backgroundColor: isSuccess || isMissed ? dotColor : colors.elevated,
                 borderColor: dotColor,
               },
             ]}>
             {isSuccess ? <Ionicons color={colors.successText} name="checkmark" size={9} /> : null}
+            {isMissed ? <Ionicons color={colors.dangerText} name="close" size={10} /> : null}
           </View>
           {showLine ? (
             <View style={[styles.timelineStem, { backgroundColor: colors.line }]} />
@@ -1612,11 +1644,19 @@ function TimelineRow({
           <Text numberOfLines={1} style={[styles.timelineTitle, { color: colors.text }]}>
             {item.title}
           </Text>
-          <Text numberOfLines={1} style={[styles.timelineDetail, { color: colors.textSoft }]}>
+          <Text
+            numberOfLines={1}
+            style={[styles.timelineDetail, { color: isMissed ? colors.danger : colors.textSoft }]}>
             {item.detail}
           </Text>
         </View>
-        <Ionicons color={colors.muted} name="chevron-forward" size={14} style={styles.timelineChevron} />
+        {showRecover ? (
+          <View style={[styles.timelineRecover, { backgroundColor: colors.dangerSurface }]}>
+            <Text style={[styles.timelineRecoverLabel, { color: colors.danger }]}>Recover</Text>
+          </View>
+        ) : canPreview ? null : (
+          <Ionicons color={colors.muted} name="chevron-forward" size={14} style={styles.timelineChevron} />
+        )}
       </SpringPressable>
       {canPreview && onPreviewPress ? (
         <Pressable
@@ -2015,6 +2055,17 @@ const styles = StyleSheet.create({
   },
   timelineChevron: {
     marginTop: 4,
+  },
+  timelineRecover: {
+    alignSelf: 'center',
+    borderRadius: Radius.pill,
+    paddingHorizontal: 12,
+    paddingVertical: 6,
+  },
+  timelineRecoverLabel: {
+    ...TextPresets.label,
+    fontSize: 12,
+    lineHeight: 16,
   },
   timelinePinButton: {
     marginTop: 1,
