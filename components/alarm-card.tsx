@@ -33,7 +33,7 @@ import {
   formatScheduledFor,
   getAlarmPhase,
 } from '@/lib/alarms';
-import { formatGracePeriodLabel } from '@/lib/checkpoint-templates';
+import { formatGracePeriodLabel, getEnteredPlace } from '@/lib/checkpoint-templates';
 import { haptics } from '@/lib/haptics';
 import { getCheckpointSocialLabel, isCheckpointShared } from '@/lib/social/settings';
 import { useMaterialPreferences } from '@/providers/material-preferences';
@@ -377,9 +377,7 @@ function AlarmCardComponent({
     };
   });
 
-  const showPlaceMeta =
-    Boolean(alarm.placeObject) &&
-    alarm.placeObject!.trim().toLocaleLowerCase() !== alarm.label.trim().toLocaleLowerCase();
+  const place = getEnteredPlace(alarm);
 
   const cardSurface = (
     <AppCard elevated style={styles.card}>
@@ -446,12 +444,12 @@ function AlarmCardComponent({
             icon="timer-outline"
             text={formatGracePeriodLabel(alarm.gracePeriodSeconds)}
           />
-          {showPlaceMeta ? (
+          {place ? (
             <MetaChip
               backgroundColor={colors.panelMuted}
               color={colors.textSoft}
               icon="location-outline"
-              text={alarm.placeObject!}
+              text={place}
             />
           ) : null}
         </View>

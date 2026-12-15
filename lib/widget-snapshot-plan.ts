@@ -1,5 +1,6 @@
 import type { AlarmStore, CompletionMethod } from '../types/alarm';
 import { getCountedMisses } from './alarm-history';
+import { getEnteredPlace } from './checkpoint-templates';
 
 /**
  * Pure planning for the Home Screen and Lock Screen widgets: the compact JSON
@@ -90,7 +91,7 @@ export function getWidgetCheckpoints(alarms: SnapshotStore['alarms'], now: numbe
         return [];
       }
 
-      const placeObject = alarm.placeObject ? clampText(alarm.placeObject) : '';
+      const placeObject = clampText(getEnteredPlace(alarm));
 
       return [
         {

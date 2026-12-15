@@ -114,9 +114,9 @@ export function getPrimaryAlarmCopy(alarm: Alarm | null) {
     case 'unscheduled':
       return 'This checkpoint is saved, but it still needs a real time on the calendar.';
     default:
-      return `Next run ${formatScheduledFor(alarm.scheduledFor)} with a ${formatGracePeriodLabel(
+      return `Next run ${formatScheduledFor(alarm.scheduledFor)}, with ${formatGracePeriodLabel(
         alarm.gracePeriodSeconds
-      )} reach window.`;
+      )} to check in.`;
   }
 }
 

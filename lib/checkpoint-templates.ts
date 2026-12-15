@@ -210,6 +210,22 @@ export type CheckpointNotificationCopySource = CheckpointCopySource &
   Pick<Alarm, 'label' | 'completionMethod' | 'gracePeriodSeconds'>;
 
 /**
+ * The place someone chose, or an empty string. Setup used to save the category's
+ * example place, such as "Bathroom sink", on checkpoints that have no code to
+ * walk to, and it saves the checkpoint's own name when the field is left empty.
+ */
+export function getEnteredPlace(
+  source: Partial<Pick<Alarm, 'useCaseType' | 'label' | 'placeObject' | 'completionMethod'>>
+) {
+  const place = source.placeObject?.trim() ?? '';
+  const isOwnName = place.toLocaleLowerCase() === (source.label?.trim() ?? '').toLocaleLowerCase();
+  const isUnusedExample =
+    source.completionMethod === 'confirm' && place === getCheckpointTemplate(source.useCaseType).defaultPlace;
+
+  return isOwnName || isUnusedExample ? '' : place;
+}
+
+/**
  * Where to go and what to scan. Setup saves the checkpoint's own name as the
  * place when none was entered, and "get to Wake up" is not a place, so that
  * case names the code instead.
@@ -217,9 +233,9 @@ export type CheckpointNotificationCopySource = CheckpointCopySource &
 function getCheckpointTarget(source: CheckpointCopySource) {
   const codeName = getProofCodeType(source) === 'barcode' ? 'barcode' : 'QR code';
   const label = source.label?.trim() ?? '';
-  const place = source.placeObject?.trim() ?? '';
+  const place = getEnteredPlace(source);
 
-  if (place && place.toLocaleLowerCase() !== label.toLocaleLowerCase()) {
+  if (place) {
     return { codeName, targetLabel: place, targetCode: `the ${codeName} for ${place}` };
   }
 

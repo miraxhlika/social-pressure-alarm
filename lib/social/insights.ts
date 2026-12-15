@@ -48,7 +48,7 @@ function buildChallenges(rows: Awaited<ReturnType<typeof listMyAlarmEventHistory
   return [
     {
       id: 'seven-day-streak',
-      title: '7-day wake streak',
+      title: '7-clear streak',
       description: 'Hold seven confirmed clears in a row.',
       progressLabel: `${Math.min(progressState.currentStreak, 7)}/7 clears`,
       progressRatio: Math.min(1, progressState.currentStreak / 7),

@@ -39,6 +39,7 @@ import { AppIconButton } from '@/components/ui/app-icon-button';
 import { AppInput } from '@/components/ui/app-input';
 import { AppScreen } from '@/components/ui/app-screen';
 import { StatusPill } from '@/components/ui/status-pill';
+import { TimePickerSheet } from '@/components/ui/time-picker-sheet';
 import {
   FlowFooterButton,
   FlowIconBadge,
@@ -82,6 +83,7 @@ import {
   formatGracePeriodLabel,
   getCheckpointTemplate,
   getCheckpointTemplateDefaults,
+  getEnteredPlace,
 } from '@/lib/checkpoint-templates';
 import {
   cancelAlarmNotificationAsync,
@@ -414,7 +416,8 @@ export default function CreateAlarmScreen() {
   const [pickedScheduleDate, setPickedScheduleDate] = useState<Date | null>(null);
   const [label, setLabel] = useState('');
   const [useCaseType, setUseCaseType] = useState<UseCaseType>('custom');
-  const [placeObject, setPlaceObject] = useState('');
+  // Null until someone enters a place of their own.
+  const [enteredPlace, setEnteredPlace] = useState<string | null>(null);
   const [notes, setNotes] = useState('');
   const [completionMethod, setCompletionMethod] = useState<CompletionMethod>('confirm');
   const [checklistItems, setChecklistItems] = useState<ChecklistItem[]>([]);
@@ -466,6 +469,8 @@ export default function CreateAlarmScreen() {
   const gracePreviewSeconds = Number.isFinite(parsedGracePeriod) ? Math.max(parsedGracePeriod, 0) : 0;
   const hasLinkedProofCode = expectedQrPayload.trim().length > 0;
   const isScanCompletion = completionMethod === 'scan';
+  // The category's example place only makes sense when there is a code to walk to.
+  const placeObject = enteredPlace ?? (isScanCompletion ? selectedTemplate.defaultPlace : '');
   const canSaveCheckpoint = !isScanCompletion || hasLinkedProofCode;
   const shouldSaveFromDetailsStep = activeStep === 1 && canSaveCheckpoint;
   let footerButtonLabel = 'Link proof code';
@@ -566,15 +571,6 @@ export default function CreateAlarmScreen() {
     setShareSuccesses(mode === 'circle' ? Boolean(settings?.shareSuccesses) : false);
     setShareMisses(mode === 'circle' ? Boolean(settings?.shareMisses) : true);
   }, []);
-
-  const handleTimeChange = (event: DateTimePickerEvent, selectedDate?: Date) => {
-    if (event.type !== 'set' || !selectedDate) {
-      return;
-    }
-
-    setTime(selectedDate);
-    setErrors((currentErrors) => ({ ...currentErrors, schedule: undefined }));
-  };
 
   const handleQuickTimeSelect = useCallback((nextDate: Date, options?: { relative?: boolean }) => {
     setTime(nextDate);
@@ -696,7 +692,7 @@ export default function CreateAlarmScreen() {
         setSourceAlarm(null);
         setUseCaseType(prefilledTemplate.useCaseType);
         setLabel(typeof params.prefillLabel === 'string' ? params.prefillLabel : prefilledTemplate.label);
-        setPlaceObject(prefilledTemplate.place);
+        setEnteredPlace(null);
         setNotes('');
         setCompletionMethod(prefilledTemplate.completionMethod);
         setChecklistItems([]);
@@ -731,7 +727,7 @@ export default function CreateAlarmScreen() {
         setSourceAlarm(null);
         setUseCaseType('custom');
         setLabel('');
-        setPlaceObject('');
+        setEnteredPlace(null);
         setNotes('');
         setCompletionMethod('confirm');
         setChecklistItems([]);
@@ -766,7 +762,8 @@ export default function CreateAlarmScreen() {
       );
       setLabel(alarm.label);
       setUseCaseType(alarm.useCaseType);
-      setPlaceObject(alarm.placeObject ?? '');
+      // A scan checkpoint saved without a place keeps its empty field instead of getting the example.
+      setEnteredPlace(getEnteredPlace(alarm) || (alarm.completionMethod === 'scan' ? '' : null));
       setNotes(alarm.notes ?? '');
       setCompletionMethod(alarm.completionMethod);
       setChecklistItems(alarm.checklistItems ?? []);
@@ -846,7 +843,7 @@ export default function CreateAlarmScreen() {
     const defaults = getCheckpointTemplateDefaults(nextUseCaseType);
     setUseCaseType(defaults.useCaseType);
     setLabel(defaults.label);
-    setPlaceObject(defaults.place);
+    setEnteredPlace(null);
     setCompletionMethod(defaults.completionMethod);
     setChecklistItems([]);
     setRepeatSchedule(defaults.repeatSchedule === 'once' ? 'daily' : defaults.repeatSchedule);
@@ -1637,7 +1634,7 @@ export default function CreateAlarmScreen() {
           globalSoundId={globalSoundId}
           onSoundChange={setSoundId}
           soundId={soundId}
-          onPlaceObjectChange={setPlaceObject}
+          onPlaceObjectChange={setEnteredPlace}
           onQuickTimeSelect={handleQuickTimeSelect}
           onRepeatScheduleChange={(nextValue) => {
             setRepeatSchedule(nextValue);
@@ -1667,12 +1664,11 @@ export default function CreateAlarmScreen() {
             if (!label.trim() || label === selectedTemplate.defaultLabel) {
               setLabel(defaults.label);
             }
-            if (!placeObject.trim() || placeObject === selectedTemplate.defaultPlace) {
-              setPlaceObject(defaults.place);
+            if (!placeObject.trim()) {
+              setEnteredPlace(null);
             }
             setErrors((currentErrors) => ({ ...currentErrors, gracePeriodSeconds: undefined }));
           }}
-          onTimeChange={handleTimeChange}
           placeObject={placeObject}
           repeatDays={repeatDays}
           repeatSchedule={repeatSchedule}
@@ -1820,7 +1816,6 @@ function CreateDetailsStep({
   onSocialModeChange,
   onSoundChange,
   onTemplateSelect,
-  onTimeChange,
   placeObject,
   proofCodeVerifiedAt,
   repeatDays,
@@ -1878,7 +1873,6 @@ function CreateDetailsStep({
   onSocialModeChange: (value: SocialMode) => void;
   onSoundChange: (value: NotificationSoundId | undefined) => void;
   onTemplateSelect: (value: UseCaseType) => void;
-  onTimeChange: (event: DateTimePickerEvent, selectedDate?: Date) => void;
   placeObject: string;
   proofCodeVerifiedAt: string | null;
   repeatDays: RepeatWeekday[];
@@ -1905,6 +1899,7 @@ function CreateDetailsStep({
 }) {
   const [showMoreOptions, setShowMoreOptions] = useState(false);
   const [isDateCalendarVisible, setIsDateCalendarVisible] = useState(false);
+  const [isTimePickerVisible, setIsTimePickerVisible] = useState(false);
   const colorScheme = useColorScheme();
   const today = startOfLocalDay(new Date());
   const tomorrow = addLocalDays(today, 1);
@@ -1920,6 +1915,25 @@ function CreateDetailsStep({
       return;
     }
     onScheduleDateChange(selectedDate);
+  };
+  const openTimePicker = () => {
+    Keyboard.dismiss();
+    haptics.selection();
+
+    if (Platform.OS === 'android') {
+      DateTimePickerAndroid.open({
+        mode: 'time',
+        onChange: (event, selectedTime) => {
+          if (event.type === 'set' && selectedTime) {
+            onQuickTimeSelect(selectedTime);
+          }
+        },
+        value: time,
+      });
+      return;
+    }
+
+    setIsTimePickerVisible(true);
   };
   const openScheduleDatePicker = () => {
     if (Platform.OS === 'android') {
@@ -2094,22 +2108,31 @@ function CreateDetailsStep({
                 );
               })}
             </ScrollView>
-            {Platform.OS === 'android' ? (
-              <AppButton
-                icon="time-outline"
-                label={formattedTime}
-                onPress={() => DateTimePickerAndroid.open({ mode: 'time', value: time, onChange: onTimeChange })}
-                size="compact"
-                variant="secondary"
-              />
-            ) : (
-              <DateTimePicker
-                display={Platform.OS === 'ios' ? 'spinner' : 'default'}
-                mode="time"
-                onChange={onTimeChange}
-                style={styles.timePicker}
-                themeVariant={colorScheme === 'dark' ? 'dark' : 'light'}
+            <Pressable
+              accessibilityHint="Opens the time picker"
+              accessibilityLabel={`Time, ${formattedTime}`}
+              accessibilityRole="button"
+              onPress={openTimePicker}
+              style={({ pressed }) => [
+                styles.timeButton,
+                { backgroundColor: colors.elevated, borderColor: colors.line },
+                pressed && styles.pressed,
+              ]}>
+              <Text maxFontSizeMultiplier={1.4} style={[styles.timeButtonValue, { color: colors.text }]}>
+                {formattedTime}
+              </Text>
+              <Text style={[styles.timeButtonAction, { color: colors.primary }]}>Change</Text>
+            </Pressable>
+            {Platform.OS === 'android' ? null : (
+              <TimePickerSheet
+                onClose={() => setIsTimePickerVisible(false)}
+                onConfirm={(nextTime) => {
+                  setIsTimePickerVisible(false);
+                  onQuickTimeSelect(nextTime);
+                }}
+                title={guidedFirstRun ? 'Usual time' : 'Time'}
                 value={time}
+                visible={isTimePickerVisible}
               />
             )}
           </View>
@@ -2218,7 +2241,7 @@ function CreateDetailsStep({
           expanded={expandedField === 'window'}
           icon="timer-outline"
           onPress={() => onFieldToggle('window')}
-          title="Reach window"
+          title="Time to check in"
           value={formatGracePeriodLabel(gracePreviewSeconds || 0)}>
           <View style={styles.optionGrid}>
             {GRACE_PRESET_OPTIONS.map((option) => (
@@ -2368,7 +2391,7 @@ function CreateDetailsStep({
           {!guidedFirstRun && !isForCircle ? accountabilityRow : null}
 
           <CreateFieldRow
-            description="Where the proof code lives"
+            description={completionMethod === 'scan' ? 'Where the proof code lives' : 'Where you do it'}
             expanded={expandedField === 'place'}
             icon="location-outline"
             onPress={() => onFieldToggle('place')}
@@ -3746,9 +3769,28 @@ const styles = StyleSheet.create({
     overflow: 'hidden',
     padding: Spacing.md,
   },
-  timePicker: {
-    height: 216,
-    width: '100%',
+  timeButton: {
+    alignItems: 'center',
+    borderRadius: Radius.md,
+    borderWidth: 1,
+    flexDirection: 'row',
+    gap: Spacing.md,
+    justifyContent: 'space-between',
+    minHeight: 60,
+    paddingHorizontal: Spacing.lg,
+    paddingVertical: Spacing.sm,
+  },
+  timeButtonValue: {
+    ...ClockType,
+    fontSize: 30,
+    fontWeight: '800',
+    letterSpacing: -0.6,
+    lineHeight: 38,
+  },
+  timeButtonAction: {
+    ...TextPresets.label,
+    fontSize: 14,
+    lineHeight: 18,
   },
   accountabilityEditor: {
     gap: Spacing.md,

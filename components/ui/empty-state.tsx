@@ -1,4 +1,5 @@
 import { Ionicons } from '@expo/vector-icons';
+import { ReactNode } from 'react';
 import { StyleProp, StyleSheet, View, ViewStyle } from 'react-native';
 
 import { StateCard } from '@/components/ui/state-card';
@@ -8,6 +9,8 @@ import { useColorScheme } from '@/hooks/use-color-scheme';
 type EmptyStateIconName = keyof typeof Ionicons.glyphMap;
 
 type EmptyStateProps = {
+  /** Extra actions, shown under the main one. */
+  children?: ReactNode;
   eyebrow?: string;
   title: string;
   description: string;
@@ -21,6 +24,7 @@ type EmptyStateProps = {
 };
 
 export function EmptyState({
+  children,
   eyebrow,
   title,
   description,
@@ -63,8 +67,9 @@ export function EmptyState({
       style={style}
       title={title}
       tone={tone}
-      variant={variant}
-    />
+      variant={variant}>
+      {children}
+    </StateCard>
   );
 }
 
