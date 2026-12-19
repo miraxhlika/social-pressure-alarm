@@ -8,7 +8,6 @@
     "scheme": "socialpressurealarm",
     "backgroundColor": "#E8E8E4",
     "userInterfaceStyle": "automatic",
-    "newArchEnabled": true,
     "ios": {
       "icon": {
         "light": "./assets/images/icon.png",
@@ -37,7 +36,6 @@
         "monochromeImage": "./assets/images/android-icon-monochrome.png",
         "foregroundImage": "./assets/images/android-icon-foreground.png"
       },
-      "edgeToEdgeEnabled": true,
       "predictiveBackGestureEnabled": false,
       "permissions": [
         "android.permission.CAMERA",
@@ -91,7 +89,8 @@
         }
       ],
       "@bacons/apple-targets",
-      "./plugins/with-min-pod-deployment-target"
+      "./plugins/with-min-pod-deployment-target",
+      "expo-asset"
     ],
     "experiments": {
       "typedRoutes": true,

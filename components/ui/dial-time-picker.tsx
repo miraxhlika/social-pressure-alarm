@@ -179,7 +179,7 @@ const Face = memo(function Face({ colors, radius, size }: { colors: AppColors; r
 
 const styles = StyleSheet.create({
   dial: { alignSelf: 'center', direction: 'ltr' },
-  centre: { ...StyleSheet.absoluteFillObject, alignItems: 'center', justifyContent: 'center' },
+  centre: { ...StyleSheet.absoluteFill, alignItems: 'center', justifyContent: 'center' },
   hand: { alignItems: 'center' },
   tip: { borderRadius: 1.25, position: 'absolute', top: 0, width: 2.5 },
   grip: { borderRadius: 13, borderWidth: 2.5, height: 26, position: 'absolute', width: 26 },

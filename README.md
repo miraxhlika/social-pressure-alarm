@@ -6,7 +6,7 @@ Expo + Supabase mobile app for checkpoints, circles, and profile sync. Each chec
 
 ## Local setup
 
-1. Install dependencies.
+1. Use Node 22.13 or later (`nvm use` reads `.nvmrc`) and install dependencies.
 
    ```bash
    npm install
@@ -27,6 +27,8 @@ npm run ios -- --device
 ```
 
 This builds a local release with the JavaScript bundled in the app, so it can open without Metro. For development with Fast Refresh, use `npm run ios:dev` for the simulator or `npm run ios:dev -- --device` for an iPhone. Both native builds support Sign in with Apple.
+
+If the build stops because the provisioning profile doesn't support a capability, open `ios/CheckpointAlarm.xcworkspace` in Xcode, select the phone and build once so Xcode refreshes the profile. After changing native settings in `app.json` or upgrading Expo, recreate the native project with `npx expo prebuild --platform ios --clean`.
 
 ## Supabase auth setup
 

@@ -1,5 +1,15 @@
 import { forwardRef, useState } from 'react';
-import { StyleProp, StyleSheet, Text, TextInput, TextInputProps, TextStyle, View, ViewStyle } from 'react-native';
+import {
+  StyleProp,
+  StyleSheet,
+  Text,
+  TextInput,
+  TextInputProps,
+  TextStyle,
+  View,
+  ViewStyle,
+  type TextInputInstance,
+} from 'react-native';
 
 import { Fonts, getAppColors, Radius, Spacing, TextPresets } from '@/constants/theme';
 import { useColorScheme } from '@/hooks/use-color-scheme';
@@ -18,7 +28,7 @@ type AppInputProps = TextInputProps & {
 /** It starts at heading size, so it needs less growth to stay readable and fit one line. */
 const TITLE_MAX_SCALE = 1.4;
 
-export const AppInput = forwardRef<TextInput, AppInputProps>(function AppInput(
+export const AppInput = forwardRef<TextInputInstance, AppInputProps>(function AppInput(
   {
     accessibilityHint,
     accessibilityLabel,
@@ -142,7 +152,7 @@ const styles = StyleSheet.create({
     paddingVertical: 0,
   },
   titlePlaceholder: {
-    ...StyleSheet.absoluteFillObject,
+    ...StyleSheet.absoluteFill,
     justifyContent: 'center',
   },
   titleText: {

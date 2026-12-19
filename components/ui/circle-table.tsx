@@ -252,7 +252,7 @@ const styles = StyleSheet.create({
     marginTop: 3,
     textAlign: 'center',
   },
-  centre: { ...StyleSheet.absoluteFillObject, alignItems: 'center', justifyContent: 'center' },
+  centre: { ...StyleSheet.absoluteFill, alignItems: 'center', justifyContent: 'center' },
   centreDetail: { maxWidth: 150, textAlign: 'center' },
   caption: { ...TextPresets.label, fontSize: 17, letterSpacing: -0.2, lineHeight: 22 },
   detail: { ...TextPresets.body, fontSize: 15, lineHeight: 20 },

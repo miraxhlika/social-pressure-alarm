@@ -5,7 +5,6 @@ import { ReactNode, useCallback, useEffect, useMemo, useRef, useState } from 're
 import {
   AccessibilityInfo,
   GestureResponderEvent,
-  TextInput,
   Keyboard,
   KeyboardAvoidingView,
   Modal,
@@ -18,6 +17,8 @@ import {
   Text,
   View,
   ViewStyle,
+  type TextInputInstance,
+  type TextInstance,
 } from 'react-native';
 import Animated, {
   cancelAnimation,
@@ -749,8 +750,8 @@ export default function CirclesScreen() {
   }, []);
 
   const sheetOpener = useRef<GestureResponderEvent['currentTarget'] | null>(null);
-  const sheetHeading = useRef<Text>(null);
-  const inviteField = useRef<TextInput>(null);
+  const sheetHeading = useRef<TextInstance>(null);
+  const inviteField = useRef<TextInputInstance>(null);
   const openCircleSheet = useCallback(
     (event: GestureResponderEvent, initialMode?: 'create' | 'join') => {
       sheetOpener.current = event.currentTarget;
@@ -1482,7 +1483,7 @@ export default function CirclesScreen() {
         onDismiss={() => {
           const opener = sheetOpener.current;
           sheetOpener.current = null;
-          if (opener && !isSheetVisibleRef.current) AccessibilityInfo.sendAccessibilityEvent(opener, 'focus');
+          if (opener && typeof opener !== 'number' && !isSheetVisibleRef.current) AccessibilityInfo.sendAccessibilityEvent(opener, 'focus');
         }}
         animationType="none"
         onRequestClose={closeCircleSheet}
@@ -2598,7 +2599,7 @@ const styles = StyleSheet.create({
     justifyContent: 'flex-end',
   },
   sheetBackdrop: {
-    ...StyleSheet.absoluteFillObject,
+    ...StyleSheet.absoluteFill,
   },
   sheetStack: {
     alignSelf: 'center',

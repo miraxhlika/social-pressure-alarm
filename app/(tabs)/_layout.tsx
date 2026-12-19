@@ -2,7 +2,7 @@ import { dockSpring } from '@/constants/motion';
 import { useKeyboardVisible } from '@/hooks/use-keyboard-visible';
 import { GlassSurface } from '@/components/ui/glass-surface';
 import { Ionicons } from '@expo/vector-icons';
-import type { BottomTabBarProps } from '@react-navigation/bottom-tabs';
+import type { BottomTabBarProps } from 'expo-router/js-tabs';
 import { Tabs } from 'expo-router';
 import { ReactNode, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { I18nManager, useWindowDimensions, Pressable, StyleSheet, Text, View } from 'react-native';
@@ -74,7 +74,7 @@ export default function TabLayout() {
         options={{
           title: 'Today',
           tabBarIcon: ({ color, focused }) => (
-            <Ionicons color={color} name={focused ? 'time' : 'time-outline'} size={22} />
+            <Ionicons color={color as string} name={focused ? 'time' : 'time-outline'} size={22} />
           ),
         }}
       />
@@ -83,7 +83,7 @@ export default function TabLayout() {
         options={{
           title: 'Checkpoints',
           tabBarIcon: ({ color, focused }) => (
-            <Ionicons color={color} name={focused ? 'list' : 'list-outline'} size={22} />
+            <Ionicons color={color as string} name={focused ? 'list' : 'list-outline'} size={22} />
           ),
         }}
       />
@@ -92,7 +92,7 @@ export default function TabLayout() {
         options={{
           title: 'Circles',
           tabBarIcon: ({ color, focused }) => (
-            <Ionicons color={color} name={focused ? 'people' : 'people-outline'} size={22} />
+            <Ionicons color={color as string} name={focused ? 'people' : 'people-outline'} size={22} />
           ),
         }}
       />
@@ -101,7 +101,7 @@ export default function TabLayout() {
         options={{
           title: 'Settings',
           tabBarIcon: ({ color, focused }) => (
-            <Ionicons color={color} name={focused ? 'options' : 'options-outline'} size={22} />
+            <Ionicons color={color as string} name={focused ? 'options' : 'options-outline'} size={22} />
           ),
         }}
       />
@@ -109,7 +109,7 @@ export default function TabLayout() {
   );
 }
 
-function DockTabBar({ state, descriptors, navigation }: BottomTabBarProps) {
+function DockTabBar({ state, descriptors, emitter, navigateToTab }: BottomTabBarProps) {
   const colors = getAppColors(useColorScheme());
   const insets = useSafeAreaInsets();
   const { fontScale } = useWindowDimensions();
@@ -152,19 +152,19 @@ function DockTabBar({ state, descriptors, navigation }: BottomTabBarProps) {
             const color = focused ? colors.text : colors.muted;
 
             const onPress = () => {
-              const event = navigation.emit({
+              const event = emitter.emit({
                 canPreventDefault: true,
                 target: route.key,
                 type: 'tabPress',
               });
 
               if (!focused && !event.defaultPrevented) {
-                navigation.navigate(route.name, route.params);
+                navigateToTab(route.key);
               }
             };
 
             const onLongPress = () => {
-              navigation.emit({
+              emitter.emit({
                 target: route.key,
                 type: 'tabLongPress',
               });

@@ -13,7 +13,7 @@ const { withDangerousMod } = require('expo/config-plugins');
  * @param {import('expo/config').ExpoConfig} config
  * @param {{ minimum?: string }} [options]
  */
-function withMinPodDeploymentTarget(config, { minimum = '15.1' } = {}) {
+function withMinPodDeploymentTarget(config, { minimum = '16.4' } = {}) {
   return withDangerousMod(config, [
     'ios',
     async (modConfig) => {

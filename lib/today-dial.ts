@@ -1,10 +1,10 @@
-import type { View } from 'react-native';
+import type { ViewInstance } from 'react-native';
 
 // Both the Today button and the automatic due-time route can open the ringing screen.
 // Keep a reference only while Today has focus. Never delay alarm delivery for layout.
-let active: { alarmId: string; ref: React.RefObject<View | null> } | undefined;
+let active: { alarmId: string; ref: React.RefObject<ViewInstance | null> } | undefined;
 
-export function registerTodayDial(alarmId: string, ref: React.RefObject<View | null>) {
+export function registerTodayDial(alarmId: string, ref: React.RefObject<ViewInstance | null>) {
   const entry = { alarmId, ref };
   active = entry;
   return () => {
@@ -16,7 +16,7 @@ export function registerTodayDial(alarmId: string, ref: React.RefObject<View | n
 export function todayDialFrame(alarmId: string) {
   if (active?.alarmId !== alarmId) return undefined;
   type Bounds = () => { x: number; y: number; width: number; height: number };
-  const dial = active.ref.current as (View & {
+  const dial = active.ref.current as (ViewInstance & {
     getBoundingClientRect?: Bounds;
     unstable_getBoundingClientRect?: Bounds;
   }) | null;
