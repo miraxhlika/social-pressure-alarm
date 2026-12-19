@@ -554,13 +554,13 @@ const styles = StyleSheet.create({
     position: 'relative',
   },
   leftTray: {
-    ...StyleSheet.absoluteFillObject,
+    ...StyleSheet.absoluteFill,
     alignItems: 'flex-start',
     justifyContent: 'center',
     paddingVertical: Spacing.md,
   },
   rightTray: {
-    ...StyleSheet.absoluteFillObject,
+    ...StyleSheet.absoluteFill,
     alignItems: 'center',
     flexDirection: 'row',
     gap: Spacing.xs + 2,
@@ -600,7 +600,7 @@ const styles = StyleSheet.create({
     textAlign: 'center',
   },
   savedWash: {
-    ...StyleSheet.absoluteFillObject,
+    ...StyleSheet.absoluteFill,
     borderCurve: 'continuous',
     borderRadius: Radius.md,
     bottom: Spacing.xs,

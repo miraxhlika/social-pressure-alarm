@@ -1,7 +1,16 @@
 import DateTimePicker from '@react-native-community/datetimepicker';
 import { useCallback, useEffect, useState } from 'react';
 import { useModalAccessibility } from '@/providers/app-dialog-provider';
-import { AccessibilityInfo, Modal, Pressable, StyleSheet, Text, View, useWindowDimensions } from 'react-native';
+import {
+  AccessibilityInfo,
+  Modal,
+  Pressable,
+  StyleSheet,
+  Text,
+  View,
+  useWindowDimensions,
+  type ViewInstance,
+} from 'react-native';
 import { GestureHandlerRootView } from 'react-native-gesture-handler';
 import Animated, {
   interpolate,
@@ -28,7 +37,7 @@ type DateTimeSheetProps = {
   minimumDate?: Date;
   mode: 'date' | 'time';
   onClose: () => void;
-  returnFocusRef?: React.RefObject<View | null>;
+  returnFocusRef?: React.RefObject<ViewInstance | null>;
   /** Only called by the confirm button, so closing the sheet any other way changes nothing. */
   onConfirm: (value: Date) => void;
   title: string;

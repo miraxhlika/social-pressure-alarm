@@ -16,6 +16,7 @@ import {
   Text,
   View,
   useWindowDimensions,
+  type ViewInstance,
 } from 'react-native';
 import { Gesture, GestureDetector } from 'react-native-gesture-handler';
 import Animated, {
@@ -203,7 +204,7 @@ function formatRemainingClock(seconds: number | null, fallbackSeconds: number) {
 
 /** Continues Today's dial: the new one starts where that one was and settles into its own place. */
 function DialEntrance({ origin, children }: { origin?: string; children: React.ReactNode }) {
-  const stage = useRef<View>(null);
+  const stage = useRef<ViewInstance>(null);
   const start = useSharedValue({ x: 0, y: 0, scale: 1 });
   const progress = useSharedValue(origin ? 0 : 1);
   const entrance = useAnimatedStyle(() => {
@@ -1995,7 +1996,7 @@ const styles = StyleSheet.create({
     maxWidth: 320,
   },
   camera: {
-    ...StyleSheet.absoluteFillObject,
+    ...StyleSheet.absoluteFill,
   },
   primaryButtonText: {
     fontFamily: Fonts.sans,

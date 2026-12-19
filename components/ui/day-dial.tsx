@@ -1,5 +1,14 @@
 import { memo, ReactNode, useEffect, useState } from 'react';
-import { GestureResponderEvent, Pressable, StyleProp, StyleSheet, Text, View, ViewStyle } from 'react-native';
+import {
+  GestureResponderEvent,
+  Pressable,
+  StyleProp,
+  StyleSheet,
+  Text,
+  View,
+  ViewStyle,
+  type ViewInstance,
+} from 'react-native';
 import Animated, { useAnimatedStyle, useSharedValue, withDelay, withTiming } from 'react-native-reanimated';
 
 import { PlotStatus } from '@/components/ui/plot';
@@ -35,7 +44,7 @@ type DayDialProps = {
   /** The checkpoint the dial is about. The track is lit from now until it is due. */
   alarm?: Alarm | null;
   children?: ReactNode;
-  dialRef?: React.Ref<View>;
+  dialRef?: React.Ref<ViewInstance>;
   handSweep?: typeof handTiming;
   events?: DayDialEvent[];
   /** The event this screen is about. Its mark is drawn larger. */

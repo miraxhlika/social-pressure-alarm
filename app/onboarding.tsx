@@ -21,6 +21,7 @@ import {
   Text,
   useWindowDimensions,
   View,
+  type ScrollViewInstance,
 } from 'react-native';
 import Animated, {
   Easing,
@@ -94,7 +95,7 @@ export default function OnboardingScreen() {
   const { reduceMotion } = useMaterialPreferences();
   const router = useRouter();
   const { width } = useWindowDimensions();
-  const pagerRef = useRef<ScrollView | null>(null);
+  const pagerRef = useRef<ScrollViewInstance | null>(null);
   const onboardingTrackedRef = useRef(false);
   const activeStepRef = useRef<OnboardingStep>('welcome');
   const programmaticScrollTargetRef = useRef<OnboardingStep | null>(null);

@@ -6,7 +6,7 @@ import { getExactAlarmAccessState, openExactAlarmSettingsAsync } from '@/lib/exa
 import { useMaterialPreferences } from '@/providers/material-preferences';
 import { Ionicons } from '@expo/vector-icons';
 import DateTimePicker, { DateTimePickerAndroid, DateTimePickerEvent } from '@react-native-community/datetimepicker';
-import { usePreventRemove } from '@react-navigation/native';
+import { usePreventRemove } from 'expo-router/react-navigation';
 import { BarcodeScanningResult, useCameraPermissions } from 'expo-camera';
 import { type Href, useLocalSearchParams, useNavigation, useRouter } from 'expo-router';
 import { type ReactNode, type RefObject, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
@@ -26,6 +26,9 @@ import {
   TextInput,
   View,
   ViewStyle,
+  type ScrollViewInstance,
+  type TextInputInstance,
+  type ViewInstance,
 } from 'react-native';
 import Animated, {
   useAnimatedStyle,
@@ -455,8 +458,8 @@ export default function CreateAlarmScreen() {
   const keyboardVisible = useKeyboardVisible();
   const { top: safeTop } = useSafeAreaInsets();
   const [timingBlocked, setTimingBlocked] = useState(false);
-  const scrollViewRef = useRef<ScrollView | null>(null);
-  const nameInputRef = useRef<TextInput | null>(null);
+  const scrollViewRef = useRef<ScrollViewInstance | null>(null);
+  const nameInputRef = useRef<TextInputInstance | null>(null);
   const scannerTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const lastScannedPayloadRef = useRef<{ payload: string; purpose: ScannerPurpose; scannedAt: number } | null>(null);
   const saveInFlightRef = useRef(false);
@@ -1913,7 +1916,7 @@ function CreateDetailsStep({
   colors: ReturnType<typeof getAppColors>;
   completionMethod: CompletionMethod;
   errors: FormErrors;
-  scrollRef: React.RefObject<ScrollView | null>;
+  scrollRef: React.RefObject<ScrollViewInstance | null>;
   expandedField: ExpandedField;
   formattedTime: string;
   gracePeriodSeconds: string;
@@ -1925,7 +1928,7 @@ function CreateDetailsStep({
   isForCircle: boolean;
   hasLinkedProofCode: boolean;
   label: string;
-  nameInputRef: RefObject<TextInput | null>;
+  nameInputRef: RefObject<TextInputInstance | null>;
   notes: string;
   onAddChecklistItem: (label: string) => boolean;
   onCompletionMethodChange: (value: CompletionMethod) => void;
@@ -1979,7 +1982,7 @@ function CreateDetailsStep({
   const [initialName] = useState(label);
   const [showMoreOptions, setShowMoreOptions] = useState(false);
   const [isDateCalendarVisible, setIsDateCalendarVisible] = useState(false);
-  const timeButton = useRef<View>(null);
+  const timeButton = useRef<ViewInstance>(null);
   const [isTimePickerVisible, setIsTimePickerVisible] = useState(false);
   const colorScheme = useColorScheme();
   const today = startOfLocalDay(new Date());
@@ -3138,7 +3141,7 @@ function CreateFieldRow({
   title,
   value,
 }: {
-  scrollRef?: React.RefObject<ScrollView | null>;
+  scrollRef?: React.RefObject<ScrollViewInstance | null>;
   children?: React.ReactNode;
   description: string;
   expanded: boolean;
@@ -3149,7 +3152,7 @@ function CreateFieldRow({
   const colors = getAppColors(useColorScheme());
   const largeText = useWindowDimensions().fontScale >= 1.3;
   const hasEditor = Boolean(children);
-  const row = useRef<View>(null);
+  const row = useRef<ViewInstance>(null);
   const wasExpanded = useRef(expanded);
   useEffect(() => {
     const opening = expanded && !wasExpanded.current;
@@ -3158,8 +3161,7 @@ function CreateFieldRow({
     // Measure once the earlier section has collapsed and the new one has its full height.
     const timer = setTimeout(() => {
       const scroll = scrollRef?.current;
-      // React Native exposes the native content view on ScrollView at runtime.
-      const parent = (scroll as (ScrollView & { getInnerViewRef?: () => View | null }) | null)?.getInnerViewRef?.();
+      const parent = scroll?.getInnerViewRef();
       if (parent) row.current?.measureLayout(parent, (_, y) => {
         scroll?.scrollTo({ y: Math.max(0, y - 12), animated: false });
       });

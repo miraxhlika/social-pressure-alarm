@@ -1,8 +1,19 @@
 import { useScreenCovered } from '@/providers/app-dialog-provider';
-import { useIsFocused } from '@react-navigation/native';
+import { useIsFocused } from 'expo-router';
 import { useKeyboardVisible } from '@/hooks/use-keyboard-visible';
 import { PropsWithChildren, ReactNode, RefObject } from 'react';
-import { KeyboardAvoidingView, useWindowDimensions, Platform, ScrollView, ScrollViewProps, StyleProp, StyleSheet, View, ViewStyle } from 'react-native';
+import {
+  KeyboardAvoidingView,
+  useWindowDimensions,
+  Platform,
+  ScrollView,
+  ScrollViewProps,
+  StyleProp,
+  StyleSheet,
+  View,
+  ViewStyle,
+  type ScrollViewInstance,
+} from 'react-native';
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { Dock, Gutter, Spacing, getAppColors } from '@/constants/theme';
@@ -12,7 +23,7 @@ type AppScreenProps = PropsWithChildren<{
   footer?: ReactNode;
   keyboardAware?: boolean;
   scroll?: boolean;
-  scrollRef?: RefObject<ScrollView | null>;
+  scrollRef?: RefObject<ScrollViewInstance | null>;
   scrollProps?: Omit<ScrollViewProps, 'contentContainerStyle'>;
   style?: StyleProp<ViewStyle>;
   contentStyle?: StyleProp<ViewStyle>;

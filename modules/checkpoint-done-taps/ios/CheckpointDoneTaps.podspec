@@ -7,14 +7,14 @@ Pod::Spec.new do |s|
   s.author         = 'Checkpoint Alarm'
   s.homepage       = 'https://github.com/miraxhlika/social-pressure-alarm'
   s.platforms      = {
-    :ios => '15.1'
+    :ios => '16.4'
   }
   s.swift_version  = '5.9'
   s.source         = { git: '' }
   s.static_framework = true
 
   s.dependency 'ExpoModulesCore'
-  s.dependency 'EXNotifications'
+  s.dependency 'ExpoNotifications'
 
   s.pod_target_xcconfig = {
     'DEFINES_MODULE' => 'YES',

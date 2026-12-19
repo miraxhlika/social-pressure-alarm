@@ -1,6 +1,6 @@
 import { DateTimePickerAndroid } from '@react-native-community/datetimepicker';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Platform, Pressable, StyleSheet, Text, View } from 'react-native';
+import { Platform, Pressable, StyleSheet, Text, View, type ViewInstance } from 'react-native';
 import { useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router';
 
 import { AppScreen } from '@/components/ui/app-screen';
@@ -228,7 +228,7 @@ export default function CheckpointDetailsScreen() {
   );
 
   const [nextSkipDate, setNextSkipDate] = useState<Date | null>(null);
-  const pauseButton = useRef<View>(null);
+  const pauseButton = useRef<ViewInstance>(null);
   const [isPauseSheetVisible, setIsPauseSheetVisible] = useState(false);
   const [isChangingDayOff, setIsChangingDayOff] = useState(false);
   const [now, setNow] = useState(() => Date.now());
@@ -805,7 +805,7 @@ function DetailActionRow({
   label,
   onPress,
 }: {
-  buttonRef?: React.RefObject<View | null>;
+  buttonRef?: React.RefObject<ViewInstance | null>;
   accessibilityHint?: string;
   description: string;
   destructive?: boolean;

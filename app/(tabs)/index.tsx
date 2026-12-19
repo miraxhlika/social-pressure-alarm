@@ -2,7 +2,16 @@ import { getEnteredPlace } from '@/lib/checkpoint-templates';
 import { Ionicons } from '@expo/vector-icons';
 import { useFocusEffect, useRouter } from 'expo-router';
 import { ReactNode, useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Pressable, StyleProp, StyleSheet, Text, View, ViewStyle, useWindowDimensions } from 'react-native';
+import {
+  Pressable,
+  StyleProp,
+  StyleSheet,
+  Text,
+  View,
+  ViewStyle,
+  useWindowDimensions,
+  type ViewInstance,
+} from 'react-native';
 import Animated, {
   FadeIn,
   cancelAnimation,
@@ -869,7 +878,7 @@ export default function TodayScreen() {
   const dialSize = Math.min(windowWidth - Gutter * 2 + Spacing.lg, 400);
   // With nothing set, the button below is the point of the screen, so the dial gives way on a short phone.
   const emptyDialSize = Math.min(dialSize, Math.max(windowHeight - 437, 200));
-  const dialRef = useRef<View>(null);
+  const dialRef = useRef<ViewInstance>(null);
   const { reduceMotion } = useMaterialPreferences();
   useFocusEffect(
     useCallback(() => {
