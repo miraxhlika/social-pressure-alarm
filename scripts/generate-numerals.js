@@ -410,9 +410,14 @@ function buildFont(weight) {
   return font;
 }
 
-OUT_DIRS.forEach((dir) => fs.mkdirSync(dir, { recursive: true }));
-for (const weight of WEIGHTS) {
-  const font = buildFont(weight);
-  OUT_DIRS.forEach((dir) => fs.writeFileSync(path.join(dir, `${weight.file}.ttf`), font));
-  console.log(`${weight.file}.ttf  ${(font.length / 1024).toFixed(1)} KB`);
+if (require.main === module) {
+  OUT_DIRS.forEach((dir) => fs.mkdirSync(dir, { recursive: true }));
+  for (const weight of WEIGHTS) {
+    const font = buildFont(weight);
+    OUT_DIRS.forEach((dir) => fs.writeFileSync(path.join(dir, `${weight.file}.ttf`), font));
+    console.log(`${weight.file}.ttf  ${(font.length / 1024).toFixed(1)} KB`);
+  }
 }
+
+// The splash screen prints its hours in the same figures.
+module.exports = { CHARS, FIGURE_HEIGHT: H, UNITS_PER_EM, WEIGHTS, drawGlyphs };

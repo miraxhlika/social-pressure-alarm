@@ -18,3 +18,9 @@ export const HOLD_TO_CONFIRM_DURATION_MS = 650;
 export const handTiming = { duration: 700, easing: Easing.bezier(0.3, 0, 0.1, 1) };
 /** An index filling with lume once its checkpoint is cleared. */
 export const plotTiming = { duration: 900, easing: Easing.out(Easing.cubic) };
+/**
+ * The launch screen giving way to the app: its dial fades to the bare face, then the screen fades in, so two
+ * dials never overlap. Short, because someone may be opening a checkpoint that is due.
+ */
+export const splashDialFadeDuration = 140;
+export const splashRevealTiming = { duration: 200, easing: Easing.out(Easing.quad) };
