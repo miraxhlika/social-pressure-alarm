@@ -9,7 +9,7 @@ import DateTimePicker, { DateTimePickerAndroid, DateTimePickerEvent } from '@rea
 import { usePreventRemove } from 'expo-router/react-navigation';
 import { BarcodeScanningResult, useCameraPermissions } from 'expo-camera';
 import { type Href, useLocalSearchParams, useNavigation, useRouter } from 'expo-router';
-import { type ReactNode, type RefObject, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { createContext, type ReactNode, type RefObject, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   AccessibilityInfo,
   AppState,
@@ -31,11 +31,18 @@ import {
   type ViewInstance,
 } from 'react-native';
 import Animated, {
+  type AnimatedRef,
+  type SharedValue,
+  cancelAnimation,
+  scrollTo,
+  useAnimatedReaction,
+  useAnimatedRef,
   useAnimatedStyle,
+  useScrollOffset,
   useSharedValue,
   withTiming,
 } from 'react-native-reanimated';
-import { scheduleOnRN } from 'react-native-worklets';
+import { scheduleOnRN, scheduleOnUI } from 'react-native-worklets';
 
 import { ProofCodeCamera } from '@/components/proof-code-camera';
 import { SoundscapePicker } from '@/components/soundscape-picker';
@@ -57,10 +64,7 @@ import {
   FlowTopBar,
 } from '@/components/ui/flow-primitives';
 import { SkeletonTextStack } from '@/components/ui/skeleton';
-import {
-  disclosureCloseTiming,
-  disclosureOpenTiming,
-} from '@/constants/motion';
+import { disclosureTiming } from '@/constants/motion';
 import { Fonts, Radius, Spacing, TabularType, TextPresets, getAppColors, Gutter } from '@/constants/theme';
 import { useColorScheme } from '@/hooks/use-color-scheme';
 import { trackAnalyticsEvent } from '@/lib/analytics';
@@ -458,7 +462,8 @@ export default function CreateAlarmScreen() {
   const keyboardVisible = useKeyboardVisible();
   const { top: safeTop } = useSafeAreaInsets();
   const [timingBlocked, setTimingBlocked] = useState(false);
-  const scrollViewRef = useRef<ScrollViewInstance | null>(null);
+  const scrollViewRef = useAnimatedRef<ScrollViewInstance>();
+  const releaseScroll = useRef<(() => void) | null>(null);
   const nameInputRef = useRef<TextInputInstance | null>(null);
   const scannerTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const lastScannedPayloadRef = useRef<{ payload: string; purpose: ScannerPurpose; scannedAt: number } | null>(null);
@@ -579,7 +584,7 @@ export default function CreateAlarmScreen() {
     if (activeStep === 2 && shouldShowCameraFallback && scannerPurpose !== 'test') {
       scrollViewRef.current?.scrollTo({ y: 0, animated: false });
     }
-  }, [activeStep, scannerPurpose, shouldShowCameraFallback]);
+  }, [activeStep, scannerPurpose, scrollViewRef, shouldShowCameraFallback]);
   const cameraFallbackTitle = permission?.canAskAgain === false ? 'Camera is blocked' : 'Camera is not ready';
   const cameraFallbackActionLabel = permission?.canAskAgain === false ? 'Open settings' : 'Allow camera';
 
@@ -843,7 +848,7 @@ export default function CreateAlarmScreen() {
       });
     });
     return () => listener.remove();
-  }, [safeTop]);
+  }, [safeTop, scrollViewRef]);
 
   const dismissKeyboard = useCallback(() => {
     Keyboard.dismiss();
@@ -1542,7 +1547,16 @@ export default function CreateAlarmScreen() {
       scroll.scrollTo({ y: 0, animated: false });
       AccessibilityInfo.announceForAccessibility(`${stepProgressLabel}. ${stepStageName}.`);
     });
-  }, [activeStep, stepProgressLabel, stepStageName]);
+  }, [activeStep, scrollViewRef, stepProgressLabel, stepStageName]);
+
+  const stepProgress = (
+    <CreateStepProgress
+      current={currentStepNumber}
+      label={stepProgressLabel}
+      stageName={stepStageName}
+      total={totalSteps}
+    />
+  );
 
   const blocked = canSaveCheckpoint && notificationPermissionState === 'denied';
   if (blocked) {
@@ -1595,6 +1609,7 @@ export default function CreateAlarmScreen() {
         scrollProps={{
           contentInsetAdjustmentBehavior: 'never',
           onLayout: handleStepLayout,
+          onScrollBeginDrag: () => releaseScroll.current?.(),
           keyboardDismissMode: Platform.OS === 'ios' ? 'interactive' : 'on-drag',
         }}
         scrollRef={scrollViewRef}>
@@ -1640,20 +1655,16 @@ export default function CreateAlarmScreen() {
         }
       />
 
-      {totalSteps > 1 ? (
-        <CreateStepProgress
-          current={currentStepNumber}
-          label={stepProgressLabel}
-          stageName={stepStageName}
-          total={totalSteps}
-        />
-      ) : null}
+      {totalSteps > 1 && activeStep !== 1 ? stepProgress : null}
 
       {activeStep === 0 ? (
         <FirstUseCaseStep colors={colors} onSelect={(nextUseCaseType) => void handleSelectFirstUseCase(nextUseCaseType)} />
       ) : activeStep === 1 ? (
         <CreateDetailsStep
           scrollRef={scrollViewRef}
+          releaseScrollRef={releaseScroll}
+          showStepProgress={totalSteps > 1}
+          stepProgress={stepProgress}
           checklistItems={checklistItems}
           colors={colors}
           completionMethod={completionMethod}
@@ -1855,6 +1866,9 @@ function FirstUseCaseStep({
 
 function CreateDetailsStep({
   scrollRef,
+  releaseScrollRef,
+  showStepProgress,
+  stepProgress,
   checklistItems,
   colors,
   completionMethod,
@@ -1916,7 +1930,11 @@ function CreateDetailsStep({
   colors: ReturnType<typeof getAppColors>;
   completionMethod: CompletionMethod;
   errors: FormErrors;
-  scrollRef: React.RefObject<ScrollViewInstance | null>;
+  scrollRef: AnimatedRef<ScrollViewInstance>;
+  /** Filled in here, called when the user starts to drag the page. */
+  releaseScrollRef: RefObject<(() => void) | null>;
+  showStepProgress: boolean;
+  stepProgress: ReactNode;
   expandedField: ExpandedField;
   formattedTime: string;
   gracePeriodSeconds: string;
@@ -1981,6 +1999,7 @@ function CreateDetailsStep({
   const largeText = useWindowDimensions().fontScale >= 1.3;
   const [initialName] = useState(label);
   const [showMoreOptions, setShowMoreOptions] = useState(false);
+  const { headroomStyle, report: reportDisclosure } = useDisclosureScroll(scrollRef, releaseScrollRef);
   const [isDateCalendarVisible, setIsDateCalendarVisible] = useState(false);
   const timeButton = useRef<ViewInstance>(null);
   const [isTimePickerVisible, setIsTimePickerVisible] = useState(false);
@@ -1990,6 +2009,10 @@ function CreateDetailsStep({
   const maximumScheduleDate = addLocalDays(today, MAX_ONE_TIME_DAYS_AHEAD);
   const isCustomScheduleDate = !isSameLocalDay(scheduleDate, today) && !isSameLocalDay(scheduleDate, tomorrow);
   const activeRepeatDays = getRepeatRuleDays(getRepeatRule({ repeatSchedule, repeatDays }));
+  // Keeps the day buttons as they were while they slide away for a one-time checkpoint.
+  const [lastRepeatDays, setLastRepeatDays] = useState(activeRepeatDays);
+  if (activeRepeatDays && activeRepeatDays.join() !== lastRepeatDays?.join()) setLastRepeatDays(activeRepeatDays);
+  const shownRepeatDays = activeRepeatDays ?? lastRepeatDays ?? [];
   // The iOS inline calendar stays open after a pick on purpose: unmounting it in
   // the same tap leaves the recycled native view with a stale selection (its
   // date prop never catches up), so the next open could not re-pick that day.
@@ -2046,7 +2069,6 @@ function CreateDetailsStep({
       : 'Not shared';
   const accountabilityRow = (
     <CreateFieldRow
-          scrollRef={scrollRef}
       description={accountabilityDescription}
       expanded={expandedField === 'accountability'}
       onPress={() => onFieldToggle('accountability')}
@@ -2071,34 +2093,42 @@ function CreateDetailsStep({
     </CreateFieldRow>
   );
 
-  return (
-    <View style={styles.detailsLayout}>
-      {startsPractice ? (
-        <View style={[styles.guidedBanner, { backgroundColor: colors.card }]}>
-          <Text style={[styles.guidedBannerText, { color: colors.text }]}>
-            Practice once now without affecting your score. Your regular schedule starts after practice.
-          </Text>
-        </View>
-      ) : null}
+  const form = (
+    <Animated.View style={[styles.detailsLayout, headroomStyle]}>
+      <View>
+        {/* Choosing a code adds a step while this form is in use, so it must not push the form down. */}
+        <DisclosureContent expanded={showStepProgress} keepsPlaceBelow>
+          <View style={styles.stepProgressBlock}>{stepProgress}</View>
+        </DisclosureContent>
+        <View style={styles.detailsLayout}>
+          {startsPractice ? (
+            <View style={[styles.guidedBanner, { backgroundColor: colors.card }]}>
+              <Text style={[styles.guidedBannerText, { color: colors.text }]}>
+                Practice once now without affecting your score. Your regular schedule starts after practice.
+              </Text>
+            </View>
+          ) : null}
 
-      <View style={styles.nameSection}>
-        <AppInput
-          autoCapitalize="sentences"
-          error={errors.label}
-          accessibilityLabel="Checkpoint name"
-          maxLength={MAX_CHECKPOINT_NAME_LENGTH}
-          onChangeText={onLabelChange}
-          onFocus={() => {
-            onNameFocus();
-            setShowMoreOptions(false);
-          }}
-          placeholder="Checkpoint name"
-          variant="title"
-          ref={nameInputRef}
-          defaultValue={initialName}
-          autoCorrect={false}
-          onEndEditing={(event) => onLabelChange(event.nativeEvent.text)}
-        />
+          <View style={styles.nameSection}>
+            <AppInput
+              autoCapitalize="sentences"
+              error={errors.label}
+              accessibilityLabel="Checkpoint name"
+              maxLength={MAX_CHECKPOINT_NAME_LENGTH}
+              onChangeText={onLabelChange}
+              onFocus={() => {
+                onNameFocus();
+                setShowMoreOptions(false);
+              }}
+              placeholder="Checkpoint name"
+              variant="title"
+              ref={nameInputRef}
+              defaultValue={initialName}
+              autoCorrect={false}
+              onEndEditing={(event) => onLabelChange(event.nativeEvent.text)}
+            />
+          </View>
+        </View>
       </View>
 
       <View style={styles.timeSection}>
@@ -2198,109 +2228,111 @@ function CreateDetailsStep({
       <View style={[styles.fieldList, { borderTopColor: colors.line }]}>
         {isForCircle ? accountabilityRow : null}
         <CreateFieldRow
-          scrollRef={scrollRef}
           description={repeatSchedule === 'once' ? 'Runs once on the day you pick' : 'Which days this runs'}
           expanded={expandedField === 'schedule'}
           onPress={() => onFieldToggle('schedule')}
           title="Repeat"
           value={repeatSchedule === 'once' ? scheduleDateLabel : getRepeatLabel(repeatSchedule, repeatDays)}>
-          <View style={styles.optionGrid}>
-            {REPEAT_OPTIONS.map((option) => (
-              <OptionChip
-                key={option.value}
-                onPress={() => onRepeatScheduleChange(option.value)}
-                selected={repeatSchedule === option.value}
-                style={largeText ? { flexBasis: '100%' } : styles.repeatOptionChip}
-                title={option.label}
-              />
-            ))}
-          </View>
-          {activeRepeatDays ? (
-            <>
-              <Text style={[styles.editorLabel, { color: colors.textSoft }]}>On these days</Text>
-              <View accessibilityRole="toolbar" style={[styles.weekdayRow, largeText && { flexWrap: 'wrap', justifyContent: 'flex-start' }]}>
-                {DISPLAY_WEEKDAY_ORDER.map((day) => {
-                  const isOn = activeRepeatDays.includes(day);
-                  const isLastOn = isOn && activeRepeatDays.length === 1;
+          <View>
+            <View style={styles.optionGrid}>
+              {REPEAT_OPTIONS.map((option) => (
+                <OptionChip
+                  key={option.value}
+                  onPress={() => onRepeatScheduleChange(option.value)}
+                  selected={repeatSchedule === option.value}
+                  style={largeText ? { flexBasis: '100%' } : styles.repeatOptionChip}
+                  title={option.label}
+                />
+              ))}
+            </View>
+            <DisclosureContent expanded={Boolean(activeRepeatDays)}>
+              <View style={styles.editorBlock}>
+                <Text style={[styles.editorLabel, { color: colors.textSoft }]}>On these days</Text>
+                <View accessibilityRole="toolbar" style={[styles.weekdayRow, largeText && { flexWrap: 'wrap', justifyContent: 'flex-start' }]}>
+                  {DISPLAY_WEEKDAY_ORDER.map((day) => {
+                    const isOn = shownRepeatDays.includes(day);
+                    const isLastOn = isOn && shownRepeatDays.length === 1;
 
-                  return (
-                    <Pressable
-                      accessibilityHint={isLastOn ? 'At least one day stays selected' : undefined}
-                      accessibilityLabel={WEEKDAY_FULL_NAMES[day]}
-                      accessibilityRole="checkbox"
-                      accessibilityState={{ checked: isOn, disabled: isLastOn }}
-                      key={day}
-                      onPress={() => {
-                        if (isLastOn) {
-                          haptics.warning();
-                          return;
-                        }
+                    return (
+                      <Pressable
+                        accessibilityHint={isLastOn ? 'At least one day stays selected' : undefined}
+                        accessibilityLabel={WEEKDAY_FULL_NAMES[day]}
+                        accessibilityRole="checkbox"
+                        accessibilityState={{ checked: isOn, disabled: isLastOn }}
+                        key={day}
+                        onPress={() => {
+                          if (isLastOn) {
+                            haptics.warning();
+                            return;
+                          }
 
-                        Keyboard.dismiss();
-                        haptics.selection();
-                        onRepeatDayToggle(day);
-                      }}
-                      style={({ pressed }) => [
-                        styles.weekdayToggle,
-                        largeText && { flex: 0, width: 46, height: 46 },
-                        {
-                          backgroundColor: isOn ? colors.primary : colors.card,
-                        },
-                        pressed && styles.pressed,
-                      ]}>
-                      <Text maxFontSizeMultiplier={1.6} style={[styles.weekdayToggleText, { color: isOn ? colors.primaryText : colors.text }]}>
-                        {WEEKDAY_TOGGLE_LETTERS[day]}
-                      </Text>
-                    </Pressable>
-                  );
-                })}
+                          Keyboard.dismiss();
+                          haptics.selection();
+                          onRepeatDayToggle(day);
+                        }}
+                        style={({ pressed }) => [
+                          styles.weekdayToggle,
+                          largeText && { flex: 0, width: 46, height: 46 },
+                          {
+                            backgroundColor: isOn ? colors.primary : colors.card,
+                          },
+                          pressed && styles.pressed,
+                        ]}>
+                        <Text maxFontSizeMultiplier={1.6} style={[styles.weekdayToggleText, { color: isOn ? colors.primaryText : colors.text }]}>
+                          {WEEKDAY_TOGGLE_LETTERS[day]}
+                        </Text>
+                      </Pressable>
+                    );
+                  })}
+                </View>
               </View>
-            </>
-          ) : null}
-          {repeatSchedule === 'once' ? (
-            <>
-              <Text style={[styles.editorLabel, { color: colors.textSoft }]}>Date</Text>
-              <View style={styles.optionGrid}>
-                <OptionChip
-                  onPress={() => {
-                    setIsDateCalendarVisible(false);
-                    onScheduleDateChange(today);
-                  }}
-                  selected={isSameLocalDay(scheduleDate, today)}
-                  title="Today"
-                />
-                <OptionChip
-                  onPress={() => {
-                    setIsDateCalendarVisible(false);
-                    onScheduleDateChange(tomorrow);
-                  }}
-                  selected={isSameLocalDay(scheduleDate, tomorrow)}
-                  title="Tomorrow"
-                />
-                <OptionChip
-                  onPress={openScheduleDatePicker}
-                  selected={isCustomScheduleDate}
-                  title={isCustomScheduleDate ? scheduleDateLabel : 'Pick date…'}
-                />
+            </DisclosureContent>
+            <DisclosureContent expanded={repeatSchedule === 'once'}>
+              <View style={styles.editorBlock}>
+                <Text style={[styles.editorLabel, { color: colors.textSoft }]}>Date</Text>
+                <View style={styles.optionGrid}>
+                  <OptionChip
+                    onPress={() => {
+                      setIsDateCalendarVisible(false);
+                      onScheduleDateChange(today);
+                    }}
+                    selected={isSameLocalDay(scheduleDate, today)}
+                    title="Today"
+                  />
+                  <OptionChip
+                    onPress={() => {
+                      setIsDateCalendarVisible(false);
+                      onScheduleDateChange(tomorrow);
+                    }}
+                    selected={isSameLocalDay(scheduleDate, tomorrow)}
+                    title="Tomorrow"
+                  />
+                  <OptionChip
+                    onPress={openScheduleDatePicker}
+                    selected={isCustomScheduleDate}
+                    title={isCustomScheduleDate ? scheduleDateLabel : 'Pick date…'}
+                  />
+                </View>
               </View>
-              {Platform.OS === 'ios' && isDateCalendarVisible ? (
-                <DateTimePicker
-                  accentColor={colors.primary}
-                  display="inline"
-                  maximumDate={maximumScheduleDate}
-                  minimumDate={today}
-                  mode="date"
-                  onChange={handleScheduleDatePicked}
-                  themeVariant={colorScheme === 'dark' ? 'dark' : 'light'}
-                  value={scheduleDate}
-                />
+              {Platform.OS === 'ios' ? (
+                <DisclosureContent expanded={isDateCalendarVisible}>
+                  <DateTimePicker
+                    accentColor={colors.primary}
+                    display="inline"
+                    maximumDate={maximumScheduleDate}
+                    minimumDate={today}
+                    mode="date"
+                    onChange={handleScheduleDatePicked}
+                    themeVariant={colorScheme === 'dark' ? 'dark' : 'light'}
+                    value={scheduleDate}
+                  />
+                </DisclosureContent>
               ) : null}
-            </>
-          ) : null}
+            </DisclosureContent>
+          </View>
         </CreateFieldRow>
 
         <CreateFieldRow
-          scrollRef={scrollRef}
           description={
             completionMethod === 'scan'
               ? 'How long you have to reach the code after the reminder'
@@ -2332,7 +2364,6 @@ function CreateDetailsStep({
         </CreateFieldRow>
 
         <CreateFieldRow
-          scrollRef={scrollRef}
           description={
             completionMethod === 'scan'
               ? 'Walk to a linked code and scan it'
@@ -2342,39 +2373,42 @@ function CreateDetailsStep({
           onPress={() => onFieldToggle('completion')}
           title="How you finish"
           value={completionMethod === 'scan' ? 'Scan a code' : 'Confirm'}>
-          <View style={styles.optionGrid}>
-            {completionOptions.map((method) =>
-              method === 'scan' ? (
-                <OptionChip
-                  description="Harder to skip. Walk to a QR code or barcode"
-                  key={method}
-                  onPress={() => onCompletionMethodChange('scan')}
-                  selected={completionMethod === 'scan'}
-                  title="Scan a code"
-                />
-              ) : (
-                <OptionChip
-                  description="Check in from the app"
-                  key={method}
-                  onPress={() => onCompletionMethodChange('confirm')}
-                  selected={completionMethod === 'confirm'}
-                  title="Confirm"
-                />
-              )
-            )}
-          </View>
-          {completionMethod === 'confirm' && selectedTemplate.confirmCaution ? (
-            <View style={[styles.completionCaution, { backgroundColor: colors.warningSurface }]}>
-              <Text style={[styles.completionCautionText, { color: colors.textSoft }]}>
-                {selectedTemplate.confirmCaution} You will hold the button to confirm.
-              </Text>
+          <View>
+            <View style={styles.optionGrid}>
+              {completionOptions.map((method) =>
+                method === 'scan' ? (
+                  <OptionChip
+                    description="Harder to skip. Walk to a QR code or barcode"
+                    key={method}
+                    onPress={() => onCompletionMethodChange('scan')}
+                    selected={completionMethod === 'scan'}
+                    title="Scan a code"
+                  />
+                ) : (
+                  <OptionChip
+                    description="Check in from the app"
+                    key={method}
+                    onPress={() => onCompletionMethodChange('confirm')}
+                    selected={completionMethod === 'confirm'}
+                    title="Confirm"
+                  />
+                )
+              )}
             </View>
-          ) : null}
+            <DisclosureContent expanded={completionMethod === 'confirm' && Boolean(selectedTemplate.confirmCaution)}>
+              <View style={styles.editorBlock}>
+                <View style={[styles.completionCaution, { backgroundColor: colors.warningSurface }]}>
+                  <Text style={[styles.completionCautionText, { color: colors.textSoft }]}>
+                    {selectedTemplate.confirmCaution} You will hold the button to confirm.
+                  </Text>
+                </View>
+              </View>
+            </DisclosureContent>
+          </View>
         </CreateFieldRow>
 
-        {completionMethod === 'scan' ? (
+        <DisclosureContent expanded={completionMethod === 'scan'}>
           <CreateFieldRow
-          scrollRef={scrollRef}
             description={
               hasLinkedProofCode
                 ? proofCodeVerifiedAt
@@ -2390,10 +2424,9 @@ function CreateDetailsStep({
             title="Proof code"
             value={hasLinkedProofCode ? (proofCodeVerifiedAt ? 'Tested' : 'Linked') : 'Add'}
           />
-        ) : null}
+        </DisclosureContent>
 
         <CreateFieldRow
-          scrollRef={scrollRef}
           description="Things to tick off before you finish"
           expanded={expandedField === 'checklist'}
           onPress={() => onFieldToggle('checklist')}
@@ -2425,7 +2458,6 @@ function CreateDetailsStep({
         }>
         <View>
           <CreateFieldRow
-          scrollRef={scrollRef}
             description="Sets the suggestions you see"
             expanded={expandedField === 'category'}
             onPress={() => onFieldToggle('category')}
@@ -2444,7 +2476,6 @@ function CreateDetailsStep({
           </CreateFieldRow>
 
           <CreateFieldRow
-          scrollRef={scrollRef}
             description="Just for this checkpoint"
             expanded={expandedField === 'sound'}
             onPress={() => onFieldToggle('sound')}
@@ -2456,7 +2487,6 @@ function CreateDetailsStep({
           {!guidedFirstRun && !isForCircle ? accountabilityRow : null}
 
           <CreateFieldRow
-          scrollRef={scrollRef}
             description={completionMethod === 'scan' ? 'Where the proof code lives' : 'Where you do it'}
             expanded={expandedField === 'place'}
             onPress={() => onFieldToggle('place')}
@@ -2472,7 +2502,6 @@ function CreateDetailsStep({
           </CreateFieldRow>
 
           <CreateFieldRow
-          scrollRef={scrollRef}
             description="Anything useful to remember"
             expanded={expandedField === 'notes'}
             onPress={() => onFieldToggle('notes')}
@@ -2488,8 +2517,10 @@ function CreateDetailsStep({
           </CreateFieldRow>
         </View>
       </MoreOptionsDisclosure>
-    </View>
+    </Animated.View>
   );
+
+  return <DisclosureReport.Provider value={reportDisclosure}>{form}</DisclosureReport.Provider>;
 }
 
 function LinkCodeStep({
@@ -3133,7 +3164,6 @@ function ChecklistEditor({
 }
 
 function CreateFieldRow({
-  scrollRef,
   children,
   description,
   expanded,
@@ -3141,7 +3171,6 @@ function CreateFieldRow({
   title,
   value,
 }: {
-  scrollRef?: React.RefObject<ScrollViewInstance | null>;
   children?: React.ReactNode;
   description: string;
   expanded: boolean;
@@ -3150,24 +3179,17 @@ function CreateFieldRow({
   value: string;
 }) {
   const colors = getAppColors(useColorScheme());
-  const largeText = useWindowDimensions().fontScale >= 1.3;
+  const { fontScale } = useWindowDimensions();
+  const largeText = fontScale >= 1.3;
   const hasEditor = Boolean(children);
   const row = useRef<ViewInstance>(null);
-  const wasExpanded = useRef(expanded);
-  useEffect(() => {
-    const opening = expanded && !wasExpanded.current;
-    wasExpanded.current = expanded;
-    if (!opening || !hasEditor) return;
-    // Measure once the earlier section has collapsed and the new one has its full height.
-    const timer = setTimeout(() => {
-      const scroll = scrollRef?.current;
-      const parent = scroll?.getInnerViewRef();
-      if (parent) row.current?.measureLayout(parent, (_, y) => {
-        scroll?.scrollTo({ y: Math.max(0, y - 12), animated: false });
-      });
-    }, disclosureOpenTiming.duration);
-    return () => clearTimeout(timer);
-  }, [expanded, hasEditor, scrollRef]);
+  const progress = useDisclosureProgress(expanded);
+  // The header never changes size. The description opens with the editor and slides up into the
+  // space under the title, and the value fades where it stands.
+  const headerOverlap = largeText ? 0 : (FIELD_HEADER_HEIGHT - styles.fieldTitle.lineHeight * fontScale) / 2 - 2;
+  const valueStyle = useAnimatedStyle(() => ({
+    opacity: hasEditor && !largeText ? 1 - progress.get() : 1,
+  }));
 
   return (
     <View ref={row}
@@ -3189,21 +3211,20 @@ function CreateFieldRow({
         style={({ pressed }) => [styles.fieldHeader, largeText && styles.fieldHeaderStacked, pressed && styles.disclosurePressed]}>
         <View style={[styles.fieldCopy, largeText && styles.fieldCopyStacked]}>
           <Text style={[styles.fieldTitle, { color: colors.text }]}>{title}</Text>
-          {expanded || !hasEditor ? (
+          {!hasEditor ? (
             <Text style={[styles.fieldDescription, { color: colors.textSoft }]}>{description}</Text>
           ) : null}
         </View>
-        {!expanded ? (
-          <Text
-            numberOfLines={largeText ? undefined : 1}
-            style={[
-              styles.fieldValue,
-              largeText && styles.fieldValueStacked,
-              { color: value === 'Optional' ? colors.muted : colors.textSoft },
-            ]}>
-            {value}
-          </Text>
-        ) : null}
+        <Animated.Text
+          numberOfLines={largeText ? undefined : 1}
+          style={[
+            styles.fieldValue,
+            largeText && styles.fieldValueStacked,
+            { color: value === 'Optional' ? colors.muted : colors.textSoft },
+            valueStyle,
+          ]}>
+          {value}
+        </Animated.Text>
         {hasEditor ? (
           <DisclosureChevron color={colors.muted} expanded={expanded} pointsForwardWhenClosed size={18} />
         ) : (
@@ -3211,7 +3232,10 @@ function CreateFieldRow({
         )}
       </Pressable>
       {hasEditor ? (
-        <DisclosureContent expanded={expanded}>
+        <DisclosureContent expanded={expanded} headerOverlap={headerOverlap} revealRef={row}>
+          <Text style={[styles.fieldDescription, styles.fieldEditorDescription, { color: colors.textSoft }]}>
+            {description}
+          </Text>
           <View style={styles.fieldEditor}>
             {children}
           </View>
@@ -3256,11 +3280,165 @@ function MoreOptionsDisclosure({
   );
 }
 
-function DisclosureContent({ children, expanded }: { children: ReactNode; expanded: boolean }) {
+type DisclosureChange = {
+  /** Scroll by the same amount, so everything below stays where it is. */
+  compensate: boolean;
+  /** How much taller the form ends up once this change has finished. */
+  delta: number;
+  node: ViewInstance;
+  /** Scroll this into view if it would otherwise open off screen. */
+  reveal: boolean;
+};
+
+/**
+ * Starts once the new content is on screen. Building it can hold up a frame or two, which the
+ * motion would otherwise skip. Everything started by one tap begins on the same frame.
+ */
+function animateDisclosure(value: SharedValue<number>, target: number, onFinish?: (finished?: boolean) => void) {
+  scheduleOnUI(() => {
+    'worklet';
+    requestAnimationFrame(() => {
+      requestAnimationFrame(() => {
+        value.set(withTiming(target, disclosureTiming, onFinish));
+      });
+    });
+  });
+}
+
+const DisclosureReport = createContext<(change: DisclosureChange) => void>(() => {});
+
+/**
+ * Moves the form in the same motion as the sections that open and close. The resting layout is
+ * worked out up front, so there is one continuous scroll instead of a correction at the end.
+ */
+function useDisclosureScroll(
+  scrollRef: AnimatedRef<ScrollViewInstance>,
+  releaseRef: RefObject<(() => void) | null>
+) {
   const { reduceMotion } = useMaterialPreferences();
+  const offset = useScrollOffset(scrollRef);
+  const position = useSharedValue(0);
+  // Spare room under the form while it moves. A scroll view stops at the end of its content, so
+  // without this the scroll trails one frame behind a section that is still growing.
+  const headroom = useSharedValue(0);
+  const headroomStyle = useAnimatedStyle(() => ({ paddingBottom: headroom.get() }));
+  const changes = useRef<DisclosureChange[]>([]);
+  const keyboardVisible = useKeyboardVisible();
+  const restingViewport = useRef(0);
+  const report = useCallback((change: DisclosureChange) => {
+    changes.current.push(change);
+  }, []);
+
+  // A drag takes over from the automatic scroll.
+  useEffect(() => {
+    releaseRef.current = () => {
+      cancelAnimation(position);
+      headroom.set(withTiming(0, disclosureTiming));
+    };
+    return () => { releaseRef.current = null; };
+  }, [headroom, position, releaseRef]);
+
+  useAnimatedReaction(
+    () => position.get(),
+    (y, previous) => {
+      if (previous !== null && y !== previous) scrollTo(scrollRef, 0, y, false);
+    }
+  );
+
+  // Runs after every section in the same commit has reported its change.
+  useLayoutEffect(() => {
+    const scroll = scrollRef.current;
+    // A tap on a section also closes the keyboard, so plan for the room there is without it.
+    if (!keyboardVisible && !Keyboard.isVisible()) {
+      scroll?.measure((_x, _y, _width, height) => { restingViewport.current = height; });
+    }
+    if (changes.current.length === 0) return;
+    const pending = changes.current;
+    changes.current = [];
+    const content = scroll?.getInnerViewRef();
+    if (!scroll || !content) return;
+
+    const viewport = restingViewport.current;
+    let contentHeight = 0;
+    content.measure((_x, _y, _width, height) => { contentHeight = height; });
+    if (viewport === 0 || contentHeight === 0) return;
+    contentHeight -= headroom.get();
+
+    const measured = pending.map((change) => {
+      let top = 0;
+      let height = 0;
+      change.node.measureLayout(content, (_x, y, _width, nodeHeight) => {
+        top = y;
+        height = nodeHeight;
+      });
+      return { ...change, height, top };
+    });
+    const from = offset.get();
+    let to = measured.reduce((y, change) => (change.compensate ? y + change.delta : y), from);
+    const opened = measured.find((change) => change.reveal);
+    if (opened) {
+      const top = measured.reduce((y, change) => (change.top < opened.top ? y + change.delta : y), opened.top);
+      const bottom = top + opened.height + opened.delta;
+      // The tapped row stays under the finger while a section above it closes, then the page moves
+      // only as far as it takes to fit the section.
+      to += top - opened.top;
+      to = Math.min(Math.max(to, bottom + Spacing.md - viewport), top - Spacing.md);
+    }
+    const finalHeight = measured.reduce((height, change) => height + change.delta, contentHeight);
+    to = Math.max(0, Math.min(to, finalHeight - viewport));
+    if (Math.abs(to - from) < 1) return;
+
+    if (reduceMotion) {
+      scroll.scrollTo({ y: to, animated: false });
+      return;
+    }
+    headroom.set(Math.max(0, Math.max(from, to) - (contentHeight - viewport)));
+    position.set(from);
+    animateDisclosure(position, to, (finished) => {
+      'worklet';
+      if (finished) headroom.set(0);
+    });
+  });
+
+  return { headroomStyle, report };
+}
+
+/** 0 when closed, 1 when open. Everything in a section moves on this one curve. */
+function useDisclosureProgress(expanded: boolean) {
+  const { reduceMotion } = useMaterialPreferences();
+  const target = expanded ? 1 : 0;
+  const progress = useSharedValue(target);
+
+  useLayoutEffect(() => {
+    if (reduceMotion) progress.set(target);
+    else animateDisclosure(progress, target);
+  }, [progress, reduceMotion, target]);
+
+  return progress;
+}
+
+function DisclosureContent({
+  children,
+  expanded,
+  headerOverlap = 0,
+  keepsPlaceBelow = false,
+  revealRef,
+}: {
+  children: ReactNode;
+  expanded: boolean;
+  /** How far the open content tucks up under its header. */
+  headerOverlap?: number;
+  /** For content above what the user is touching: scroll along, so the rest does not move. */
+  keepsPlaceBelow?: boolean;
+  /** The section to keep in view when this opens. */
+  revealRef?: RefObject<ViewInstance | null>;
+}) {
+  const { reduceMotion } = useMaterialPreferences();
+  const report = useContext(DisclosureReport);
   const [keepMounted, setKeepMounted] = useState(expanded);
   const expandedRef = useRef(expanded);
-  const hasMeasured = useRef(false);
+  const clip = useRef<ViewInstance>(null);
+  const body = useRef<ViewInstance>(null);
   const progress = useSharedValue(expanded ? 1 : 0);
   const contentHeight = useSharedValue(0);
   const unmountIfClosed = useCallback(() => {
@@ -3268,39 +3446,47 @@ function DisclosureContent({ children, expanded }: { children: ReactNode; expand
   }, []);
 
   useLayoutEffect(() => {
+    if (expandedRef.current === expanded) return;
     expandedRef.current = expanded;
-    if (expanded) setKeepMounted(true);
+    setKeepMounted(expanded || !reduceMotion);
+
+    // The body always lays out at its full height inside the clip, so it can be measured here,
+    // before anything is drawn, and the motion starts in the same frame as the tap.
+    let height = 0;
+    body.current?.measure((_x, _y, _width, bodyHeight) => { height = bodyHeight; });
+    if (height > 0) contentHeight.set(height);
+    const distance = (height || contentHeight.get()) - headerOverlap;
+    const fraction = progress.get();
+    const node = revealRef?.current ?? clip.current;
+    if (node) {
+      report({
+        compensate: keepsPlaceBelow,
+        // Without motion the new layout is already in place.
+        delta: reduceMotion ? 0 : distance * ((expanded ? 1 : 0) - fraction),
+        node,
+        reveal: expanded && Boolean(revealRef),
+      });
+    }
+
     if (reduceMotion) {
       progress.set(expanded ? 1 : 0);
-      if (!expanded) unmountIfClosed();
       return;
     }
-    if (expanded) {
-      if (hasMeasured.current) progress.set(withTiming(1, disclosureOpenTiming));
-      return;
-    }
-
-    progress.set(withTiming(0, disclosureCloseTiming, (finished) => {
+    animateDisclosure(progress, expanded ? 1 : 0, (finished) => {
+      'worklet';
       if (finished) scheduleOnRN(unmountIfClosed);
-    }));
-  }, [expanded, progress, reduceMotion, unmountIfClosed]);
+    });
+  }, [contentHeight, expanded, headerOverlap, keepsPlaceBelow, progress, reduceMotion, report, revealRef, unmountIfClosed]);
 
-  const revealStyle = useAnimatedStyle(() => {
-    const fraction = progress.get();
+  const clipStyle = useAnimatedStyle(() => {
+    const fraction = reduceMotion ? 1 : progress.get();
     return {
       // Once open, let the content reflow naturally, including nested disclosures.
-      height: reduceMotion || fraction === 1 ? 'auto' : contentHeight.get() * fraction,
+      height: fraction === 1 ? 'auto' : contentHeight.get() * fraction,
+      marginTop: -headerOverlap * fraction,
     };
   });
-  const bodyStyle = useAnimatedStyle(() => {
-    const fraction = reduceMotion ? 1 : progress.get();
-    const fade = Math.min(1, fraction * 1.6);
-    return {
-      // Measure the full editor independently of the visible height during the transition.
-      position: fraction === 1 ? 'relative' : 'absolute',
-      opacity: fade * fade * (3 - 2 * fade),
-    };
-  });
+  const bodyStyle = useAnimatedStyle(() => ({ opacity: reduceMotion ? 1 : progress.get() }));
 
   if (!expanded && (reduceMotion || !keepMounted)) return null;
 
@@ -3308,17 +3494,13 @@ function DisclosureContent({ children, expanded }: { children: ReactNode; expand
     <Animated.View
       accessibilityElementsHidden={!expanded}
       importantForAccessibility={expanded ? 'auto' : 'no-hide-descendants'}
-      pointerEvents={expanded ? 'auto' : 'none'}
-      style={[styles.disclosureClip, revealStyle]}>
+      pointerEvents={expanded ? 'box-none' : 'none'}
+      ref={clip}
+      style={[styles.disclosureClip, clipStyle]}>
       <Animated.View
-        onLayout={({ nativeEvent: { layout: { height } } }) => {
-          contentHeight.set(height);
-          if (!hasMeasured.current && height > 0) {
-            // The first reveal starts after the editor has a height to animate.
-            hasMeasured.current = true;
-            if (expandedRef.current && !reduceMotion) progress.set(withTiming(1, disclosureOpenTiming));
-          }
-        }}
+        onLayout={({ nativeEvent }) => contentHeight.set(nativeEvent.layout.height)}
+        pointerEvents="box-none"
+        ref={body}
         style={[styles.disclosureBody, bodyStyle]}>
         {children}
       </Animated.View>
@@ -3344,9 +3526,9 @@ function DisclosureChevron({
   const rotation = useSharedValue(targetRotation);
 
   useLayoutEffect(() => {
-    const timing = expanded ? disclosureOpenTiming : disclosureCloseTiming;
-    rotation.set(reduceMotion ? targetRotation : withTiming(targetRotation, timing));
-  }, [expanded, reduceMotion, rotation, targetRotation]);
+    if (reduceMotion) rotation.set(targetRotation);
+    else animateDisclosure(rotation, targetRotation);
+  }, [reduceMotion, rotation, targetRotation]);
 
   const chevronStyle = useAnimatedStyle(() => ({
     transform: [{ rotate: `${rotation.get()}deg` }],
@@ -3459,6 +3641,8 @@ function CreateStepProgress({
   );
 }
 
+const FIELD_HEADER_HEIGHT = 60;
+
 const styles = StyleSheet.create({
   createRoot: {
     flex: 1,
@@ -3472,15 +3656,15 @@ const styles = StyleSheet.create({
     gap: Spacing.xl,
   },
   disclosureClip: {
-    overflow: 'hidden',
+    // Both values clip. Natively, only 'scroll' lets the body lay out taller than the clip, so its
+    // full height is known while closed. On web that would add scroll bars.
+    overflow: Platform.OS === 'web' ? 'hidden' : 'scroll',
   },
   disclosurePressed: {
     opacity: 0.92,
   },
   disclosureBody: {
-    left: 0,
-    right: 0,
-    top: 0,
+    flexShrink: 0,
   },
   nameSection: {
     gap: Spacing.sm,
@@ -3578,7 +3762,7 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     flexDirection: 'row',
     gap: Spacing.md,
-    minHeight: 60,
+    minHeight: FIELD_HEADER_HEIGHT,
     paddingVertical: Spacing.md,
   },
   fieldHeaderStacked: {
@@ -3619,10 +3803,17 @@ const styles = StyleSheet.create({
     maxWidth: '100%',
     textAlign: 'left',
   },
+  editorBlock: {
+    gap: Spacing.md,
+    paddingTop: Spacing.md,
+  },
+  fieldEditorDescription: {
+    pointerEvents: 'none',
+  },
   fieldEditor: {
     gap: Spacing.md,
     paddingBottom: Spacing.xl,
-    paddingTop: Spacing.xs,
+    paddingTop: Spacing.lg,
   },
   optionGrid: {
     flexDirection: 'row',
@@ -3890,6 +4081,9 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     flexWrap: 'wrap',
     gap: Spacing.sm,
+  },
+  stepProgressBlock: {
+    paddingBottom: Spacing.xl,
   },
   stepProgressMarks: {
     flexDirection: 'row',

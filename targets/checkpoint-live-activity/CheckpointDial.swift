@@ -13,7 +13,7 @@ extension Color {
   }
 }
 
-/// One dial per color scheme: silvered in light, aged brown with lume in dark.
+/// One dial per color scheme: white in light, graphite in dark.
 struct DialPalette {
   let face: Color
   let ink: Color
@@ -21,7 +21,7 @@ struct DialPalette {
   let line: Color
   let track: Color
   let trackStrong: Color
-  /// Time running out. Blued steel on silver, lume on brown.
+  /// Time running out. Blue in both.
   let accent: Color
   let lume: Color
   let lumeEdge: Color
@@ -29,29 +29,29 @@ struct DialPalette {
   let indexEdge: Color
 
   static let silver = DialPalette(
-    face: Color(hex: 0xE8E8E4),
-    ink: Color(hex: 0x241914),
-    inkSoft: Color(hex: 0x5C5049),
-    line: Color(hex: 0x241914).opacity(0.11),
-    track: Color(hex: 0xB9B3AB),
-    trackStrong: Color(hex: 0x7D7168),
-    accent: Color(hex: 0x2A3F9D),
-    lume: Color(hex: 0xD9E3A0),
-    lumeEdge: Color(hex: 0x241914),
-    indexEdge: Color(hex: 0x241914)
+    face: Color(hex: 0xF2F3F5),
+    ink: Color(hex: 0x15171A),
+    inkSoft: Color(hex: 0x4C5057),
+    line: Color(hex: 0x15171A).opacity(0.11),
+    track: Color(hex: 0xB7BBC2),
+    trackStrong: Color(hex: 0x737880),
+    accent: Color(hex: 0x0A5BC4),
+    lume: Color(hex: 0x8BE3B6),
+    lumeEdge: Color(hex: 0x0B5A39),
+    indexEdge: Color(hex: 0x15171A)
   )
 
   static let tropical = DialPalette(
-    face: Color(hex: 0x1D130E),
-    ink: Color(hex: 0xF0E7DA),
-    inkSoft: Color(hex: 0xBFAE9F),
-    line: Color(hex: 0xF0E7DA).opacity(0.12),
-    track: Color(hex: 0x5A463A),
-    trackStrong: Color(hex: 0xA39181),
-    accent: Color(hex: 0xD6DF98),
-    lume: Color(hex: 0xD6DF98),
-    lumeEdge: Color(hex: 0xD6DF98),
-    indexEdge: Color(hex: 0xB3A08F)
+    face: Color(hex: 0x0F1012),
+    ink: Color(hex: 0xF2F3F5),
+    inkSoft: Color(hex: 0xB0B4BB),
+    line: Color(hex: 0xF2F3F5).opacity(0.12),
+    track: Color(hex: 0x4A4E55),
+    trackStrong: Color(hex: 0x9A9FA8),
+    accent: Color(hex: 0x5AA8FF),
+    lume: Color(hex: 0x52DDA0),
+    lumeEdge: Color(hex: 0x52DDA0),
+    indexEdge: Color(hex: 0x9A9FA8)
   )
 
   init(_ scheme: ColorScheme) {

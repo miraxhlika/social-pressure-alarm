@@ -1,11 +1,9 @@
 import { Easing } from 'react-native-reanimated';
 
-const easeInOutSine = Easing.inOut(Easing.sin);
-
 export const pressInTiming = { duration: 75, easing: Easing.out(Easing.quad) };
 export const settleTiming = { duration: 180, easing: Easing.out(Easing.cubic) };
-export const disclosureOpenTiming = { duration: 220, easing: easeInOutSine };
-export const disclosureCloseTiming = { duration: 170, easing: easeInOutSine };
+/** Opening and closing share one curve, so a form swapping sections moves as one piece. */
+export const disclosureTiming = { duration: 380, easing: Easing.bezier(0.4, 0, 0.2, 1) };
 export const dockSpring = { overshootClamping: true, damping: 28, stiffness: 280, mass: 0.85 };
 export const dialogSpring = { overshootClamping: true, damping: 28, stiffness: 300, mass: 0.8 };
 export const dialogExitTiming = { duration: 150, easing: Easing.in(Easing.quad) };
@@ -20,3 +18,9 @@ export const HOLD_TO_CONFIRM_DURATION_MS = 650;
 export const handTiming = { duration: 700, easing: Easing.bezier(0.3, 0, 0.1, 1) };
 /** An index filling with lume once its checkpoint is cleared. */
 export const plotTiming = { duration: 900, easing: Easing.out(Easing.cubic) };
+/**
+ * The launch screen giving way to the app: its dial fades to the bare face, then the screen fades in, so two
+ * dials never overlap. Short, because someone may be opening a checkpoint that is due.
+ */
+export const splashDialFadeDuration = 140;
+export const splashRevealTiming = { duration: 200, easing: Easing.out(Easing.quad) };

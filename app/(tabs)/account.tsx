@@ -17,7 +17,7 @@ import { SoundscapePicker } from '@/components/soundscape-picker';
 import { LoadingBlock } from '@/components/ui/loading-block';
 import { StateCard } from '@/components/ui/state-card';
 import { StatusPill } from '@/components/ui/status-pill';
-import { disclosureCloseTiming, disclosureOpenTiming } from '@/constants/motion';
+import { disclosureTiming } from '@/constants/motion';
 import { Fonts, Radius, Spacing, TextPresets, getAppColors, Gutter } from '@/constants/theme';
 import { useColorScheme } from '@/hooks/use-color-scheme';
 import { readAlarmStore, readLocalAlarmStore, resetAlarmStore } from '@/lib/alarms';
@@ -1087,9 +1087,8 @@ function SettingsDisclosureChevron({
   const rotation = useSharedValue(targetRotation);
 
   useLayoutEffect(() => {
-    const timing = expanded ? disclosureOpenTiming : disclosureCloseTiming;
-    rotation.set(reduceMotion ? targetRotation : withTiming(targetRotation, timing));
-  }, [expanded, reduceMotion, rotation, targetRotation]);
+    rotation.set(reduceMotion ? targetRotation : withTiming(targetRotation, disclosureTiming));
+  }, [reduceMotion, rotation, targetRotation]);
 
   const chevronStyle = useAnimatedStyle(() => ({
     transform: [{ rotate: `${rotation.get()}deg` }],

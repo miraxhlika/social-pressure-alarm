@@ -6,7 +6,7 @@
     "orientation": "portrait",
     "icon": "./assets/images/icon.png",
     "scheme": "socialpressurealarm",
-    "backgroundColor": "#E8E8E4",
+    "backgroundColor": "#F2F3F5",
     "userInterfaceStyle": "automatic",
     "ios": {
       "icon": {
@@ -17,7 +17,7 @@
       "usesAppleSignIn": true,
       "supportsTablet": true,
       "bundleIdentifier": "com.miraxhlika.socialpressurealarm",
-      "backgroundColor": "#E8E8E4",
+      "backgroundColor": "#F2F3F5",
       "appleTeamId": "2U2TF6G3Z8",
       "entitlements": {
         "com.apple.developer.usernotifications.time-sensitive": true,
@@ -32,7 +32,7 @@
     },
     "android": {
       "adaptiveIcon": {
-        "backgroundColor": "#1D130E",
+        "backgroundColor": "#0F1012",
         "monochromeImage": "./assets/images/android-icon-monochrome.png",
         "foregroundImage": "./assets/images/android-icon-foreground.png"
       },
@@ -71,12 +71,19 @@
         "expo-splash-screen",
         {
           "image": "./assets/images/splash-icon.png",
-          "imageWidth": 168,
+          "imageWidth": 300,
           "resizeMode": "contain",
-          "backgroundColor": "#E8E8E4",
+          "backgroundColor": "#F2F3F5",
           "dark": {
             "image": "./assets/images/splash-icon-dark.png",
-            "backgroundColor": "#1D130E"
+            "backgroundColor": "#0F1012"
+          },
+          "android": {
+            "image": "./assets/images/splash-icon-android.png",
+            "imageWidth": 192,
+            "dark": {
+              "image": "./assets/images/splash-icon-android-dark.png"
+            }
           }
         }
       ],

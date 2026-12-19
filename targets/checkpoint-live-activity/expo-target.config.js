@@ -21,7 +21,7 @@ module.exports = (config) => ({
     'com.apple.security.application-groups': config.ios.entitlements['com.apple.security.application-groups'],
   },
   colors: {
-    $accent: { light: '#2A3F9D', dark: '#D6DF98' },
-    $widgetBackground: { light: '#E8E8E4', dark: '#1D130E' },
+    $accent: { light: '#0A5BC4', dark: '#5AA8FF' },
+    $widgetBackground: { light: '#F2F3F5', dark: '#0F1012' },
   },
 });

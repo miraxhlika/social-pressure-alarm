@@ -9,6 +9,8 @@ import * as SystemUI from 'expo-system-ui';
 import { GestureHandlerRootView } from 'react-native-gesture-handler';
 import 'react-native-reanimated';
 
+import { SplashCover } from '@/components/splash-cover';
+import { splashDialFadeDuration } from '@/constants/motion';
 import { Numerals, getAppColors } from '@/constants/theme';
 import { useAlarmRuntime } from '@/hooks/use-alarm-runtime';
 import { useColorScheme } from '@/hooks/use-color-scheme';
@@ -21,6 +23,7 @@ import { AppDialogProvider } from '@/providers/app-dialog-provider';
 import { SocialSessionProvider } from '@/providers/social-session-provider';
 
 void SplashScreen.preventAutoHideAsync().catch(() => null);
+SplashScreen.setOptions({ duration: splashDialFadeDuration, fade: true });
 
 // Onboarding replaces the opened link on a first launch, so keep its invite for afterwards.
 const pendingInviteSaved = Linking.getInitialURL()
@@ -201,6 +204,7 @@ function AppNavigation() {
             />
           </Stack>
           <StatusBar style={colorScheme === 'dark' ? 'light' : 'dark'} />
+          <SplashCover color={colors.canvas} />
         </AppDialogProvider>
       </ThemeProvider>
     </SocialSessionProvider>
