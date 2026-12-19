@@ -1,5 +1,3 @@
-import { GlassSurface } from '@/components/ui/glass-surface';
-import { Ionicons } from '@expo/vector-icons';
 import { DateTimePickerAndroid } from '@react-native-community/datetimepicker';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Platform, Pressable, StyleSheet, Text, View } from 'react-native';
@@ -7,20 +5,21 @@ import { useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router';
 
 import { AppScreen } from '@/components/ui/app-screen';
 import { AppButton } from '@/components/ui/app-button';
+import { ClockText } from '@/components/ui/clock-text';
 import { DateTimeSheet } from '@/components/ui/date-time-sheet';
 import { EmptyState } from '@/components/ui/empty-state';
 import {
   FlowTopBar,
 } from '@/components/ui/flow-primitives';
-import {
-  FlowProgressBar,
-} from '@/components/ui/flow-visuals';
 import { LoadingBlock } from '@/components/ui/loading-block';
+import { Plot } from '@/components/ui/plot';
+import { ReadingRow } from '@/components/ui/reading-row';
 import { StatusPill } from '@/components/ui/status-pill';
-import { ClockType, Fonts, Radius, Spacing, TextPresets, getAppColors } from '@/constants/theme';
+import { Radius, Spacing, TabularType, TextPresets, getAppColors, Gutter } from '@/constants/theme';
 import { useColorScheme } from '@/hooks/use-color-scheme';
 import {
   ALARM_RUNTIME_CACHE_MAX_AGE_MS,
+  createNextAlarmDateForSchedule,
   deleteAlarm,
   formatAlarmRuntimeTime,
   formatRepeatSchedule,
@@ -30,12 +29,18 @@ import {
   rescheduleAlarm,
   updateAlarm,
 } from '@/lib/alarms';
-import { getCountedMisses, wasClearedEarly } from '@/lib/alarm-history';
+import {
+  getCountedMisses,
+  getFailureOccurrenceTimestamp,
+  getSuccessOccurrenceTimestamp,
+  wasClearedEarly,
+} from '@/lib/alarm-history';
 import { getProofCodeType } from '@/lib/checkpoint-completion';
 import { getCheckpointStreaks } from '@/lib/checkpoint-streak';
 import { formatGracePeriodLabel, getUseCaseLabel } from '@/lib/checkpoint-templates';
 import { endDayOff, pauseUntil, readNextSkipDate, skipNextRun } from '@/lib/day-off';
-import { DayOff, getDayOff, MAX_PAUSE_DAYS } from '@/lib/day-off-plan';
+import { getRepeatRule } from '@/lib/alarm-schedule';
+import { DayOff, getDayOff, MAX_PAUSE_DAYS, planPauseUntil, planSkipNextRun } from '@/lib/day-off-plan';
 import { canCheckInEarly } from '@/lib/early-check-in';
 import { haptics } from '@/lib/haptics';
 import { getProgressSummary, ProgressSummary } from '@/lib/progress';
@@ -147,30 +152,29 @@ function getRunDayLabel(scheduledFor?: string, now = new Date()) {
   const dayOffset = Math.round((startOfDay(date) - startOfDay(now)) / (24 * 60 * 60 * 1000));
 
   if (dayOffset === 0) {
-    return 'TODAY';
+    return 'Today';
   }
 
   if (dayOffset === 1) {
-    return 'TOMORROW';
+    return 'Tomorrow';
   }
 
   return date
-    .toLocaleDateString([], dayOffset > 1 && dayOffset < 7 ? { weekday: 'long' } : { month: 'short', day: 'numeric' })
-    .toUpperCase();
+    .toLocaleDateString([], dayOffset > 1 && dayOffset < 7 ? { weekday: 'long' } : { month: 'short', day: 'numeric' });
 }
 
 function getHeroCategory(phase: ReturnType<typeof getAlarmPhase>, scheduledFor?: string) {
   switch (phase) {
     case 'ringing':
-      return 'LIVE NOW';
+      return 'Live now';
     case 'missed':
-      return 'MISSED RUN';
+      return 'Missed run';
     case 'scheduled': {
       const day = getRunDayLabel(scheduledFor);
-      return day ? `NEXT RUN · ${day}` : 'NEXT RUN';
+      return day ? `Next run · ${day}` : 'Next run';
     }
     default:
-      return 'SAVED TIME';
+      return 'Saved time';
   }
 }
 
@@ -224,6 +228,7 @@ export default function CheckpointDetailsScreen() {
   );
 
   const [nextSkipDate, setNextSkipDate] = useState<Date | null>(null);
+  const pauseButton = useRef<View>(null);
   const [isPauseSheetVisible, setIsPauseSheetVisible] = useState(false);
   const [isChangingDayOff, setIsChangingDayOff] = useState(false);
   const [now, setNow] = useState(() => Date.now());
@@ -313,6 +318,22 @@ export default function CheckpointDetailsScreen() {
     const totalSeconds = timedClears.reduce((sum, entry) => sum + entry.timeToScanSeconds, 0);
     return Math.round(totalSeconds / timedClears.length);
   }, [state.successes]);
+  const recentRuns = useMemo(
+    () =>
+      [
+        ...state.successes.map((entry) => ({
+          at: new Date(getSuccessOccurrenceTimestamp(entry)).getTime(),
+          status: 'cleared' as const,
+        })),
+        ...state.failures.map((entry) => ({
+          at: new Date(getFailureOccurrenceTimestamp(entry)).getTime(),
+          status: 'missed' as const,
+        })),
+      ]
+        .sort((left, right) => left.at - right.at)
+        .slice(-14),
+    [state.failures, state.successes]
+  );
   const alarmPhase = alarm ? getAlarmPhase(alarm, now) : 'unscheduled';
   const canStartEarly = alarm ? canCheckInEarly(alarm, now) : false;
   const { dayOff } = state;
@@ -356,9 +377,11 @@ export default function CheckpointDetailsScreen() {
       return;
     }
 
+    const plan = planSkipNextRun(alarm);
+    if (!plan) return;
     const shouldSkip = await confirm({
       confirmLabel: 'Skip this run',
-      description: `No reminder on ${formatRunDay(new Date(alarm.scheduledFor))} at ${formatAlarmRuntimeTime(alarm)}, and it won’t count as missed. Each checkpoint can skip one run a week.`,
+      description: `No reminder on ${formatRunDay(new Date(alarm.scheduledFor))} at ${formatAlarmRuntimeTime(alarm)}, and it won’t count as missed. Next reminder ${formatRunDay(plan.resumesAt)} at ${formatAlarmRuntimeTime(alarm)}.`,
       icon: 'cafe-outline',
       title: 'Take the next run off?',
     });
@@ -367,6 +390,20 @@ export default function CheckpointDetailsScreen() {
       await changeDayOff(() => skipNextRun(alarm.id));
     }
   }, [alarm, alert, changeDayOff, confirm, nextSkipDate]);
+
+  const confirmPauseDate = useCallback(async (day: Date) => {
+    if (!alarm) return;
+    const plan = planPauseUntil(alarm, day);
+    if (!plan) {
+      await alert({ title: 'Choose a later date', description: 'Choose a day after the next scheduled reminder.' });
+      return;
+    }
+    if (await confirm({
+      title: 'Pause reminders?',
+      description: `Skip ${plan.skippedCount} ${plan.skippedCount === 1 ? 'run' : 'runs'}. Next reminder ${formatRunDay(plan.resumesAt)} at ${formatAlarmRuntimeTime(alarm)}.`,
+      confirmLabel: 'Pause',
+    })) await changeDayOff(() => pauseUntil(alarm.id, day));
+  }, [alarm, alert, changeDayOff, confirm]);
 
   const handlePauseUntil = useCallback(() => {
     if (!alarm) {
@@ -381,7 +418,7 @@ export default function CheckpointDetailsScreen() {
         mode: 'date',
         onChange: (event, day) => {
           if (event.type === 'set' && day) {
-            void changeDayOff(() => pauseUntil(alarm.id, day));
+            void confirmPauseDate(day);
           }
         },
         value: firstDay,
@@ -390,7 +427,7 @@ export default function CheckpointDetailsScreen() {
     }
 
     setIsPauseSheetVisible(true);
-  }, [alarm, changeDayOff]);
+  }, [alarm, confirmPauseDate]);
 
   const handlePause = useCallback(async () => {
     if (!alarm) {
@@ -471,18 +508,24 @@ export default function CheckpointDetailsScreen() {
     haptics.tap();
 
     try {
-      await rescheduleAlarm(alarm);
+      const next = createNextAlarmDateForSchedule(alarm.hour, alarm.minute, getRepeatRule(alarm));
+      if (!await confirm({
+        title: 'Schedule another attempt?',
+        description: `${alarm.label} will run on ${formatRunDay(next)} at ${formatAlarmRuntimeTime(alarm)}.`,
+        confirmLabel: 'Reschedule',
+      })) return;
+      await rescheduleAlarm(alarm, { scheduledFor: next.toISOString() });
       haptics.success();
       await loadDetails();
     } catch (error) {
       await alert({
         description: error instanceof Error ? error.message : 'The reminder could not be scheduled right now.',
         icon: 'cloud-offline-outline',
-        title: 'Unable to reschedule',
+        title: 'Couldn’t reschedule',
         tone: 'warning',
       });
     }
-  }, [alarm, alert, loadDetails]);
+  }, [alarm, alert, confirm, loadDetails]);
 
   if (isLoading && !alarm) {
     return (
@@ -508,9 +551,10 @@ export default function CheckpointDetailsScreen() {
         <EmptyState
           actionLabel="Try again"
           description={loadError}
+          fill
+          icon="alert-circle-outline"
           onAction={() => void loadDetails()}
-          title="Checkpoint could not be loaded"
-          tone="danger"
+          title="Couldn’t load this checkpoint"
         />
       </AppScreen>
     );
@@ -527,10 +571,11 @@ export default function CheckpointDetailsScreen() {
         />
         <EmptyState
           actionLabel="Back to checkpoints"
-          description="This checkpoint is no longer saved on this device."
+          description="It’s no longer saved on this device."
+          fill
+          icon="time-outline"
           onAction={() => router.replace('/(tabs)/alarms')}
-          title="Checkpoint not found"
-          tone="primary"
+          title="This checkpoint is gone"
         />
       </AppScreen>
     );
@@ -546,37 +591,32 @@ export default function CheckpointDetailsScreen() {
         rightAccessibilityLabel="Edit checkpoint"
         rightHaptic="none"
         rightIcon="create-outline"
-        subtitle={getUseCaseLabel(alarm.useCaseType)}
+        subtitle={getUseCaseLabel(alarm.useCaseType) === alarm.label ? undefined : getUseCaseLabel(alarm.useCaseType)}
         title={alarm.label}
       />
 
-      <GlassSurface tone="primary" style={styles.heroPanel}>
+      <View style={styles.hero}>
         <View style={styles.heroHeader}>
           <Text style={[styles.heroCategory, { color: colors.textSoft }]}>{getHeroCategory(alarmPhase, alarm.scheduledFor)}</Text>
-          <StatusPill label={dayOff ? 'Day off' : phase.label} tone={dayOff ? 'default' : phase.tone} />
+          {dayOff || alarmPhase !== 'scheduled' ? (
+            <StatusPill label={dayOff ? 'Day off' : phase.label} tone={dayOff ? 'default' : phase.tone} />
+          ) : null}
         </View>
-        <Text
+        <ClockText
           adjustsFontSizeToFit
-          maxFontSizeMultiplier={1.3}
+          color={colors.text}
+          maxFontSizeMultiplier={1.2}
           numberOfLines={1}
-          style={[styles.heroTime, { color: colors.text }]}>
+          size={112}
+          weight="light">
           {formatAlarmRuntimeTime(alarm)}
+        </ClockText>
+        <Text style={[styles.heroSchedule, { color: colors.textSoft }]}>
+          {formatScheduleLine(alarm)}. Finish within {formatGracePeriodLabel(alarm.gracePeriodSeconds)}.
         </Text>
-        <View style={styles.heroMeta}>
-          <Ionicons color={colors.primary} name="repeat-outline" size={15} />
-          <Text style={[styles.heroMetaText, { color: colors.textSoft }]}>
-            {formatScheduleLine(alarm)}
-          </Text>
-        </View>
-        <View style={styles.heroMeta}>
-          <Ionicons color={colors.primary} name="hourglass-outline" size={15} />
-          <Text style={[styles.heroMetaText, { color: colors.textSoft }]}>
-            Finish within {formatGracePeriodLabel(alarm.gracePeriodSeconds)}
-          </Text>
-        </View>
+        {recentRuns.length > 0 ? <RunStrip runs={recentRuns} /> : null}
         {dayOff ? (
-          <View style={[styles.dayOffRow, { borderTopColor: colors.line }]}>
-            <Ionicons color={colors.primary} name="cafe-outline" size={18} />
+          <View style={[styles.dayOffRow, { backgroundColor: colors.card }]}>
             <Text style={[styles.dayOffText, { color: colors.text }]}>{formatDayOffSummary(dayOff)}</Text>
             <AppButton
               disabled={isChangingDayOff}
@@ -588,106 +628,23 @@ export default function CheckpointDetailsScreen() {
           </View>
         ) : null}
         {canStartEarly || alarmPhase === 'ringing' || alarmPhase === 'missed' || alarmPhase === 'inactive' ? (
-          <Pressable
-            accessibilityRole="button"
+          <AppButton
+            label={canStartEarly ? 'Check in early' : alarmPhase === 'ringing' ? 'Check in' : alarmPhase === 'missed' ? 'Reschedule' : 'Resume checkpoint'}
             onPress={
               canStartEarly || alarmPhase === 'ringing'
-                ? () => {
-                    haptics.tap();
-                    router.push(`/ringing?alarmId=${alarm.id}`);
-                  }
-                : handleReschedule
+                ? () => router.push(`/ringing?alarmId=${alarm.id}`)
+                : () => void handleReschedule()
             }
-            style={({ pressed }) => [styles.primaryAction, { backgroundColor: colors.primary }, pressed && styles.pressed]}>
-            <Text style={[styles.primaryActionText, { color: colors.primaryText }]}>
-              {canStartEarly ? 'Check in early' : alarmPhase === 'ringing' ? 'Open live run' : alarmPhase === 'missed' ? 'Reschedule' : 'Resume checkpoint'}
-            </Text>
-            <Ionicons color={colors.primaryText} name="arrow-forward" size={16} />
-          </Pressable>
+            style={styles.heroAction}
+            variant={alarmPhase === 'ringing' ? 'signal' : 'primary'}
+          />
         ) : null}
-      </GlassSurface>
-
-      <View style={styles.section}>
-        <Text style={[styles.sectionTitle, { color: colors.text }]}>Setup</Text>
-        <GlassSurface style={styles.setupPanel}>
-          <SetupRow
-            icon={alarm.completionMethod === 'scan' ? 'qr-code-outline' : 'checkmark-done-outline'}
-            label="Finish by"
-            value={
-              alarm.completionMethod === 'scan'
-                ? `${proofCodeLabel}${alarm.placeObject && alarm.placeObject !== alarm.label ? ` · ${alarm.placeObject}` : ''}`
-                : 'Confirming in the app'
-            }
-          />
-          {alarm.checklistItems?.length ? (
-            <SetupRow
-              icon="list-outline"
-              label="Checklist"
-              value={alarm.checklistItems.map((item) => item.label).join(', ')}
-            />
-          ) : null}
-          <SetupRow
-            icon="people-outline"
-            label="Accountability"
-            showDivider={false}
-            value={getCheckpointSocialDescription(alarm.socialSettings)}
-          />
-        </GlassSurface>
       </View>
 
-      <View style={styles.section}>
-        <Text style={[styles.sectionTitle, { color: colors.text }]}>Results</Text>
-        <GlassSurface style={styles.reliabilityPanel}>
-          <View style={styles.reliabilityHeader}>
-            <View>
-              <Text style={[styles.reliabilityValue, { color: colors.text }]}>{clearRateValue}%</Text>
-              <Text style={[styles.reliabilityTitle, { color: colors.textSoft }]}>Reliability</Text>
-            </View>
-            <Text style={[styles.resultCount, { color: colors.textSoft }]}>
-              {state.successes.length} of {attemptCount} completed
-            </Text>
-          </View>
-          <FlowProgressBar progress={clearRateValue / 100} tone="success" />
-          <View style={[styles.resultsStatRow, { borderTopColor: colors.line }]}>
-            <View style={styles.resultsStatCell}>
-              <Text style={[styles.resultsStatLabel, { color: colors.textSoft }]}>Streak</Text>
-              <Text style={[styles.resultsStatValue, { color: colors.text }]}>
-                {state.currentStreak}
-              </Text>
-              <Text style={[styles.resultsStatSublabel, { color: colors.textSoft }]}>
-                Best {state.longestStreak}
-              </Text>
-            </View>
-            {averageClearSeconds !== null ? (
-              <View style={[styles.resultsStatCell, styles.resultsStatDivider, { borderLeftColor: colors.line }]}>
-                <Text style={[styles.resultsStatLabel, { color: colors.textSoft }]}>Avg clear speed</Text>
-                <Text style={[styles.resultsStatValue, { color: colors.text }]}>
-                  {averageClearSeconds}s
-                </Text>
-                <Text style={[styles.resultsStatSublabel, { color: colors.textSoft }]}>
-                  {state.successes.length === 1 ? '1 clear' : `${state.successes.length} clears`}
-                </Text>
-              </View>
-            ) : null}
-          </View>
-          <Text style={[styles.progressHelper, { color: colors.textSoft }]}>
-            {attemptCount === 0
-              ? 'Results will appear after the first run.'
-              : `${state.failures.length} missed · based on this checkpoint only`}
-          </Text>
-        </GlassSurface>
-      </View>
-
-      {alarm.notes ? (
+      {alarm.isActive ? (
         <View style={styles.section}>
-          <Text style={[styles.sectionTitle, { color: colors.text }]}>Notes</Text>
-          <Text style={[styles.notesText, { color: colors.textSoft }]}>{alarm.notes}</Text>
-        </View>
-      ) : null}
-
-      <View style={styles.optionsSection}>
-        <Text style={[styles.sectionTitle, { color: colors.text }]}>Manage checkpoint</Text>
-        <GlassSurface style={styles.optionsPanel}>
+          <Text style={[styles.sectionTitle, { color: colors.text }]}>Take a break</Text>
+          <View>
           {canTakeDayOff ? (
             <>
               <DetailActionRow
@@ -698,53 +655,110 @@ export default function CheckpointDetailsScreen() {
                     : 'Take one run off without breaking your streak.'
                 }
                 disabled={isChangingDayOff}
-                icon="cafe-outline"
                 label="Skip next run"
                 onPress={() => void handleSkipNextRun()}
-                showDivider
               />
               <DetailActionRow
                 accessibilityHint="Opens a calendar"
-                description="Going away? It starts again by itself on the day you pick."
+                description="It starts again by itself on the day you pick."
                 disabled={isChangingDayOff}
-                icon="calendar-outline"
+                buttonRef={pauseButton}
                 label="Pause until a date"
                 onPress={handlePauseUntil}
-                showDivider
               />
             </>
           ) : null}
           {alarm.isActive ? (
             <DetailActionRow
               accessibilityHint="Stops scheduled runs until resumed"
-              description="Stop future alerts until you resume it yourself."
-              icon="pause-outline"
+              description="No reminders until you resume it yourself."
               label="Pause checkpoint"
               onPress={handlePause}
-              showDivider
             />
           ) : null}
-          <DetailActionRow
-            accessibilityHint="Deletes this checkpoint but keeps its past history"
-            description="Remove this checkpoint while preserving past results."
-            destructive
-            icon="trash-outline"
-            label="Delete checkpoint"
-            onPress={handleDelete}
+          </View>
+        </View>
+      ) : null}
+
+      <View style={styles.section}>
+        <Text style={[styles.sectionTitle, { color: colors.text }]}>Setup</Text>
+        <View>
+          <SetupRow
+            label="Finish by"
+            value={
+              alarm.completionMethod === 'scan'
+                ? `${proofCodeLabel}${alarm.placeObject && alarm.placeObject !== alarm.label ? ` · ${alarm.placeObject}` : ''}`
+                : 'Confirming in the app'
+            }
           />
-        </GlassSurface>
+          {alarm.checklistItems?.length ? (
+            <SetupRow
+              label="Checklist"
+              value={alarm.checklistItems.map((item) => item.label).join('\n')}
+            />
+          ) : null}
+          <SetupRow
+            label="Accountability"
+            value={getCheckpointSocialDescription(alarm.socialSettings)}
+          />
+        </View>
+      </View>
+
+      <View style={styles.section}>
+        <Text style={[styles.sectionTitle, { color: colors.text }]}>Results</Text>
+        {attemptCount < 5 ? (
+          <Text style={[styles.progressHelper, { color: colors.textSoft }]}>
+            {attemptCount === 0 ? 'Nothing yet. They show up here after the first run.' :
+              `${state.successes.length} cleared, ${state.failures.length} missed`}
+          </Text>
+        ) : (
+          <View style={[styles.rows, { borderBottomColor: colors.line }]}>
+            <ReadingRow
+              helper={`${state.successes.length} of ${attemptCount} cleared`}
+              label="Reliability"
+              value={`${clearRateValue}%`}
+            />
+            <ReadingRow helper={`Best ${state.longestStreak}`} label="Streak" value={`${state.currentStreak}`} />
+            {averageClearSeconds !== null ? (
+              <ReadingRow helper="From reminder to check-in" label="Average time" value={`${averageClearSeconds}s`} />
+            ) : null}
+          </View>
+        )}
+      </View>
+
+      {alarm.notes ? (
+        <View style={styles.section}>
+          <Text style={[styles.sectionTitle, { color: colors.text }]}>Notes</Text>
+          <Text style={[styles.notesText, { color: colors.textSoft }]}>{alarm.notes}</Text>
+        </View>
+      ) : null}
+
+      <View style={styles.section}>
+        <DetailActionRow
+          accessibilityHint="Asks you to confirm first"
+          description="Your past results stay in Progress."
+          destructive
+          label="Delete checkpoint"
+          onPress={handleDelete}
+        />
       </View>
       {canTakeDayOff && Platform.OS === 'ios' ? (
         <DateTimeSheet
+          returnFocusRef={pauseButton}
           confirmLabel="Pause"
-          description="Runs before this day are skipped and your streak is kept."
+          description={(day) => {
+            const plan = planPauseUntil(alarm, day);
+            return plan
+              ? `Skip ${plan.skippedCount} ${plan.skippedCount === 1 ? 'run' : 'runs'}. Next reminder ${formatRunDay(plan.resumesAt)} at ${formatAlarmRuntimeTime(alarm)}.`
+              : 'Choose a day after the next reminder.';
+          }}
           maximumDate={new Date(getFirstResumeDay(alarm).getTime() + MAX_PAUSE_DAYS * 24 * 60 * 60 * 1000)}
           minimumDate={getFirstResumeDay(alarm)}
           mode="date"
           onClose={() => setIsPauseSheetVisible(false)}
           onConfirm={(day) => {
             setIsPauseSheetVisible(false);
-            void changeDayOff(() => pauseUntil(alarm.id, day));
+            if (planPauseUntil(alarm, day)) void changeDayOff(() => pauseUntil(alarm.id, day));
           }}
           title="Start again on"
           value={getFirstResumeDay(alarm)}
@@ -755,56 +769,55 @@ export default function CheckpointDetailsScreen() {
   );
 }
 
-function SetupRow({
-  icon,
-  label,
-  showDivider = true,
-  value,
-}: {
-  icon: keyof typeof Ionicons.glyphMap;
-  label: string;
-  showDivider?: boolean;
-  value: string;
-}) {
+/** The last two weeks of runs, oldest first, in the marks they left on the dial. */
+function RunStrip({ runs }: { runs: { at: number; status: 'cleared' | 'missed' }[] }) {
+  const missed = runs.filter((run) => run.status === 'missed').length;
+
+  return (
+    <View
+      accessible
+      accessibilityLabel={`Last ${runs.length} runs. ${runs.length - missed} cleared, ${missed} missed.`}
+      style={styles.runStrip}>
+      {runs.map((run) => (
+        <Plot key={`${run.at}-${run.status}`} size={18} status={run.status} />
+      ))}
+    </View>
+  );
+}
+
+function SetupRow({ label, value }: { label: string; value: string }) {
   const colors = getAppColors(useColorScheme());
 
   return (
-    <View style={[styles.setupRow, showDivider && { borderBottomColor: colors.line, borderBottomWidth: 1 }]}>
-      <View style={[styles.setupIcon, { backgroundColor: colors.primarySurface }]}>
-        <Ionicons color={colors.primary} name={icon} size={17} />
-      </View>
-      <View style={styles.setupCopy}>
-        <Text style={[styles.setupLabel, { color: colors.textSoft }]}>{label}</Text>
-        <Text numberOfLines={2} style={[styles.setupValue, { color: colors.text }]}>{value}</Text>
-      </View>
+    <View accessible style={[styles.row, { borderTopColor: colors.line }]}>
+      <Text style={[styles.rowDescription, { color: colors.textSoft }]}>{label}</Text>
+      <Text style={[styles.rowLabel, { color: colors.text }]}>{value}</Text>
     </View>
   );
 }
 
 function DetailActionRow({
+  buttonRef,
   accessibilityHint,
   description,
   destructive,
   disabled,
-  icon,
   label,
   onPress,
-  showDivider,
 }: {
+  buttonRef?: React.RefObject<View | null>;
   accessibilityHint?: string;
   description: string;
   destructive?: boolean;
   disabled?: boolean;
-  icon: keyof typeof Ionicons.glyphMap;
   label: string;
   onPress: () => void;
-  showDivider?: boolean;
 }) {
   const colors = getAppColors(useColorScheme());
-  const color = destructive ? colors.danger : colors.text;
 
   return (
     <Pressable
+      ref={buttonRef}
       accessibilityHint={accessibilityHint}
       accessibilityLabel={label}
       accessibilityRole="button"
@@ -815,32 +828,26 @@ function DetailActionRow({
         onPress();
       }}
       style={({ pressed }) => [
-        styles.detailActionRow,
-        showDivider && { borderBottomColor: colors.line, borderBottomWidth: 1 },
+        styles.row,
+        { borderTopColor: colors.line },
+        disabled && styles.disabled,
         pressed && styles.pressed,
       ]}>
-      <View style={[styles.detailActionIcon, { backgroundColor: destructive ? colors.dangerSurface : colors.elevated }]}>
-        <Ionicons color={color} name={icon} size={19} />
-      </View>
-      <View style={styles.detailActionCopy}>
-        <Text style={[styles.detailActionLabel, { color }]}>{label}</Text>
-        <Text style={[styles.detailActionDescription, { color: colors.textSoft }]}>{description}</Text>
-      </View>
+      <Text style={[styles.rowLabel, { color: destructive ? colors.danger : colors.text }]}>{label}</Text>
+      <Text style={[styles.rowDescription, { color: colors.textSoft }]}>{description}</Text>
     </Pressable>
   );
 }
 
 const styles = StyleSheet.create({
   screenContent: {
-    gap: Spacing.lg,
-    paddingBottom: 36,
-    paddingHorizontal: Spacing.lg,
+    gap: Spacing.xxl,
+    paddingBottom: Spacing.xxl,
+    paddingHorizontal: Gutter,
     paddingTop: Spacing.xs,
   },
-  heroPanel: {
-    borderRadius: Radius.lg,
-    gap: Spacing.sm,
-    padding: Spacing.xl,
+  hero: {
+    gap: Spacing.xs,
   },
   heroHeader: {
     alignItems: 'center',
@@ -848,307 +855,89 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     flexWrap: 'wrap',
     justifyContent: 'space-between',
-    marginBottom: Spacing.sm,
     rowGap: Spacing.xs,
   },
   heroCategory: {
-    ...TextPresets.eyebrow,
+    ...TabularType,
     flexShrink: 1,
-    fontSize: 11,
-    lineHeight: 15,
+    fontSize: 16,
+    fontWeight: '500',
+    lineHeight: 22,
   },
-  heroTime: {
-    ...ClockType,
-    fontSize: 40,
-    fontWeight: '800',
-    letterSpacing: -1,
-    lineHeight: 44,
+  heroSchedule: {
+    ...TabularType,
+    fontSize: 17,
+    lineHeight: 24,
   },
-  heroMeta: {
-    alignItems: 'center',
+  heroAction: {
+    marginTop: Spacing.lg,
+  },
+  runStrip: {
     flexDirection: 'row',
-    gap: 6,
+    flexWrap: 'wrap',
+    gap: 8,
+    marginTop: Spacing.lg,
   },
   dayOffRow: {
     alignItems: 'center',
-    borderTopWidth: StyleSheet.hairlineWidth,
+    borderCurve: 'continuous',
+    borderRadius: Radius.lg,
     flexDirection: 'row',
-    gap: Spacing.sm,
-    marginTop: Spacing.sm,
-    paddingTop: Spacing.md,
+    gap: Spacing.md,
+    marginTop: Spacing.lg,
+    padding: Spacing.lg,
   },
   dayOffText: {
-    ...TextPresets.label,
+    ...TabularType,
     flex: 1,
-    fontSize: 13,
-    lineHeight: 18,
-  },
-  heroMetaText: {
-    ...TextPresets.body,
-    ...ClockType,
-    fontSize: 12,
-    lineHeight: 17,
+    fontSize: 16,
+    fontWeight: '500',
+    lineHeight: 22,
   },
   section: {
     gap: Spacing.md,
   },
   sectionTitle: {
-    fontFamily: Fonts.rounded,
-    fontSize: 16,
-    fontWeight: '800',
-    lineHeight: 21,
-    paddingHorizontal: Spacing.xs,
+    ...TextPresets.title,
+    fontSize: 20,
+    lineHeight: 26,
   },
-  setupPanel: {
-    borderRadius: Radius.md,
-    gap: 0,
-    overflow: 'hidden',
-    paddingHorizontal: Spacing.md,
+  rows: {
+    borderBottomWidth: StyleSheet.hairlineWidth,
   },
-  setupRow: {
-    alignItems: 'center',
-    flexDirection: 'row',
-    gap: Spacing.md,
-    minHeight: 66,
-    paddingVertical: Spacing.sm,
-  },
-  setupIcon: {
-    alignItems: 'center',
-    borderRadius: Radius.sm,
-    height: 36,
-    justifyContent: 'center',
-    width: 36,
-  },
-  setupCopy: {
-    flex: 1,
-    gap: 2,
-    minWidth: 0,
-  },
-  setupLabel: {
-    ...TextPresets.body,
-    fontSize: 11,
-    lineHeight: 15,
-  },
-  setupValue: {
-    ...TextPresets.label,
-    fontSize: 14,
-    lineHeight: 19,
-  },
-  identityPanel: {
-    padding: 10,
-  },
-  identityRow: {
-    alignItems: 'center',
-    flexDirection: 'row',
-    gap: Spacing.md,
-  },
-  identityCopy: {
-    flex: 1,
-    gap: 2,
-    minWidth: 0,
-  },
-  checkpointTitle: {
-    fontFamily: Fonts.rounded,
-    fontSize: 21,
-    fontWeight: '800',
-    letterSpacing: -0.35,
-    lineHeight: 27,
-  },
-  checkpointSubtitle: {
-    ...TextPresets.body,
-    fontSize: 12,
-    lineHeight: 16,
-  },
-  tightPanel: {
-    gap: 0,
-    paddingBottom: 3,
-    paddingHorizontal: 10,
-    paddingTop: 3,
-  },
-  linkedCodePanel: {
-    gap: 8,
-  },
-  codeRow: {
-    alignItems: 'center',
-    flexDirection: 'row',
-    gap: Spacing.md,
-  },
-  codeCopy: {
-    flex: 1,
-    gap: 2,
-    minWidth: 0,
-  },
-  codeTitle: {
-    ...TextPresets.label,
-    fontSize: 13,
-    lineHeight: 17,
-  },
-  codeSubtitle: {
-    ...TextPresets.body,
-    fontSize: 11,
-    lineHeight: 15,
-  },
-  codePreviewText: {
-    ...TextPresets.body,
-    fontSize: 9,
-    lineHeight: 12,
-  },
-  placePanel: {
-    gap: 0,
-    paddingBottom: 3,
-    paddingHorizontal: 10,
-    paddingTop: 3,
-  },
-  streakGrid: {
-    flexDirection: 'row',
-    gap: Spacing.sm,
-  },
-  reliabilityPanel: {
-    borderRadius: Radius.md,
-    gap: Spacing.sm,
-    padding: Spacing.lg,
-  },
-  reliabilityHeader: {
-    alignItems: 'center',
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-  },
-  reliabilityTitle: {
-    ...TextPresets.body,
-    fontSize: 11,
-    lineHeight: 15,
-  },
-  reliabilityValue: {
-    ...ClockType,
-    fontSize: 24,
-    fontWeight: '800',
-    letterSpacing: -0.5,
-    lineHeight: 28,
-  },
-  streakSummary: {
-    alignItems: 'flex-end',
-    gap: 1,
-  },
-  streakValue: {
-    fontFamily: Fonts.rounded,
-    fontSize: 18,
-    fontWeight: '800',
-    lineHeight: 22,
-  },
-  streakLabel: {
-    ...TextPresets.body,
-    fontSize: 11,
-    lineHeight: 15,
-  },
-  progressHelper: {
-    ...TextPresets.body,
-    fontSize: 11,
-    lineHeight: 15,
-  },
-  resultCount: {
-    ...TextPresets.label,
-    ...ClockType,
-    fontSize: 12,
-    lineHeight: 16,
-  },
-  resultsStatRow: {
+  row: {
     borderTopWidth: StyleSheet.hairlineWidth,
-    flexDirection: 'row',
-    marginTop: 2,
-    paddingTop: Spacing.sm,
+    gap: 1,
+    justifyContent: 'center',
+    minHeight: 68,
+    paddingVertical: Spacing.md,
   },
-  resultsStatCell: {
-    flex: 1,
-    gap: 2,
-    minWidth: 0,
-  },
-  resultsStatDivider: {
-    borderLeftWidth: StyleSheet.hairlineWidth,
-    paddingLeft: Spacing.md,
-  },
-  resultsStatLabel: {
-    ...TextPresets.body,
-    fontSize: 11,
-    lineHeight: 15,
-  },
-  resultsStatValue: {
-    ...ClockType,
-    fontFamily: Fonts.rounded,
-    fontSize: 19,
-    fontWeight: '800',
-    letterSpacing: -0.4,
+  rowLabel: {
+    ...TextPresets.label,
+    fontSize: 17,
+    fontWeight: '500',
+    letterSpacing: -0.2,
     lineHeight: 23,
   },
-  resultsStatSublabel: {
+  rowDescription: {
     ...TextPresets.body,
-    ...ClockType,
-    fontSize: 11,
-    lineHeight: 15,
+    fontSize: 15,
+    lineHeight: 20,
   },
-  notesPanel: {
-    gap: 6,
+  disabled: {
+    opacity: 0.5,
+  },
+  progressHelper: {
+    ...TabularType,
+    fontSize: 16,
+    lineHeight: 22,
   },
   notesText: {
     ...TextPresets.body,
-    fontSize: 11,
-    lineHeight: 16,
-  },
-  optionsSection: {
-    gap: Spacing.sm,
-  },
-  optionsPanel: {
-    borderRadius: Radius.lg,
-    borderWidth: 1,
-    overflow: 'hidden',
-    paddingHorizontal: Spacing.sm,
-  },
-  detailActionRow: {
-    alignItems: 'center',
-    flexDirection: 'row',
-    gap: Spacing.md,
-    minHeight: 68,
-    paddingHorizontal: Spacing.xs,
-    paddingVertical: Spacing.sm,
-  },
-  detailActionIcon: {
-    alignItems: 'center',
-    borderRadius: Radius.md,
-    height: 40,
-    justifyContent: 'center',
-    width: 40,
-  },
-  detailActionCopy: {
-    flex: 1,
-    gap: 2,
-    minWidth: 0,
-  },
-  detailActionLabel: {
-    ...TextPresets.label,
-    fontSize: 13,
-    lineHeight: 17,
-  },
-  detailActionDescription: {
-    ...TextPresets.body,
-    fontSize: 11,
-    lineHeight: 15,
-  },
-  primaryAction: {
-    alignItems: 'center',
-    borderRadius: Radius.md,
-    flexDirection: 'row',
-    gap: Spacing.sm,
-    minHeight: 44,
-    justifyContent: 'center',
-    marginTop: Spacing.md,
-    paddingHorizontal: Spacing.lg,
-  },
-  primaryActionText: {
-    ...TextPresets.label,
-    fontSize: 13,
-    lineHeight: 17,
+    fontSize: 16,
+    lineHeight: 23,
   },
   pressed: {
-    opacity: 0.86,
-    transform: [{ scale: 0.99 }],
+    opacity: 0.6,
   },
 });

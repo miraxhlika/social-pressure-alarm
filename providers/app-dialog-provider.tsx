@@ -6,6 +6,7 @@ import {
   useCallback,
   useContext,
   useEffect,
+  useLayoutEffect,
   useRef,
   useState,
 } from 'react';
@@ -61,9 +62,32 @@ type AppDialogContextValue = {
 
 const AppDialogContext = createContext<AppDialogContextValue | null>(null);
 
+// Native modals render outside the navigator. Hide its controls while a sheet
+// is mounted, including during its closing animation.
+// A native stack can present screens in a separate view hierarchy. Each
+// presented screen must also hide its own root while another modal covers it.
+const CoveredContext = createContext(false);
+
+export function useScreenCovered() {
+  return useContext(CoveredContext);
+}
+
+const SheetContext = createContext<(delta: number) => void>(() => {});
+
+export function useModalAccessibility(mounted: boolean) {
+  const changeCount = useContext(SheetContext);
+  useLayoutEffect(() => {
+    if (!mounted) return;
+    changeCount(1);
+    return () => changeCount(-1);
+  }, [changeCount, mounted]);
+}
+
 export function AppDialogProvider({ children }: { children: ReactNode }) {
   const colors = getAppColors(useColorScheme());
   const { reduceMotion } = useMaterialPreferences();
+  const [sheetCount, setSheetCount] = useState(0);
+  const changeCount = useCallback((delta: number) => setSheetCount((count) => count + delta), []);
   const [dialog, setDialog] = useState<ActiveDialog | null>(null);
   const [isVisible, setIsVisible] = useState(false);
   const resolveRef = useRef<((confirmed: boolean) => void) | null>(null);
@@ -177,20 +201,26 @@ export function AppDialogProvider({ children }: { children: ReactNode }) {
       opacity: interpolate(value, [0, 0.35, 1], [0, 1, 1]),
       transform: [
         { translateY: reduceMotion ? 0 : interpolate(value, [0, 1], [12, 0]) },
-        { scale: reduceMotion ? 1 : interpolate(value, [0, 1], [0.94, 1]) },
+        { scale: reduceMotion ? 1 : interpolate(value, [0, 1], [0.975, 1]) },
       ],
     };
   });
 
   const tone = dialog?.tone ?? 'primary';
   const toneColor = tone === 'danger' ? colors.danger : tone === 'warning' ? colors.warning : colors.primary;
-  const toneSurface =
-    tone === 'danger' ? colors.dangerSurface : tone === 'warning' ? colors.warningSurface : colors.primarySurface;
-  const confirmTextColor = tone === 'danger' ? colors.dangerText : tone === 'warning' ? colors.warningText : colors.primaryText;
+  const confirmFill = tone === 'danger' ? colors.danger : colors.primary;
+  const confirmTextColor = tone === 'danger' ? colors.dangerText : colors.primaryText;
 
   return (
     <AppDialogContext.Provider value={{ alert, confirm }}>
-      {children}
+      <SheetContext.Provider value={changeCount}>
+        <View style={{ flex: 1 }} accessibilityElementsHidden={Boolean(dialog) || sheetCount > 0}
+          importantForAccessibility={dialog || sheetCount > 0 ? 'no-hide-descendants' : 'auto'}>
+          <CoveredContext.Provider value={Boolean(dialog) || sheetCount > 0}>
+            {children}
+          </CoveredContext.Provider>
+        </View>
+      </SheetContext.Provider>
       <Modal
         animationType="none"
         onRequestClose={() => dismiss(false)}
@@ -198,7 +228,7 @@ export function AppDialogProvider({ children }: { children: ReactNode }) {
         transparent
         visible={Boolean(dialog)}>
         <View style={styles.modalRoot}>
-          <Animated.View
+          <Animated.View accessibilityElementsHidden importantForAccessibility="no-hide-descendants"
             style={[
               StyleSheet.absoluteFill,
               {
@@ -215,15 +245,11 @@ export function AppDialogProvider({ children }: { children: ReactNode }) {
           </Animated.View>
 
           {dialog ? (
-            <Animated.View style={[styles.dialogWrap, cardStyle]}>
+            <Animated.View accessibilityViewIsModal onAccessibilityEscape={() => dismiss(false)} style={[styles.dialogWrap, cardStyle]}>
               <GlassSurface accessibilityViewIsModal material="sheet" style={styles.dialog}>
-                <View style={[styles.iconBadge, { backgroundColor: toneSurface }]}>
-                  <Ionicons
-                    color={toneColor}
-                    name={dialog.icon ?? (tone === 'danger' ? 'alert-circle-outline' : 'sparkles-outline')}
-                    size={26}
-                  />
-                </View>
+                {dialog.icon || tone !== 'primary' ? (
+                  <Ionicons color={toneColor} name={dialog.icon ?? 'alert-circle-outline'} size={26} />
+                ) : null}
 
                 <View style={styles.copy}>
                   <Text accessibilityRole="header" style={[styles.title, { color: colors.text }]}>
@@ -239,8 +265,7 @@ export function AppDialogProvider({ children }: { children: ReactNode }) {
                     style={({ pressed }) => [
                       styles.actionButton,
                       {
-                        backgroundColor: toneColor,
-                        borderColor: toneColor,
+                        backgroundColor: confirmFill,
                       },
                       pressed && styles.pressed,
                     ]}>
@@ -253,8 +278,8 @@ export function AppDialogProvider({ children }: { children: ReactNode }) {
                       style={({ pressed }) => [
                         styles.actionButton,
                         {
-                          backgroundColor: colors.panelMuted,
-                          borderColor: colors.line,
+                          // A wash of ink, so it still shows on the raised dark sheet.
+                          backgroundColor: colors.ring,
                         },
                         pressed && styles.pressed,
                       ]}>
@@ -289,66 +314,53 @@ const styles = StyleSheet.create({
     padding: Spacing.xl,
   },
   dialogWrap: {
-    maxWidth: 390,
+    maxWidth: 380,
     width: '100%',
   },
   dialog: {
-    alignItems: 'center',
     borderRadius: Radius.xl,
-    gap: Spacing.xl,
+    gap: Spacing.lg,
     padding: Spacing.xl,
     width: '100%',
   },
-  iconBadge: {
-    alignItems: 'center',
-    borderRadius: Radius.lg,
-    height: 56,
-    justifyContent: 'center',
-    width: 56,
-  },
   copy: {
-    alignItems: 'center',
     gap: Spacing.sm,
   },
   title: {
-    fontFamily: Fonts.serif,
-    fontSize: 23,
-    fontWeight: '800',
+    fontFamily: Fonts.sans,
+    fontSize: 21,
+    fontWeight: '600',
     letterSpacing: -0.4,
-    lineHeight: 28,
-    textAlign: 'center',
+    lineHeight: 27,
   },
   description: {
     ...TextPresets.body,
-    fontSize: 14,
-    lineHeight: 21,
-    maxWidth: 310,
-    textAlign: 'center',
+    lineHeight: 23,
   },
   actions: {
     gap: Spacing.sm,
+    paddingTop: Spacing.sm,
     width: '100%',
   },
   actionButton: {
     alignItems: 'center',
-    borderRadius: Radius.md,
-    borderWidth: 1,
+    borderCurve: 'continuous',
+    borderRadius: Radius.lg,
     justifyContent: 'center',
-    minHeight: 50,
+    minHeight: 52,
     paddingHorizontal: Spacing.lg,
   },
   confirmLabel: {
     ...TextPresets.label,
-    fontSize: 14,
-    fontWeight: '800',
+    fontSize: 17,
+    lineHeight: 22,
   },
   cancelLabel: {
     ...TextPresets.label,
-    fontSize: 14,
-    fontWeight: '700',
+    fontSize: 17,
+    lineHeight: 22,
   },
   pressed: {
-    opacity: 0.86,
-    transform: [{ scale: 0.99 }],
+    opacity: 0.8,
   },
 });

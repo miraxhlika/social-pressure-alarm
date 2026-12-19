@@ -1,94 +1,118 @@
-import { Platform, TextStyle, ViewStyle } from 'react-native';
+import { Platform, TextStyle } from 'react-native';
 
 export function withAlpha(hex: string, alpha: string) {
   return `${hex}${alpha}`;
 }
 
-const lightPrimary = '#974622';
-const darkPrimary = '#EDAB82';
-const lightSuccess = '#296C4B';
-const darkSuccess = '#42C88A';
-const lightDanger = '#A33F39';
-const darkDanger = '#FF8C8C';
-const lightWarning = '#845821';
-const darkWarning = '#F3B75A';
+/*
+ * Checkpoint is drawn like a one-hand watch, and each theme is a different dial.
+ *
+ * Light is a silvered dial: umber ink on cool silver, with one heat-blued steel hand.
+ * Dark is a "tropical" dial, black lacquer that has aged to brown, with lume on the hand and indices.
+ *
+ * Ink does the everyday work: text, buttons, selection. `accent` belongs to the hand, so it only marks
+ * time passing and things you can follow. `lume` fills an index once a checkpoint is cleared, and lights
+ * the check-in button when it is time. Nothing else glows.
+ */
+const umber = '#241914';
 
 export const Colors = {
   light: {
-    text: '#30261F',
-    textSoft: '#67584C',
-    background: '#F7EFE4',
-    canvas: '#F2E8D9',
-    card: '#FCF7EF',
-    elevated: '#FFFBF4',
-    cardMuted: '#EFE4D6',
-    muted: '#756658',
-    border: '#D9C8B4',
-    borderStrong: '#B29B85',
-    tint: lightPrimary,
-    primary: lightPrimary,
-    primaryStrong: '#76391F',
-    primaryText: '#FFF8F3',
-    accent: '#836448',
-    success: lightSuccess,
-    successText: '#F7FFF9',
-    warning: lightWarning,
-    warningText: '#FFF8EA',
-    danger: lightDanger,
-    dangerText: '#FFF6F5',
-    icon: '#7C6857',
-    tabIconDefault: '#756354',
-    tabIconSelected: lightPrimary,
-    overlay: withAlpha('#30261F', '66'),
-    ring: withAlpha(lightPrimary, '26'),
-    successSurface: '#EAF7F0',
-    dangerSurface: '#FAECEC',
-    warningSurface: '#F7F1E4',
-    primarySurface: '#F5E3D2',
-    panel: '#FFFAF1',
-    panelMuted: '#F2E9DE',
-    line: withAlpha('#30261F', '22'),
-    glow: '#D9A67E',
-    horizon: '#E5D5BF',
-    glassEdge: '#FFFDF9',
+    text: umber,
+    textSoft: '#5C5049',
+    background: '#E8E8E4',
+    canvas: '#E8E8E4',
+    card: '#F4F4F1',
+    elevated: '#FBFBF9',
+    cardMuted: '#DEDDD8',
+    muted: '#675B54',
+    border: '#D0CDC6',
+    borderStrong: '#8F847C',
+    tint: umber,
+    /** Everyday buttons and selection. */
+    primary: '#2B1E18',
+    primaryStrong: '#170F0B',
+    primaryText: '#F6F5F1',
+    /** The hand: time passing, focus and links. */
+    accent: '#2A3F9D',
+    /** The fill of a cleared index. Always sits against `lumeEdge` or `lumeText`. */
+    lume: '#D9E3A0',
+    lumeEdge: umber,
+    lumeText: umber,
+    /** The outline of an index that is still ahead. */
+    indexEdge: umber,
+    /** The one lit button, shown only while a check-in is open. */
+    signal: '#2B1E18',
+    signalText: '#E6EFB5',
+    success: '#4D5F17',
+    successText: '#FFFFFF',
+    warning: '#845207',
+    warningText: '#FFFFFF',
+    danger: '#A03527',
+    dangerText: '#FFFFFF',
+    icon: '#5C5049',
+    tabIconDefault: '#675B54',
+    tabIconSelected: umber,
+    overlay: withAlpha('#1A110D', '73'),
+    ring: withAlpha(umber, '1F'),
+    successSurface: '#E1E7C3',
+    dangerSurface: '#F0DDD7',
+    warningSurface: '#EFE3C8',
+    primarySurface: '#DCDAD4',
+    panel: '#F4F4F1',
+    panelMuted: '#DEDDD8',
+    line: withAlpha(umber, '1C'),
+    /** Printed minute track: quarter hours, then hours. */
+    track: '#B9B3AB',
+    trackStrong: '#7D7168',
+    /** An iOS or Android switch that is on. Its thumb is always white. */
+    switchOn: '#2B1E18',
   },
   dark: {
-    text: '#FAF2E6',
-    textSoft: '#CCBEB1',
-    background: '#181513',
-    canvas: '#1C1816',
-    card: '#292420',
-    elevated: '#322B26',
-    cardMuted: '#27211E',
-    muted: '#B6A597',
-    border: '#4E433B',
-    borderStrong: '#706054',
-    tint: darkPrimary,
-    primary: darkPrimary,
-    primaryStrong: '#F0A271',
-    primaryText: '#23150F',
-    accent: '#CEAB89',
-    success: darkSuccess,
-    successText: '#071811',
-    warning: darkWarning,
-    warningText: '#2C1F0C',
-    danger: darkDanger,
-    dangerText: '#2C1010',
-    icon: '#C4B3A6',
-    tabIconDefault: '#B4A191',
-    tabIconSelected: darkPrimary,
-    overlay: withAlpha('#050608', '8C'),
-    ring: withAlpha(darkPrimary, '2E'),
-    successSurface: '#11221A',
-    dangerSurface: '#291718',
-    warningSurface: '#241C11',
-    primarySurface: '#423026',
-    panel: '#302923',
-    panelMuted: '#27211E',
-    line: withAlpha('#FAF2E6', '22'),
-    glow: '#523629',
-    horizon: '#292622',
-    glassEdge: '#746152',
+    text: '#F0E7DA',
+    textSoft: '#BFAE9F',
+    background: '#1D130E',
+    canvas: '#1D130E',
+    card: '#291C15',
+    elevated: '#35261D',
+    cardMuted: '#231710',
+    muted: '#A39181',
+    border: '#403026',
+    borderStrong: '#80695B',
+    tint: '#F0E7DA',
+    // A step below the text colour. The same value over a whole button is far brighter than it is in a word.
+    primary: '#DDD0BF',
+    primaryStrong: '#EBE0D1',
+    primaryText: '#22160F',
+    accent: '#D6DF98',
+    lume: '#D6DF98',
+    lumeEdge: '#D6DF98',
+    lumeText: '#22160F',
+    // Lume is only on what is cleared, so an index still ahead stays unlit.
+    indexEdge: '#B3A08F',
+    signal: '#D6DF98',
+    signalText: '#22160F',
+    success: '#CBD68C',
+    successText: '#22160F',
+    warning: '#EBB868',
+    warningText: '#2A1A08',
+    danger: '#F0947E',
+    dangerText: '#33100A',
+    icon: '#BFAE9F',
+    tabIconDefault: '#A39181',
+    tabIconSelected: '#F0E7DA',
+    overlay: withAlpha('#080403', 'A6'),
+    ring: withAlpha('#F0E7DA', '24'),
+    successSurface: '#2D2D17',
+    dangerSurface: '#3F1E16',
+    warningSurface: '#3A2912',
+    primarySurface: '#3B2A20',
+    panel: '#291C15',
+    panelMuted: '#231710',
+    line: withAlpha('#F0E7DA', '1C'),
+    track: '#54423A',
+    trackStrong: '#93806F',
+    switchOn: '#7F8A41',
   },
 };
 
@@ -97,23 +121,26 @@ export type AppColors = (typeof Colors)['light'];
 export const Fonts = Platform.select({
   ios: {
     sans: 'system-ui',
-    serif: 'ui-serif',
-    rounded: 'ui-rounded',
     mono: 'ui-monospace',
   },
   default: {
     sans: 'sans-serif',
-    serif: 'serif',
-    rounded: 'sans-serif-medium',
     mono: 'monospace',
   },
   web: {
     sans: "system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif",
-    serif: "Iowan Old Style, Georgia, 'Times New Roman', serif",
-    rounded: "'SF Pro Rounded', 'Segoe UI', sans-serif",
     mono: "SFMono-Regular, Menlo, Monaco, Consolas, monospace",
   },
 });
+
+/**
+ * Checkpoint Numerals, drawn for this app by `scripts/generate-numerals.js`. Every figure shares one
+ * width. It holds figures, A, P, M and a little punctuation, so use it for readings, never for words.
+ */
+export const Numerals = {
+  light: 'CheckpointNumerals-Light',
+  medium: 'CheckpointNumerals-Medium',
+} as const;
 
 export const Spacing = {
   xs: 4,
@@ -125,55 +152,42 @@ export const Spacing = {
   xxxl: 48,
 } as const;
 
+/** The margin every screen shares, so titles and rows hold their place as you move between them. */
+export const Gutter = 20;
+
 export const Radius = {
-  sm: 12,
-  md: 18,
-  lg: 24,
-  xl: 32,
+  sm: 6,
+  md: 10,
+  lg: 14,
+  xl: 22,
   pill: 999,
 } as const;
 
 export const Type = {
-  eyebrow: 11,
+  eyebrow: 13,
   label: 14,
   body: 16,
   bodyLg: 18,
-  title: 28,
-  titleLg: 36,
-  hero: 52,
+  title: 26,
+  titleLg: 32,
+  hero: 42,
 } as const;
 
-export const Shadows: Record<'card' | 'hero', ViewStyle> = Platform.select({
-  ios: {
-    card: {
-      shadowColor: '#000000',
-      shadowOpacity: 0.06,
-      shadowRadius: 18,
-      shadowOffset: { width: 0, height: 10 },
-    },
-    hero: {
-      shadowColor: '#000000',
-      shadowOpacity: 0.1,
-      shadowRadius: 28,
-      shadowOffset: { width: 0, height: 16 },
-    },
-  },
-  android: {
-    card: {
-      elevation: 2,
-    },
-    hero: {
-      elevation: 6,
-    },
-  },
-  default: {
-    card: { boxShadow: '0px 4px 14px rgba(54, 32, 17, 0.07)' },
-    hero: { boxShadow: '0px 8px 24px rgba(54, 32, 17, 0.12)' },
-  },
-}) as Record<'card' | 'hero', ViewStyle>;
-
+/** A reading: a time, a count or a rate. The weight comes from the font file, never from `fontWeight`. */
 export const ClockType: TextStyle = {
-  fontFamily: Fonts.rounded,
+  fontFamily: Numerals.medium,
+  fontWeight: 'normal',
+};
+
+/** The large reading on a dial. */
+export const ClockDisplay: TextStyle = {
+  fontFamily: Numerals.light,
+  fontWeight: 'normal',
+};
+
+/** Words with figures in them, such as "Finish by 07:10". */
+export const TabularType: TextStyle = {
+  fontFamily: Fonts.sans,
   fontVariant: ['tabular-nums'],
 };
 
@@ -187,52 +201,49 @@ export const TextPresets: Record<
   TextStyle
 > = {
   eyebrow: {
-    fontFamily: Fonts.rounded,
+    fontFamily: Fonts.sans,
     fontSize: Type.eyebrow,
-    fontWeight: '700',
-    letterSpacing: 0.7,
+    fontWeight: '500',
     lineHeight: 16,
-    textTransform: 'uppercase',
   },
   label: {
-    fontFamily: Fonts.rounded,
+    fontFamily: Fonts.sans,
     fontSize: Type.label,
     fontWeight: '600',
-    letterSpacing: 0.12,
     lineHeight: 20,
   },
   body: {
     fontFamily: Fonts.sans,
     fontSize: Type.body,
-    fontWeight: '500',
+    fontWeight: '400',
     lineHeight: 24,
   },
   bodyLg: {
     fontFamily: Fonts.sans,
     fontSize: Type.bodyLg,
-    fontWeight: '500',
+    fontWeight: '400',
     lineHeight: 26,
   },
   title: {
-    fontFamily: Fonts.rounded,
+    fontFamily: Fonts.sans,
     fontSize: Type.title,
-    fontWeight: '800',
+    fontWeight: '600',
     letterSpacing: -0.5,
-    lineHeight: 34,
+    lineHeight: 32,
   },
   titleLg: {
-    fontFamily: Fonts.rounded,
+    fontFamily: Fonts.sans,
     fontSize: Type.titleLg,
-    fontWeight: '800',
-    letterSpacing: -0.9,
-    lineHeight: 40,
+    fontWeight: '600',
+    letterSpacing: -0.8,
+    lineHeight: 38,
   },
   hero: {
-    fontFamily: Fonts.rounded,
+    fontFamily: Fonts.sans,
     fontSize: Type.hero,
-    fontWeight: '800',
-    letterSpacing: -1.4,
-    lineHeight: 56,
+    fontWeight: '600',
+    letterSpacing: -1.2,
+    lineHeight: 48,
   },
 };
 
@@ -288,7 +299,7 @@ export function getTonePalette(tone: SurfaceTone, colors: AppColors) {
       };
     default:
       return {
-        backgroundColor: colors.elevated,
+        backgroundColor: colors.card,
         borderColor: colors.line,
         foregroundColor: colors.text,
       };

@@ -1,6 +1,8 @@
 import DateTimePicker from '@react-native-community/datetimepicker';
 import { useCallback, useEffect, useState } from 'react';
-import { Modal, Pressable, StyleSheet, Text, View } from 'react-native';
+import { useModalAccessibility } from '@/providers/app-dialog-provider';
+import { AccessibilityInfo, Modal, Pressable, StyleSheet, Text, View, useWindowDimensions } from 'react-native';
+import { GestureHandlerRootView } from 'react-native-gesture-handler';
 import Animated, {
   interpolate,
   useAnimatedStyle,
@@ -12,6 +14,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { scheduleOnRN } from 'react-native-worklets';
 
 import { AppButton } from '@/components/ui/app-button';
+import { DialTimePicker } from '@/components/ui/dial-time-picker';
 import { GlassMaterial } from '@/components/ui/glass-surface';
 import { dialogExitTiming, dockSpring } from '@/constants/motion';
 import { Fonts, Radius, Spacing, TextPresets, getAppColors } from '@/constants/theme';
@@ -20,11 +23,12 @@ import { useMaterialPreferences } from '@/providers/material-preferences';
 
 type DateTimeSheetProps = {
   confirmLabel: string;
-  description?: string;
+  description?: string | ((value: Date) => string);
   maximumDate?: Date;
   minimumDate?: Date;
   mode: 'date' | 'time';
   onClose: () => void;
+  returnFocusRef?: React.RefObject<View | null>;
   /** Only called by the confirm button, so closing the sheet any other way changes nothing. */
   onConfirm: (value: Date) => void;
   title: string;
@@ -33,8 +37,8 @@ type DateTimeSheetProps = {
 };
 
 /**
- * The iOS time wheel or calendar, away from the form. Inside a scrolling form
- * the wheel catches the scroll and changes the time by accident.
+ * The time or the date, set away from the form. Inside a scrolling form a wheel catches the scroll
+ * and changes the time by accident. The dial sets the time roughly, the native wheel to the minute.
  */
 export function DateTimeSheet({
   confirmLabel,
@@ -43,6 +47,7 @@ export function DateTimeSheet({
   minimumDate,
   mode,
   onClose,
+  returnFocusRef,
   onConfirm,
   title,
   value,
@@ -53,9 +58,14 @@ export function DateTimeSheet({
   const insets = useSafeAreaInsets();
   const { reduceMotion } = useMaterialPreferences();
   const [isMounted, setIsMounted] = useState(visible);
+  useModalAccessibility(isMounted);
   const [draft, setDraft] = useState(value);
   const [wasVisible, setWasVisible] = useState(visible);
   const progress = useSharedValue(0);
+  const { fontScale, height, width } = useWindowDimensions();
+  // On a short screen or at large text the wheel alone is the better tool.
+  const dialSize = Math.min(300, width - 72, height - 470);
+  const showDial = mode === 'time' && fontScale < 1.4 && dialSize >= 220;
 
   if (visible !== wasVisible) {
     setWasVisible(visible);
@@ -94,18 +104,21 @@ export function DateTimeSheet({
 
   const backdropStyle = useAnimatedStyle(() => ({ opacity: progress.get() }));
   const sheetStyle = useAnimatedStyle(() => ({
-    transform: [{ translateY: interpolate(progress.get(), [0, 1], [mode === 'date' ? 620 : 420, 0]) }],
+    transform: [{ translateY: interpolate(progress.get(), [0, 1], [mode === 'date' || showDial ? 760 : 420, 0]) }],
   }));
 
   return (
     <Modal
       animationType="none"
+      onDismiss={() => {
+        if (returnFocusRef?.current) AccessibilityInfo.sendAccessibilityEvent(returnFocusRef.current, 'focus');
+      }}
       onRequestClose={onClose}
       statusBarTranslucent
       transparent
       visible={isMounted}>
-      <View style={styles.overlay}>
-        <Animated.View
+      <GestureHandlerRootView style={styles.overlay}>
+        <Animated.View accessibilityElementsHidden importantForAccessibility="no-hide-descendants"
           style={[StyleSheet.absoluteFill, { backgroundColor: colors.overlay }, backdropStyle]}>
           <Pressable
             accessibilityLabel="Close without changing anything"
@@ -116,9 +129,10 @@ export function DateTimeSheet({
         </Animated.View>
         <Animated.View
           accessibilityViewIsModal
+          onAccessibilityEscape={onClose}
           style={[
             styles.sheet,
-            { borderColor: colors.border, marginBottom: Math.max(Spacing.sm, insets.bottom) },
+            { marginBottom: Math.max(Spacing.sm, insets.bottom) },
             sheetStyle,
           ]}>
           <GlassMaterial material="sheet" radius={Radius.xl} />
@@ -126,8 +140,11 @@ export function DateTimeSheet({
             {title}
           </Text>
           {description ? (
-            <Text style={[styles.description, { color: colors.textSoft }]}>{description}</Text>
+            <Text style={[styles.description, { color: colors.textSoft }]}>
+              {typeof description === 'function' ? description(draft) : description}
+            </Text>
           ) : null}
+          {showDial ? <DialTimePicker onChange={setDraft} size={dialSize} value={draft} /> : null}
           <DateTimePicker
             accentColor={colors.primary}
             display={mode === 'time' ? 'spinner' : 'inline'}
@@ -139,16 +156,17 @@ export function DateTimeSheet({
                 setDraft(selectedTime);
               }
             }}
-            style={mode === 'time' ? styles.wheel : styles.calendar}
+            style={mode === 'date' ? styles.calendar : showDial ? styles.shortWheel : styles.wheel}
             themeVariant={colorScheme === 'dark' ? 'dark' : 'light'}
             value={draft}
           />
           <View style={styles.actions}>
-            <AppButton label="Cancel" onPress={onClose} style={styles.action} variant="secondary" />
+            {/* A wash of ink, as in dialogs, so it still shows on the raised dark sheet. */}
+            <AppButton label="Cancel" onPress={onClose} style={[styles.action, { backgroundColor: colors.ring }]} variant="secondary" />
             <AppButton label={confirmLabel} onPress={() => onConfirm(draft)} style={styles.action} />
           </View>
         </Animated.View>
-      </View>
+      </GestureHandlerRootView>
     </Modal>
   );
 }
@@ -160,19 +178,19 @@ const styles = StyleSheet.create({
   },
   sheet: {
     alignSelf: 'center',
+    borderCurve: 'continuous',
     borderRadius: Radius.xl,
-    borderWidth: 1,
     gap: Spacing.md,
     marginHorizontal: Spacing.sm,
     maxWidth: 584,
     overflow: 'hidden',
-    padding: Spacing.lg,
+    padding: Spacing.lg + 4,
     width: '96%',
   },
   title: {
-    fontFamily: Fonts.serif,
+    fontFamily: Fonts.sans,
     fontSize: 22,
-    fontWeight: '800',
+    fontWeight: '600',
     letterSpacing: -0.35,
     lineHeight: 27,
   },
@@ -182,6 +200,11 @@ const styles = StyleSheet.create({
     height: 216,
     width: 320,
   },
+  shortWheel: {
+    alignSelf: 'center',
+    height: 132,
+    width: 320,
+  },
   calendar: {
     alignSelf: 'center',
     height: 340,
@@ -189,8 +212,8 @@ const styles = StyleSheet.create({
   },
   description: {
     ...TextPresets.body,
-    fontSize: 13,
-    lineHeight: 19,
+    fontSize: 15,
+    lineHeight: 21,
   },
   actions: {
     flexDirection: 'row',

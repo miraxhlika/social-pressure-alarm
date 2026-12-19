@@ -1,6 +1,6 @@
 import { Ionicons } from '@expo/vector-icons';
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { AccessibilityActionEvent, Pressable, StyleSheet, Text, View } from 'react-native';
+import { Alert, AccessibilityActionEvent, useWindowDimensions, Pressable, Switch, StyleSheet, Text, View } from 'react-native';
 import { Gesture, GestureDetector } from 'react-native-gesture-handler';
 import Animated, {
   Extrapolation,
@@ -14,18 +14,10 @@ import Animated, {
 import { scheduleOnRN } from 'react-native-worklets';
 
 import { AppButton } from '@/components/ui/app-button';
-import { AppCard } from '@/components/ui/app-card';
+import { ClockText } from '@/components/ui/clock-text';
 import { StatusPill } from '@/components/ui/status-pill';
 import { settleTiming, swipeSpring } from '@/constants/motion';
-import {
-  ClockType,
-  Fonts,
-  Radius,
-  Spacing,
-  TextPresets,
-  getAppColors,
-  withAlpha,
-} from '@/constants/theme';
+import { Radius, Spacing, TabularType, TextPresets, getAppColors } from '@/constants/theme';
 import { useColorScheme } from '@/hooks/use-color-scheme';
 import {
   formatAlarmRuntimeTime,
@@ -46,6 +38,8 @@ type AlarmCardProps = {
   circleName?: string;
   isSwipeOpen?: boolean;
   justSaved?: boolean;
+  isOnBreak?: boolean;
+  onNextRun?: (alarm: Alarm, enabled: boolean) => void;
   onEdit: (alarm: Alarm) => void;
   onDetails: (alarm: Alarm) => void;
   onOpen: (alarm: Alarm) => void;
@@ -113,21 +107,14 @@ function getStatusTone(alarm: Alarm, phase: keyof typeof STATUS_COPY) {
   return STATUS_TONES[phase];
 }
 
-function getCompletionMethodMeta(alarm: Alarm): {
-  icon: keyof typeof Ionicons.glyphMap;
-  label: string;
-} {
+function getMethodLabel(alarm: Alarm, place: string | undefined) {
   if (alarm.completionMethod === 'scan') {
-    return alarm.proofCodeType === 'barcode'
-      ? { icon: 'barcode-outline', label: 'Barcode' }
-      : { icon: 'qr-code-outline', label: 'QR scan' };
+    const code = alarm.proofCodeType === 'barcode' ? 'Barcode' : 'QR code';
+    return place ? `${code} at ${place}` : code;
   }
 
   const checklistCount = alarm.checklistItems?.length ?? 0;
-  return {
-    icon: 'checkmark-done-outline',
-    label: checklistCount > 0 ? `Confirm · ${checklistCount}` : 'Confirm',
-  };
+  return checklistCount > 0 ? `${checklistCount}-step checklist` : 'Confirm';
 }
 
 function AlarmCardComponent({
@@ -135,6 +122,8 @@ function AlarmCardComponent({
   circleName,
   isSwipeOpen,
   justSaved,
+  onNextRun,
+  isOnBreak,
   onDelete,
   onDetails,
   onEdit,
@@ -146,6 +135,7 @@ function AlarmCardComponent({
 }: AlarmCardProps) {
   const colors = getAppColors(useColorScheme());
   const { reduceMotion } = useMaterialPreferences();
+  const largeText = useWindowDimensions().fontScale >= 1.3;
   const isSwipeEnabled = !reduceMotion && !swipeDisabled;
   const phase = getAlarmPhase(alarm);
   const statusLabel = getStatusLabel(alarm, phase);
@@ -153,7 +143,6 @@ function AlarmCardComponent({
   const sharesToCircle = isCheckpointShared(alarm.socialSettings);
   const primaryActionLabel = getPrimaryActionLabel(phase);
   const primaryActionIcon = getPrimaryActionIcon(phase);
-  const methodMeta = getCompletionMethodMeta(alarm);
   const accountabilityLabel = getCheckpointSocialLabel(alarm.socialSettings, circleName);
 
   const [openSide, setOpenSide] = useState<SwipeSide>(null);
@@ -378,154 +367,113 @@ function AlarmCardComponent({
   });
 
   const place = getEnteredPlace(alarm);
+  const showsNextRunSwitch = Boolean(onNextRun) && phase === 'scheduled' && alarm.repeatSchedule !== 'once';
+  const nextRunCopy = isOnBreak
+    ? `On break · back ${formatScheduledFor(alarm.scheduledFor)}`
+    : alarm.isActive
+      ? `Next ${formatScheduledFor(alarm.scheduledFor)}`
+      : 'Not scheduled';
+  const setupCopy = [
+    getMethodLabel(alarm, place),
+    formatGracePeriodLabel(alarm.gracePeriodSeconds),
+    sharesToCircle ? accountabilityLabel : null,
+  ]
+    .filter(Boolean)
+    .join(' · ');
 
   const cardSurface = (
-    <AppCard elevated style={styles.card}>
+    <View style={[styles.row, { backgroundColor: colors.canvas, borderBottomColor: colors.line }]}>
       {justSaved ? (
         <Animated.View
           accessible={false}
           pointerEvents="none"
           entering={reduceMotion ? undefined : receiptIn}
           exiting={reduceMotion ? undefined : receiptOut}
-          style={[styles.savedOutline, { borderColor: colors.primary }]}
+          style={[styles.savedWash, { backgroundColor: colors.successSurface }]}
         />
       ) : null}
 
-      <Pressable
-        accessibilityActions={[
-          { name: 'primary', label: primaryActionLabel },
-          { name: 'duplicate', label: `Duplicate ${alarm.label}` },
-          { name: 'delete', label: `Delete ${alarm.label}` },
-        ]}
-        accessibilityHint="Opens schedule, proof, and result details."
-        accessibilityLabel={`${alarm.label}, ${formatAlarmRuntimeTime(alarm)}, ${statusLabel}`}
-        accessibilityRole="button"
-        onAccessibilityAction={handleAccessibilityAction}
-        onPress={handleDetailsPress}
-        style={({ pressed }) => [styles.detailsLink, pressed && styles.contentPressed]}>
-        <View style={styles.header}>
-          <Text numberOfLines={1} style={[styles.label, { color: colors.text }]}>
-            {alarm.label}
-          </Text>
-          <View style={styles.headerTrailing}>
-            <StatusPill label={statusLabel} tone={statusTone} />
-            <Ionicons color={colors.muted} name="chevron-forward" size={16} />
-          </View>
-        </View>
-
-        <View style={styles.scheduleHero}>
-          <Text style={[styles.time, { color: colors.text }]}>{formatAlarmRuntimeTime(alarm)}</Text>
-          <View style={styles.scheduleCopy}>
-            <Text numberOfLines={1} style={[styles.repeatText, { color: colors.textSoft }]}>
+      <View style={[styles.main, largeText && styles.stacked]}>
+        <Pressable
+          accessibilityActions={[
+            { name: 'primary', label: primaryActionLabel },
+            { name: 'duplicate', label: `Duplicate ${alarm.label}` },
+            { name: 'delete', label: `Delete ${alarm.label}` },
+          ]}
+          accessibilityHint="Opens schedule, proof, and result details."
+          accessibilityLabel={`${alarm.label}, ${formatAlarmRuntimeTime(alarm)}, ${formatRepeatSchedule(alarm)}, ${statusLabel}, ${nextRunCopy}`}
+          accessibilityRole="button"
+          onAccessibilityAction={handleAccessibilityAction}
+          onPress={handleDetailsPress}
+          style={({ pressed }) => [
+            styles.detailsLink,
+            largeText && styles.detailsLinkStacked,
+            pressed && styles.contentPressed,
+          ]}>
+          <View style={styles.timeLine}>
+            <ClockText
+              color={phase === 'scheduled' && !isOnBreak ? colors.text : phase === 'ringing' ? colors.text : colors.muted}
+              maxFontSizeMultiplier={1.4}
+              numberOfLines={1}
+              size={46}
+              weight="light">
+              {formatAlarmRuntimeTime(alarm)}
+            </ClockText>
+            <Text numberOfLines={largeText ? undefined : 1} style={[styles.repeatText, { color: colors.textSoft }]}>
               {formatRepeatSchedule(alarm)}
             </Text>
-            <Text numberOfLines={1} style={[styles.nextRunText, { color: colors.muted }]}>
-              {alarm.isActive ? `Next ${formatScheduledFor(alarm.scheduledFor)}` : 'Ready to schedule again'}
-            </Text>
           </View>
-        </View>
+          <Text numberOfLines={largeText ? undefined : 2} style={[styles.label, { color: colors.text }]}>
+            {alarm.label}
+          </Text>
+          <Text numberOfLines={largeText ? undefined : 1} style={[styles.metaText, { color: colors.textSoft }]}>
+            {setupCopy}
+          </Text>
+          {phase === 'scheduled' ? (
+            isOnBreak ? (
+              <Text style={[styles.metaText, { color: colors.warning }]}>{nextRunCopy}</Text>
+            ) : null
+          ) : (
+            <View style={styles.status}>
+              <StatusPill label={statusLabel} tone={statusTone} />
+            </View>
+          )}
+        </Pressable>
 
-        <View style={styles.metaRow}>
-          <MetaChip
-            backgroundColor={colors.panelMuted}
-            color={colors.textSoft}
-            icon={methodMeta.icon}
-            text={methodMeta.label}
-          />
-          <MetaChip
-            backgroundColor={sharesToCircle ? colors.primarySurface : colors.panelMuted}
-            color={sharesToCircle ? colors.primary : colors.textSoft}
-            icon={sharesToCircle ? 'people-outline' : 'lock-closed-outline'}
-            text={sharesToCircle ? accountabilityLabel : 'Private'}
-          />
-          <MetaChip
-            backgroundColor={colors.panelMuted}
-            color={colors.textSoft}
-            icon="timer-outline"
-            text={formatGracePeriodLabel(alarm.gracePeriodSeconds)}
-          />
-          {place ? (
-            <MetaChip
-              backgroundColor={colors.panelMuted}
-              color={colors.textSoft}
-              icon="location-outline"
-              text={place}
+        <View style={[styles.controls, largeText && styles.controlsStacked]}>
+          {showsNextRunSwitch ? (
+            <Switch
+              accessibilityLabel={`Next run for ${alarm.label}`}
+              accessibilityHint={isOnBreak ? 'Resume the regular schedule' : 'Skip the next run'}
+              value={!isOnBreak}
+              trackColor={{ false: colors.track, true: colors.switchOn }}
+              onValueChange={enabled => onNextRun?.(alarm, enabled)}
+            />
+          ) : phase !== 'scheduled' ? (
+            <AppButton
+              accessibilityLabel={`${primaryActionLabel} ${alarm.label}`}
+              label={phase === 'ringing' ? 'Check in' : primaryActionLabel}
+              onPress={primaryAction}
+              size="compact"
+              variant={phase === 'ringing' ? 'signal' : 'secondary'}
             />
           ) : null}
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={`More options for ${alarm.label}`}
+            hitSlop={4}
+            onPress={() => Alert.alert(alarm.label, undefined, [
+              { text: 'Edit', onPress: () => onEdit(alarm) },
+              { text: 'Duplicate', onPress: handleReusePress },
+              { text: 'Delete', style: 'destructive', onPress: handleDeletePress },
+              { text: 'Cancel', style: 'cancel' },
+            ])}
+            style={({ pressed }) => [styles.moreButton, pressed && styles.pressed]}>
+            <Ionicons color={colors.textSoft} name="ellipsis-horizontal" size={20} />
+          </Pressable>
         </View>
-      </Pressable>
-
-      <View style={[styles.footerRow, { borderTopColor: colors.line }]}>
-        <AppButton
-          icon={primaryActionIcon}
-          label={primaryActionLabel}
-          onPress={primaryAction}
-          size="compact"
-          style={styles.primaryAction}
-          variant={
-            phase === 'ringing'
-              ? 'primary'
-              : phase === 'missed' || phase === 'inactive'
-                ? 'tonal'
-                : 'secondary'
-          }
-        />
-
-        {isSwipeEnabled ? (
-          <View style={styles.compactUtilityCluster}>
-            <Pressable
-              accessibilityHint={`Creates a new checkpoint from ${alarm.label}.`}
-              accessibilityLabel={`Duplicate ${alarm.label}`}
-              accessibilityRole="button"
-              onPress={handleReusePress}
-              style={({ pressed }) => [
-                styles.compactUtilityButton,
-                { backgroundColor: colors.panelMuted, borderColor: colors.line },
-                pressed && styles.pressed,
-              ]}>
-              <Ionicons color={colors.textSoft} name="copy-outline" size={17} />
-            </Pressable>
-            <Pressable
-              accessibilityHint={`Deletes ${alarm.label}. This action cannot be undone.`}
-              accessibilityLabel={`Delete ${alarm.label}`}
-              accessibilityRole="button"
-              onPress={handleDeletePress}
-              style={({ pressed }) => [
-                styles.compactUtilityButton,
-                {
-                  backgroundColor: colors.dangerSurface,
-                  borderColor: withAlpha(colors.danger, '28'),
-                },
-                pressed && styles.pressed,
-              ]}>
-              <Ionicons color={colors.danger} name="trash-outline" size={17} />
-            </Pressable>
-          </View>
-        ) : null}
       </View>
-
-      {!isSwipeEnabled ? (
-        <View style={[styles.utilityRow, { borderTopColor: colors.line }]}>
-          <UtilityAction
-            accessibilityHint={`Creates a new checkpoint from ${alarm.label}.`}
-            accessibilityLabel={`Duplicate ${alarm.label}`}
-            color={colors.textSoft}
-            icon="copy-outline"
-            label="Duplicate"
-            onPress={handleReusePress}
-          />
-          <View style={[styles.utilityDivider, { backgroundColor: colors.line }]} />
-          <UtilityAction
-            accessibilityHint={`Deletes ${alarm.label}. This action cannot be undone.`}
-            accessibilityLabel={`Delete ${alarm.label}`}
-            color={colors.danger}
-            icon="trash-outline"
-            label="Delete"
-            onPress={handleDeletePress}
-          />
-        </View>
-      ) : null}
-    </AppCard>
+    </View>
   );
 
   if (!isSwipeEnabled) {
@@ -547,7 +495,6 @@ function AlarmCardComponent({
             styles.swipePrimaryPill,
             {
               backgroundColor: colors.primary,
-              borderColor: colors.primaryStrong,
             },
             pressed && styles.pressed,
           ]}>
@@ -570,8 +517,7 @@ function AlarmCardComponent({
           style={({ pressed }) => [
             styles.swipeSecondaryPill,
             {
-              backgroundColor: colors.elevated,
-              borderColor: colors.borderStrong,
+              backgroundColor: colors.primarySurface,
             },
             pressed && styles.pressed,
           ]}>
@@ -586,7 +532,6 @@ function AlarmCardComponent({
             styles.swipeSecondaryPill,
             {
               backgroundColor: colors.dangerSurface,
-              borderColor: withAlpha(colors.danger, '4A'),
             },
             pressed && styles.pressed,
           ]}>
@@ -604,55 +549,6 @@ function AlarmCardComponent({
 
 export const AlarmCard = memo(AlarmCardComponent);
 
-function MetaChip({
-  backgroundColor,
-  color,
-  icon,
-  text,
-}: {
-  backgroundColor: string;
-  color: string;
-  icon: keyof typeof Ionicons.glyphMap;
-  text: string;
-}) {
-  return (
-    <View style={[styles.metaChip, { backgroundColor }]}>
-      <Ionicons color={color} name={icon} size={13} />
-      <Text numberOfLines={1} style={[styles.metaText, { color }]}>
-        {text}
-      </Text>
-    </View>
-  );
-}
-
-function UtilityAction({
-  accessibilityHint,
-  accessibilityLabel,
-  label,
-  icon,
-  onPress,
-  color,
-}: {
-  accessibilityHint?: string;
-  accessibilityLabel: string;
-  label: string;
-  icon: keyof typeof Ionicons.glyphMap;
-  onPress: () => void;
-  color: string;
-}) {
-  return (
-    <Pressable
-      accessibilityHint={accessibilityHint}
-      accessibilityLabel={accessibilityLabel}
-      accessibilityRole="button"
-      onPress={onPress}
-      style={({ pressed }) => [styles.utilityAction, pressed && styles.pressed]}>
-      <Ionicons color={color} name={icon} size={17} />
-      <Text style={[styles.utilityLabel, { color }]}>{label}</Text>
-    </Pressable>
-  );
-}
-
 const styles = StyleSheet.create({
   swipeContainer: {
     position: 'relative',
@@ -661,7 +557,7 @@ const styles = StyleSheet.create({
     ...StyleSheet.absoluteFillObject,
     alignItems: 'flex-start',
     justifyContent: 'center',
-    paddingVertical: 4,
+    paddingVertical: Spacing.md,
   },
   rightTray: {
     ...StyleSheet.absoluteFillObject,
@@ -669,12 +565,12 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     gap: Spacing.xs + 2,
     justifyContent: 'flex-end',
-    paddingVertical: 4,
+    paddingVertical: Spacing.md,
   },
   swipePrimaryPill: {
     alignItems: 'center',
+    borderCurve: 'continuous',
     borderRadius: Radius.lg,
-    borderWidth: 1,
     gap: 6,
     height: '100%',
     justifyContent: 'center',
@@ -683,14 +579,14 @@ const styles = StyleSheet.create({
   },
   swipePrimaryLabel: {
     ...TextPresets.label,
-    fontSize: 13,
-    lineHeight: 16,
+    fontSize: 14,
+    lineHeight: 19,
     textAlign: 'center',
   },
   swipeSecondaryPill: {
     alignItems: 'center',
+    borderCurve: 'continuous',
     borderRadius: Radius.lg,
-    borderWidth: 1,
     gap: 5,
     height: '100%',
     justifyContent: 'center',
@@ -699,141 +595,90 @@ const styles = StyleSheet.create({
   },
   swipeSecondaryLabel: {
     ...TextPresets.label,
-    fontSize: 12,
-    lineHeight: 15,
+    fontSize: 14,
+    lineHeight: 19,
     textAlign: 'center',
   },
-  savedOutline: {
+  savedWash: {
     ...StyleSheet.absoluteFillObject,
-    borderRadius: Radius.lg,
-    borderWidth: 2,
+    borderCurve: 'continuous',
+    borderRadius: Radius.md,
+    bottom: Spacing.xs,
+    left: -Spacing.sm,
+    right: -Spacing.sm,
+    top: Spacing.xs,
   },
-  card: {
+  row: {
+    borderBottomWidth: StyleSheet.hairlineWidth,
+    paddingVertical: Spacing.lg,
+  },
+  main: {
+    alignItems: 'flex-start',
+    flexDirection: 'row',
     gap: Spacing.md,
-    padding: Spacing.lg,
   },
   detailsLink: {
-    gap: Spacing.md,
-  },
-  contentPressed: {
-    opacity: 0.84,
-  },
-  header: {
-    alignItems: 'center',
-    flexDirection: 'row',
-    gap: Spacing.sm,
-    justifyContent: 'space-between',
-  },
-  headerTrailing: {
-    alignItems: 'center',
-    flexDirection: 'row',
-    gap: Spacing.xs,
-  },
-  label: {
-    flex: 1,
-    fontFamily: Fonts.rounded,
-    fontSize: 19,
-    fontWeight: '800',
-    letterSpacing: -0.25,
-    lineHeight: 24,
-    minWidth: 0,
-  },
-  scheduleHero: {
-    alignItems: 'flex-end',
-    flexDirection: 'row',
-    gap: Spacing.md,
-  },
-  time: {
-    ...ClockType,
-    fontSize: 38,
-    fontWeight: '800',
-    letterSpacing: -1,
-    lineHeight: 42,
-  },
-  scheduleCopy: {
     flex: 1,
     gap: 2,
     minWidth: 0,
-    paddingBottom: 3,
   },
-  repeatText: {
-    ...TextPresets.label,
-    fontSize: 13,
-    lineHeight: 17,
+  detailsLinkStacked: {
+    alignSelf: 'stretch',
+    flex: 0,
   },
-  nextRunText: {
-    ...TextPresets.body,
-    fontSize: 12,
-    lineHeight: 16,
+  contentPressed: {
+    opacity: 0.6,
   },
-  metaRow: {
+  stacked: {
+    flexDirection: 'column',
+  },
+  timeLine: {
+    alignItems: 'baseline',
     flexDirection: 'row',
     flexWrap: 'wrap',
-    gap: Spacing.xs + 2,
+    gap: Spacing.sm + 2,
   },
-  metaChip: {
-    alignItems: 'center',
-    borderRadius: Radius.pill,
-    flexDirection: 'row',
-    gap: 5,
-    maxWidth: '100%',
-    paddingHorizontal: 10,
-    paddingVertical: 5,
+  repeatText: {
+    ...TextPresets.body,
+    flexShrink: 1,
+    fontSize: 15,
+    lineHeight: 20,
+  },
+  label: {
+    ...TextPresets.label,
+    fontSize: 18,
+    letterSpacing: -0.3,
+    lineHeight: 24,
   },
   metaText: {
-    ...TextPresets.label,
-    fontSize: 12,
-    lineHeight: 15,
+    ...TabularType,
+    fontSize: 15,
+    lineHeight: 20,
   },
-  footerRow: {
+  status: {
+    marginTop: Spacing.xs,
+  },
+  controls: {
+    alignItems: 'flex-end',
+    alignSelf: 'stretch',
+    gap: Spacing.xs,
+    justifyContent: 'space-between',
+    paddingTop: 10,
+  },
+  controlsStacked: {
     alignItems: 'center',
-    borderTopWidth: StyleSheet.hairlineWidth,
     flexDirection: 'row',
-    gap: Spacing.sm,
-    paddingTop: Spacing.sm + 2,
+    paddingTop: 0,
   },
-  primaryAction: {
-    flex: 1,
-  },
-  compactUtilityCluster: {
-    alignItems: 'center',
-    flexDirection: 'row',
-    gap: Spacing.xs + 2,
-  },
-  compactUtilityButton: {
-    alignItems: 'center',
-    borderRadius: Radius.pill,
-    borderWidth: 1,
-    height: 40,
+  moreButton: {
+    alignItems: 'flex-end',
+    height: 44,
     justifyContent: 'center',
-    width: 40,
-  },
-  utilityRow: {
-    alignItems: 'center',
-    borderTopWidth: StyleSheet.hairlineWidth,
-    flexDirection: 'row',
-    paddingTop: Spacing.sm,
-  },
-  utilityAction: {
-    alignItems: 'center',
-    flex: 1,
-    flexDirection: 'row',
-    gap: Spacing.sm,
-    height: 38,
-    justifyContent: 'center',
-    paddingHorizontal: Spacing.md,
-  },
-  utilityDivider: {
-    height: 20,
-    width: 1,
-  },
-  utilityLabel: {
-    ...TextPresets.label,
-    fontSize: 12,
-    lineHeight: 16,
+    marginBottom: -12,
+    paddingRight: 2,
+    width: 44,
   },
   pressed: {
-    opacity: 0.82,
-    transform: [{ scale: 0.98 }],
+    opacity: 0.6,
   },
 });

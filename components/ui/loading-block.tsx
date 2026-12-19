@@ -1,8 +1,9 @@
-import { StyleProp, StyleSheet, View, ViewStyle } from 'react-native';
+import { StyleProp, StyleSheet, View, ViewStyle, useWindowDimensions } from 'react-native';
 
 import { AppCard } from '@/components/ui/app-card';
-import { SkeletonBlock, SkeletonCircle, SkeletonGroup, SkeletonLine, SkeletonTextStack } from '@/components/ui/skeleton';
-import { Radius, Spacing, getAppColors } from '@/constants/theme';
+import { RadialMark } from '@/components/ui/day-dial';
+import { SkeletonBlock, SkeletonGroup, SkeletonLine, SkeletonTextStack } from '@/components/ui/skeleton';
+import { Gutter, Radius, Spacing, getAppColors } from '@/constants/theme';
 import { useColorScheme } from '@/hooks/use-color-scheme';
 
 type LoadingBlockProps = {
@@ -23,7 +24,7 @@ export function LoadingBlock({
   style,
 }: LoadingBlockProps) {
   const resolvedLayout = layout ?? (variant === 'inline' ? 'compact' : 'default');
-  const usesBareCanvas = ['analytics', 'compact', 'detail', 'list'].includes(resolvedLayout);
+  const usesBareCanvas = ['hero', 'analytics', 'compact', 'detail', 'list'].includes(resolvedLayout);
 
   return (
     <View
@@ -64,7 +65,6 @@ function DefaultSkeleton() {
   return (
     <>
       <View style={styles.headerRow}>
-        <SkeletonCircle size={44} />
         <View style={styles.headerCopy}>
           <SkeletonLine height={20} width="64%" />
           <SkeletonTextStack lines={2} widths={['92%', '64%']} />
@@ -87,31 +87,39 @@ function CompactSkeleton() {
   );
 }
 
+/** The dial before anything is on it, so Today does not change shape when it loads. */
 function HeroSkeleton() {
+  const colors = getAppColors(useColorScheme());
+  const { width } = useWindowDimensions();
+  const size = Math.min(width - Gutter * 2 + Spacing.lg, 400);
+
   return (
-    <>
-      <View style={styles.heroHeader}>
-        <View style={styles.headerCopy}>
-          <SkeletonLine height={14} width={92} />
-          <SkeletonLine height={28} width="72%" />
-          <SkeletonTextStack lines={2} widths={['88%', '54%']} />
-        </View>
-        <SkeletonCircle size={52} />
+    <View style={styles.heroHeader}>
+      <View style={[styles.heroDial, { height: size, width: size }]}>
+        {HOURS.map((hour) => (
+          <RadialMark
+            angle={hour * 15}
+            color={colors.track}
+            key={hour}
+            length={hour % 6 === 0 ? 15 : 10}
+            radius={size / 2 - 20}
+            size={size}
+            width={1.25}
+          />
+        ))}
+        <SkeletonBlock height={size * 0.2} radius={Radius.sm} width="46%" />
       </View>
-      <View style={styles.bodyStack}>
-        <SkeletonBlock height={46} radius={Radius.md} />
-        <View style={styles.metricRow}>
-          <SkeletonBlock height={60} radius={Radius.md} style={styles.flexBlock} />
-          <SkeletonBlock height={60} radius={Radius.md} style={styles.flexBlock} />
-        </View>
-      </View>
-    </>
+      <SkeletonLine height={18} width="58%" />
+    </View>
   );
 }
+
+const HOURS = Array.from({ length: 24 }, (_, index) => index);
 
 function ListSkeleton() {
   return (
     <View style={styles.bodyStack}>
+      <SkeletonListRow />
       <SkeletonListRow />
       <SkeletonListRow />
     </View>
@@ -122,7 +130,6 @@ function DetailSkeleton() {
   return (
     <View style={styles.bodyStack}>
       <View style={styles.headerRow}>
-        <SkeletonCircle size={48} />
         <View style={styles.headerCopy}>
           <SkeletonLine height={22} width="68%" />
           <SkeletonLine width="46%" />
@@ -147,7 +154,6 @@ function AnalyticsSkeleton() {
           <SkeletonLine height={42} width={112} />
           <SkeletonLine width={78} />
         </View>
-        <SkeletonCircle size={72} />
       </View>
       <View style={styles.metricRow}>
         <SkeletonBlock height={88} radius={Radius.md} style={styles.flexBlock} />
@@ -162,13 +168,10 @@ function SkeletonListRow() {
   const colors = getAppColors(useColorScheme());
 
   return (
-    <View style={[styles.listRow, { backgroundColor: colors.panelMuted, borderColor: colors.line }]}>
-      <SkeletonCircle size={40} />
-      <View style={styles.headerCopy}>
-        <SkeletonLine height={16} width="58%" />
-        <SkeletonLine height={12} width="34%" />
-      </View>
-      <SkeletonBlock height={32} radius={Radius.pill} width={68} />
+    <View style={[styles.listRow, { borderBottomColor: colors.line }]}>
+      <SkeletonBlock height={34} width={108} />
+      <SkeletonLine height={14} width="38%" />
+      <SkeletonLine width="56%" />
     </View>
   );
 }
@@ -202,13 +205,8 @@ const styles = StyleSheet.create({
     gap: Spacing.md,
     width: '100%',
   },
-  heroHeader: {
-    alignItems: 'flex-start',
-    flexDirection: 'row',
-    gap: Spacing.md,
-    justifyContent: 'space-between',
-    width: '100%',
-  },
+  heroHeader: { alignItems: 'center', gap: Spacing.lg },
+  heroDial: { alignItems: 'center', justifyContent: 'center' },
   metricRow: {
     flexDirection: 'row',
     gap: Spacing.sm,
@@ -218,13 +216,10 @@ const styles = StyleSheet.create({
     flex: 1,
   },
   listRow: {
-    alignItems: 'center',
-    borderRadius: Radius.lg,
-    borderWidth: 1,
-    flexDirection: 'row',
-    gap: Spacing.md,
-    minHeight: 72,
-    padding: Spacing.md,
+    borderBottomWidth: StyleSheet.hairlineWidth,
+    gap: Spacing.sm + 2,
+    paddingBottom: Spacing.xl,
+    paddingTop: Spacing.sm,
     width: '100%',
   },
   analyticsHero: {

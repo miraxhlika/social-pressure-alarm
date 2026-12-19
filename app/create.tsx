@@ -1,17 +1,21 @@
+import { CircleOutcomeChoices } from '@/components/ui/outcome-preview';
+import { useProofReadiness } from '@/hooks/use-proof-readiness';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { useKeyboardVisible } from '@/hooks/use-keyboard-visible';
+import { getExactAlarmAccessState, openExactAlarmSettingsAsync } from '@/lib/exact-alarm-access';
 import { useMaterialPreferences } from '@/providers/material-preferences';
-import { GlassMaterial, GlassSurface } from '@/components/ui/glass-surface';
 import { Ionicons } from '@expo/vector-icons';
 import DateTimePicker, { DateTimePickerAndroid, DateTimePickerEvent } from '@react-native-community/datetimepicker';
 import { usePreventRemove } from '@react-navigation/native';
 import { BarcodeScanningResult, useCameraPermissions } from 'expo-camera';
-import { LinearGradient } from 'expo-linear-gradient';
 import { type Href, useLocalSearchParams, useNavigation, useRouter } from 'expo-router';
 import { type ReactNode, type RefObject, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
+  AccessibilityInfo,
   AppState,
+  useWindowDimensions,
   I18nManager,
   Keyboard,
-  LayoutChangeEvent,
   Linking,
   Platform,
   Pressable,
@@ -26,8 +30,6 @@ import {
 import Animated, {
   useAnimatedStyle,
   useSharedValue,
-  withSequence,
-  withSpring,
   withTiming,
 } from 'react-native-reanimated';
 import { scheduleOnRN } from 'react-native-worklets';
@@ -38,12 +40,14 @@ import { AppButton } from '@/components/ui/app-button';
 import { AppIconButton } from '@/components/ui/app-icon-button';
 import { AppInput } from '@/components/ui/app-input';
 import { AppScreen } from '@/components/ui/app-screen';
+import { RollingClock } from '@/components/ui/clock-text';
+import { TimeGlyph } from '@/components/ui/day-dial';
 import { MadeCodeImage } from '@/components/ui/made-code-image';
+import { Plot } from '@/components/ui/plot';
 import { StatusPill } from '@/components/ui/status-pill';
 import { DateTimeSheet } from '@/components/ui/date-time-sheet';
 import {
   FlowFooterButton,
-  FlowIconBadge,
   FlowListRow,
   FlowPanel,
   FlowSectionLabel,
@@ -53,14 +57,13 @@ import { SkeletonTextStack } from '@/components/ui/skeleton';
 import {
   disclosureCloseTiming,
   disclosureOpenTiming,
-  settleTiming,
-  swipeSpring,
 } from '@/constants/motion';
-import { ClockType, Fonts, Radius, Spacing, TextPresets, getAppColors, withAlpha } from '@/constants/theme';
+import { Fonts, Radius, Spacing, TabularType, TextPresets, getAppColors, Gutter } from '@/constants/theme';
 import { useColorScheme } from '@/hooks/use-color-scheme';
 import { trackAnalyticsEvent } from '@/lib/analytics';
 import {
   ALARM_RUNTIME_CACHE_MAX_AGE_MS,
+  createNextAlarmDateForSchedule,
   hydrateAlarmRuntimeForCurrentUser,
   readAlarmStore,
   saveNewAlarm,
@@ -77,7 +80,6 @@ import {
 import { createChecklistItemId, normalizeChecklistItems } from '@/lib/checkpoint-completion';
 import { createMadeCode, printSticker, shareSticker } from '@/lib/code-sticker';
 import { isMadeCode } from '@/lib/code-sticker-plan';
-import { getExactAlarmAccessState } from '@/lib/exact-alarm-access';
 import { haptics } from '@/lib/haptics';
 import {
   CHECKPOINT_TEMPLATES,
@@ -194,21 +196,6 @@ const QUICK_TIME_PRESETS: readonly QuickTimePreset[] = [
   { id: '18:00', kind: 'fixed', label: '18:00', hour: 18, minute: 0 },
   { id: 'plus-15m', kind: 'relative', label: '+15m', offsetMinutes: 15 },
 ];
-
-function getFirstRunUseCaseIcon(id: UseCaseType): keyof typeof Ionicons.glyphMap {
-  switch (id) {
-    case 'wake_up':
-      return 'sunny-outline';
-    case 'leave_home':
-      return 'exit-outline';
-    case 'study_start':
-      return 'book-outline';
-    case 'workout':
-      return 'barbell-outline';
-    default:
-      return 'flag-outline';
-  }
-}
 
 function createInitialTime() {
   const now = new Date();
@@ -365,7 +352,7 @@ function buildAlarmSocialSettings({
   shareSuccesses: boolean;
   socialMode: SocialMode;
 }): AlarmSocialSettings | undefined {
-  if (socialMode !== 'circle' || !selectedCircleId) {
+  if (socialMode !== 'circle' || !selectedCircleId || (!shareMisses && !shareSuccesses)) {
     return undefined;
   }
 
@@ -393,7 +380,6 @@ export default function CreateAlarmScreen() {
   const router = useRouter();
   const navigation = useNavigation();
   const { alert, confirm } = useAppDialog();
-  const { reduceMotion } = useMaterialPreferences();
   const params = useLocalSearchParams<{
     alarmId?: string;
     mode?: string;
@@ -420,6 +406,12 @@ export default function CreateAlarmScreen() {
   // null = no explicit date; the one-time date follows the time (today/tomorrow).
   const [pickedScheduleDate, setPickedScheduleDate] = useState<Date | null>(null);
   const [label, setLabel] = useState('');
+  // Let iOS own the composing text. Remount only when hydration or a template replaces the name.
+  const [nameRevision, setNameRevision] = useState(0);
+  const replaceName = useCallback((name: string) => {
+    setNameRevision((revision) => revision + 1);
+    setLabel(name);
+  }, []);
   const [useCaseType, setUseCaseType] = useState<UseCaseType>('custom');
   // Null until someone enters a place of their own.
   const [enteredPlace, setEnteredPlace] = useState<string | null>(null);
@@ -431,7 +423,7 @@ export default function CreateAlarmScreen() {
   const [expectedQrPayload, setExpectedQrPayload] = useState('');
   const [linkMode, setLinkMode] = useState<LinkMode>('scanQr');
   const [proofCodeCapturedAt, setProofCodeCapturedAt] = useState<string | null>(null);
-  const [proofCodeVerifiedAt, setProofCodeVerifiedAt] = useState<string | null>(null);
+  const { proofCodeVerifiedAt, recordTest } = useProofReadiness(expectedQrPayload, user?.id);
   const [repeatSchedule, setRepeatSchedule] = useState<RepeatSchedule>('once');
   // The custom day set; kept while a preset is selected so switching back restores it.
   const [repeatDays, setRepeatDays] = useState<RepeatWeekday[]>(DEFAULT_CUSTOM_REPEAT_DAYS);
@@ -441,7 +433,9 @@ export default function CreateAlarmScreen() {
   const [scannerPurpose, setScannerPurpose] = useState<ScannerPurpose>('link');
   const [scannerMessage, setScannerMessage] = useState('');
   const [isScannerEnabled, setIsScannerEnabled] = useState(true);
-  const [activeStep, setActiveStep] = useState<CreateStep>(1);
+  const [activeStep, setActiveStep] = useState<CreateStep>(
+    params.onboardingMode === 'convert_demo' && !params.prefillUseCaseType ? 0 : 1
+  );
   const [expandedField, setExpandedField] = useState<ExpandedField>(null);
   const [sourceAlarm, setSourceAlarm] = useState<Alarm | null>(null);
   const [savedCodePresets, setSavedCodePresets] = useState<CheckpointPreset[]>([]);
@@ -458,6 +452,9 @@ export default function CreateAlarmScreen() {
   const [permission, requestPermission, getPermission] = useCameraPermissions();
   const [notificationPermissionState, setNotificationPermissionState] =
     useState<NotificationPermissionState>('undetermined');
+  const keyboardVisible = useKeyboardVisible();
+  const { top: safeTop } = useSafeAreaInsets();
+  const [timingBlocked, setTimingBlocked] = useState(false);
   const scrollViewRef = useRef<ScrollView | null>(null);
   const nameInputRef = useRef<TextInput | null>(null);
   const scannerTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -478,7 +475,25 @@ export default function CreateAlarmScreen() {
   const placeObject = enteredPlace ?? (isScanCompletion ? selectedTemplate.defaultPlace : '');
   const canSaveCheckpoint = !isScanCompletion || hasLinkedProofCode;
   const shouldSaveFromDetailsStep = activeStep === 1 && canSaveCheckpoint;
-  let footerButtonLabel = 'Link proof code';
+  const formattedTime = useMemo(
+    () =>
+      time.toLocaleTimeString([], {
+        hour: 'numeric',
+        minute: '2-digit',
+      }),
+    [time]
+  );
+  // The one thing worth checking before saving: when it will actually go off. Edits can be on a day off, so they skip it.
+  const firstReminder = isEditMode
+    ? null
+    : repeatSchedule === 'once'
+      ? combineDateAndTime(pickedScheduleDate ?? getDefaultScheduleDate(time), time)
+      : createNextAlarmDateForSchedule(time.getHours(), time.getMinutes(), getRepeatRule({ repeatSchedule, repeatDays }));
+  const firstReminderCopy =
+    firstReminder && firstReminder.getTime() > Date.now()
+      ? `First reminder ${formatScheduleDateLabel(firstReminder).replace(/^T/, 't')} at ${formattedTime}`
+      : '';
+  let footerButtonLabel = 'Link a proof code';
   let footerHelperCopy = '';
 
   if (activeStep === 0) {
@@ -496,26 +511,26 @@ export default function CreateAlarmScreen() {
         : isEditMode
           ? 'Save changes'
           : isOnboardingConversion
-            ? 'Start practice clear'
+            ? 'Start practice check-in'
             : 'Save checkpoint';
       footerHelperCopy = isOnboardingConversion
-        ? 'You will clear this checkpoint once now, then keep the daily schedule.'
-        : 'Code linked. Save when you are ready.';
+        ? 'Your regular schedule starts after this check-in.'
+        : firstReminderCopy;
     }
   } else if (shouldSaveFromDetailsStep) {
     footerButtonLabel = isOnboardingConversion
-      ? (isSaving ? 'Starting practice…' : 'Start practice clear')
+      ? (isSaving ? 'Starting practice…' : 'Start practice check-in')
       : (isSaving ? 'Saving…' : isEditMode ? 'Save changes' : 'Save checkpoint');
     footerHelperCopy =
       notificationPermissionState === 'denied'
         ? 'Notifications are blocked in Settings. Turn them on before saving.'
         : notificationPermissionState === 'undetermined'
-          ? 'We ask for notifications when you save, so the reminder can go live.'
-          : `Reminders open the app to ${isScanCompletion ? 'scan' : 'check in'}. Keep notifications on.`;
+          ? 'You’ll be asked to allow notifications when you save.'
+          : firstReminderCopy;
   } else if (activeStep === 1) {
     footerHelperCopy =
       notificationPermissionState === 'undetermined'
-        ? 'Next you will scan a code. Notifications are asked when you save.'
+        ? 'Choose a code next. We’ll ask about notifications when you save.'
         : '';
   }
   const scheduleDate = useMemo(
@@ -523,20 +538,13 @@ export default function CreateAlarmScreen() {
     [pickedScheduleDate, time]
   );
   const scheduleDateLabel = formatScheduleDateLabel(scheduleDate);
-  const formattedTime = useMemo(
-    () =>
-      time.toLocaleTimeString([], {
-        hour: 'numeric',
-        minute: '2-digit',
-      }),
-    [time]
-  );
 
   const refreshNotificationPermission = useCallback(async () => {
     const nextPermissionState = await getNotificationPermissionState().catch(
       () => 'undetermined' as NotificationPermissionState
     );
     setNotificationPermissionState(nextPermissionState);
+    setTimingBlocked(await getExactAlarmAccessState().catch(() => 'unsupported') === 'inexact');
     return nextPermissionState;
   }, []);
 
@@ -560,11 +568,15 @@ export default function CreateAlarmScreen() {
     };
   }, [refreshCameraPermission, refreshNotificationPermission]);
   const shouldShowCameraFallback = Boolean(
-    scannerMessage &&
-      !isScannerVisible &&
-      !permission?.granted &&
-      (scannerPurpose === 'test' || linkMode === 'scanQr' || linkMode === 'scanBarcode')
+    !isScannerVisible && !permission?.granted &&
+      (scannerPurpose === 'test' || (!hasLinkedProofCode && (linkMode === 'scanQr' || linkMode === 'scanBarcode'))) &&
+      (permission?.canAskAgain === false || scannerMessage)
   );
+  useEffect(() => {
+    if (activeStep === 2 && shouldShowCameraFallback && scannerPurpose !== 'test') {
+      scrollViewRef.current?.scrollTo({ y: 0, animated: false });
+    }
+  }, [activeStep, scannerPurpose, shouldShowCameraFallback]);
   const cameraFallbackTitle = permission?.canAskAgain === false ? 'Camera is blocked' : 'Camera is not ready';
   const cameraFallbackActionLabel = permission?.canAskAgain === false ? 'Open settings' : 'Allow camera';
 
@@ -574,7 +586,7 @@ export default function CreateAlarmScreen() {
     setSocialMode(mode);
     setSelectedCircleId(mode === 'circle' ? settings?.circleId ?? null : null);
     setShareSuccesses(mode === 'circle' ? Boolean(settings?.shareSuccesses) : false);
-    setShareMisses(mode === 'circle' ? Boolean(settings?.shareMisses) : true);
+    setShareMisses(mode === 'circle' ? Boolean(settings?.shareMisses) : false);
   }, []);
 
   const handleQuickTimeSelect = useCallback((nextDate: Date, options?: { relative?: boolean }) => {
@@ -696,7 +708,7 @@ export default function CreateAlarmScreen() {
 
         setSourceAlarm(null);
         setUseCaseType(prefilledTemplate.useCaseType);
-        setLabel(typeof params.prefillLabel === 'string' ? params.prefillLabel : prefilledTemplate.label);
+        replaceName(typeof params.prefillLabel === 'string' ? params.prefillLabel : prefilledTemplate.label);
         setEnteredPlace(null);
         setNotes('');
         setCompletionMethod(prefilledTemplate.completionMethod);
@@ -705,13 +717,9 @@ export default function CreateAlarmScreen() {
         setExpectedQrPayload('');
         setLinkMode('scanQr');
         setProofCodeCapturedAt(null);
-        setProofCodeVerifiedAt(null);
         setSelectedSavedCodePresetId(null);
-        applySocialSettingsToForm(
-          params.prefillCircleId
-            ? { circleId: params.prefillCircleId, shareMisses: true, shareSuccesses: true }
-            : undefined
-        );
+        applySocialSettingsToForm(undefined);
+        setSelectedCircleId(params.prefillCircleId ?? null);
         setRepeatSchedule(normalizeRepeatScheduleParam(params.prefillRepeatSchedule, prefilledTemplate.repeatSchedule));
         setGracePeriodSeconds(
           Number.isFinite(prefilledGracePeriod) && prefilledGracePeriod >= 15
@@ -731,7 +739,7 @@ export default function CreateAlarmScreen() {
       if (!alarm) {
         setSourceAlarm(null);
         setUseCaseType('custom');
-        setLabel('');
+        replaceName('');
         setEnteredPlace(null);
         setNotes('');
         setCompletionMethod('confirm');
@@ -740,7 +748,6 @@ export default function CreateAlarmScreen() {
         setExpectedQrPayload('');
         setLinkMode('scanQr');
         setProofCodeCapturedAt(null);
-        setProofCodeVerifiedAt(null);
         setSelectedSavedCodePresetId(null);
         applySocialSettingsToForm(undefined);
         return;
@@ -765,7 +772,7 @@ export default function CreateAlarmScreen() {
           ? startOfLocalDay(activeScheduledDate)
           : null
       );
-      setLabel(alarm.label);
+      replaceName(alarm.label);
       setUseCaseType(alarm.useCaseType);
       // A scan checkpoint saved without a place keeps its empty field instead of getting the example.
       setEnteredPlace(getEnteredPlace(alarm) || (alarm.completionMethod === 'scan' ? '' : null));
@@ -776,9 +783,8 @@ export default function CreateAlarmScreen() {
       setExpectedQrPayload(alarm.expectedQrPayload);
       setLinkMode(getLinkModeFromProofCodeType(alarm.proofCodeType));
       setProofCodeCapturedAt(alarm.createdAt);
-      setProofCodeVerifiedAt(null);
       setSelectedSavedCodePresetId(null);
-      applySocialSettingsToForm(alarm.socialSettings);
+      applySocialSettingsToForm(isEditMode ? alarm.socialSettings : undefined);
       setRepeatSchedule(alarm.repeatSchedule);
       setRepeatDays(
         alarm.repeatSchedule === 'custom' && alarm.repeatDays?.length ? alarm.repeatDays : DEFAULT_CUSTOM_REPEAT_DAYS
@@ -792,6 +798,7 @@ export default function CreateAlarmScreen() {
     isOnboardingConversion,
     isReuseMode,
     applySocialSettingsToForm,
+    replaceName,
     params.alarmId,
     params.prefillCircleId,
     params.prefillGracePeriodSeconds,
@@ -809,14 +816,6 @@ export default function CreateAlarmScreen() {
   }, []);
 
   useEffect(() => {
-    const frame = requestAnimationFrame(() => {
-      scrollViewRef.current?.scrollTo({ y: 0, animated: !reduceMotion });
-    });
-
-    return () => cancelAnimationFrame(frame);
-  }, [activeStep, reduceMotion]);
-
-  useEffect(() => {
     if (nameFocusRequest === 0 || activeStep !== 1 || expandedField !== 'name') {
       return;
     }
@@ -827,6 +826,21 @@ export default function CreateAlarmScreen() {
 
     return () => cancelAnimationFrame(frame);
   }, [activeStep, expandedField, nameFocusRequest]);
+
+  useEffect(() => {
+    if (Platform.OS !== 'ios') return;
+    const listener = Keyboard.addListener('keyboardDidShow', ({ endCoordinates }) => {
+      const input = TextInput.State.currentlyFocusedInput();
+      // The scroll responder uses screen coordinates. Leave room for Done and field help.
+      const clearance = 116;
+      input?.measureInWindow((_, y, __, height) => {
+        if (y + height > endCoordinates.screenY - clearance) {
+          scrollViewRef.current?.scrollResponderScrollNativeHandleToKeyboard(input, clearance + safeTop, true);
+        }
+      });
+    });
+    return () => listener.remove();
+  }, [safeTop]);
 
   const dismissKeyboard = useCallback(() => {
     Keyboard.dismiss();
@@ -868,7 +882,7 @@ export default function CreateAlarmScreen() {
     const nextErrors: FormErrors = {};
 
     if (!label.trim()) {
-      nextErrors.label = 'Enter a checkpoint name.';
+      nextErrors.label = 'Give it a name first.';
     }
 
     if (Number.isNaN(parsedGracePeriod) || parsedGracePeriod < 15) {
@@ -951,23 +965,20 @@ export default function CreateAlarmScreen() {
   const handleOpenLinkCodeStep = useCallback(() => {
     setActiveStep(2);
     setExpandedField(null);
-
-    if (!expectedQrPayload.trim()) {
-      void handleOpenScanner(linkMode === 'scanBarcode' ? 'scanBarcode' : 'scanQr');
-    }
-  }, [expectedQrPayload, handleOpenScanner, linkMode]);
+  }, []);
 
   const handleClearProofCode = useCallback(() => {
     setExpectedQrPayload('');
     setProofCodeCapturedAt(null);
-    setProofCodeVerifiedAt(null);
     setSelectedSavedCodePresetId(null);
     setErrors((currentErrors) => ({
       ...currentErrors,
       expectedQrPayload: undefined,
     }));
-    void handleOpenScanner('scanQr');
-  }, [handleOpenScanner]);
+    setLinkMode('scanQr');
+    setScannerPurpose('link');
+    setScannerMessage('');
+  }, []);
 
   const handleContinueToLinkCode = useCallback(() => {
     if (!validateDetailsStep()) {
@@ -977,8 +988,7 @@ export default function CreateAlarmScreen() {
       return;
     }
 
-    // Link code is a camera action. Notifications are requested at save, when the
-    // reminder actually goes live — never stack two OS prompts on one tap.
+    // Only an explicit scan requests camera access. Notifications wait until save.
     handleOpenLinkCodeStep();
   }, [focusNameField, handleOpenLinkCodeStep, label, validateDetailsStep]);
 
@@ -994,7 +1004,6 @@ export default function CreateAlarmScreen() {
     setLinkMode('saved');
     setExpectedQrPayload(preset.expectedQrPayload);
     setProofCodeCapturedAt(preset.createdAt);
-    setProofCodeVerifiedAt(null);
     setSelectedSavedCodePresetId(preset.id);
     setIsScannerVisible(false);
     setScannerPurpose('link');
@@ -1021,7 +1030,6 @@ export default function CreateAlarmScreen() {
     haptics.success();
     setExpectedQrPayload(createMadeCode());
     setProofCodeCapturedAt(new Date().toISOString());
-    setProofCodeVerifiedAt(null);
     setSelectedSavedCodePresetId(null);
     setErrors((currentErrors) => ({
       ...currentErrors,
@@ -1041,7 +1049,7 @@ export default function CreateAlarmScreen() {
       } catch {
         haptics.error();
         void alert({
-          title: action === 'print' ? 'Unable to print' : 'Unable to share',
+          title: action === 'print' ? 'Couldn’t print' : 'Couldn’t share',
           description: 'The sticker could not be prepared. Your code is still linked to this checkpoint.',
           tone: 'warning',
         });
@@ -1131,7 +1139,7 @@ export default function CreateAlarmScreen() {
         } else {
           haptics.error();
         }
-        setProofCodeVerifiedAt(didMatch ? new Date().toISOString() : null);
+        recordTest(didMatch);
         setScannerMessage(
           didMatch
             ? 'Test scan matched. This code is ready for the live checkpoint.'
@@ -1153,7 +1161,6 @@ export default function CreateAlarmScreen() {
       haptics.success();
       setExpectedQrPayload(data);
       setProofCodeCapturedAt(new Date().toISOString());
-      setProofCodeVerifiedAt(null);
       setSelectedSavedCodePresetId(null);
       setErrors((currentErrors) => ({
         ...currentErrors,
@@ -1170,7 +1177,7 @@ export default function CreateAlarmScreen() {
         setIsScannerEnabled(true);
       }, 500);
     },
-    [expectedQrPayload, isScannerEnabled, linkMode, scannerPurpose]
+    [expectedQrPayload, isScannerEnabled, linkMode, recordTest, scannerPurpose]
   );
 
   const handleCancel = useCallback(() => {
@@ -1259,7 +1266,7 @@ export default function CreateAlarmScreen() {
     const nextErrors: FormErrors = {};
 
     if (!trimmedLabel) {
-      nextErrors.label = 'Enter a checkpoint name.';
+      nextErrors.label = 'Give it a name first.';
     }
 
     if (isScanCompletion && !trimmedExpectedQrPayload) {
@@ -1514,65 +1521,56 @@ export default function CreateAlarmScreen() {
       ? totalSteps
       : 1;
   const hasCheckpointName = label.trim().length > 0;
-  const stepProgressTarget =
-    totalSteps > 1
-      ? currentStepNumber / totalSteps
-      : hasCheckpointName
-        ? 1
-        : 0.55;
-  const stepProgressLabel =
-    totalSteps > 1
-      ? `Step ${currentStepNumber} of ${totalSteps}`
-      : hasCheckpointName
-        ? 'Ready to save'
-        : 'Details';
-  const stepStageName =
-    activeStep === 0
-      ? 'Routine'
-      : activeStep === 2
-        ? 'Proof code'
-        : isScanCompletion
-          ? 'Details · Code next'
-          : 'Schedule & finish';
+  const stepProgressLabel = activeStep === 0 ? 'Routine' : activeStep === 2 ? 'Proof code' : 'Schedule';
+  const stepStageName = activeStep === 0 ? 'Next · Schedule'
+    : activeStep === 2 ? (hasLinkedProofCode ? 'Code linked' : 'Choose a code')
+    : isScanCompletion ? 'Next · Proof code'
+    : hasCheckpointName && canSaveCheckpoint ? 'Ready to save' : 'Details';
 
-  const previewName = label.trim() || selectedTemplate.defaultLabel || 'New checkpoint';
-  const previewMethod =
-    completionMethod === 'scan'
-      ? linkMode === 'scanBarcode'
-        ? 'Barcode'
-        : 'QR Scan'
-      : checklistItems.length > 0
-        ? `Confirm · ${checklistItems.length}`
-        : 'Confirm';
-  const previewWhen = repeatSchedule === 'once' ? scheduleDateLabel : getRepeatLabel(repeatSchedule, repeatDays);
-  const previewSummary = `${previewName} · ${formattedTime} ${previewWhen} · ${previewMethod}`;
-  const previewIcon: keyof typeof Ionicons.glyphMap =
-    completionMethod === 'scan'
-      ? linkMode === 'scanBarcode'
-        ? 'barcode-outline'
-        : 'qr-code-outline'
-      : 'checkmark-done-outline';
-  const isPreviewReady = hasCheckpointName && canSaveCheckpoint && !getOneTimeScheduleError();
+  // Each step mounts its own scroll view. Reset it after native layout, once
+  // per phase, so later keyboard and disclosure layouts keep their position.
+  const laidOutStep = useRef<CreateStep | null>(null);
+  const handleStepLayout = useCallback(() => {
+    if (laidOutStep.current === activeStep) return;
+    laidOutStep.current = activeStep;
+    const scroll = scrollViewRef.current;
+    requestAnimationFrame(() => {
+      if (!scroll || scroll !== scrollViewRef.current) return;
+      scroll.scrollTo({ y: 0, animated: false });
+      AccessibilityInfo.announceForAccessibility(`${stepProgressLabel}. ${stepStageName}.`);
+    });
+  }, [activeStep, stepProgressLabel, stepStageName]);
+
+  const blocked = canSaveCheckpoint && notificationPermissionState === 'denied';
+  if (blocked) {
+    footerButtonLabel = 'Open notification settings';
+    footerHelperCopy = 'No new reminder scheduled. Enable notifications in Settings → Apps → Checkpoint Alarm, then return to this draft.';
+  } else if (canSaveCheckpoint && notificationPermissionState === 'provisional') {
+    footerHelperCopy = 'Notifications are delivered quietly. Enable alerts in Settings for sound.';
+  }
 
   return (
     <View style={styles.createRoot} pointerEvents={isSaving && isOnboardingConversion ? 'none' : 'auto'}>
       <AppScreen
+        key={activeStep}
         contentStyle={styles.screenContent}
         footer={
-          activeStep === 0 ? null : (
+          activeStep === 0 || (activeStep === 2 && shouldShowCameraFallback && scannerPurpose !== 'test' && !hasLinkedProofCode) ? null : (
             <View style={styles.bottomFooter}>
-              <CheckpointPreviewPill
-                icon={previewIcon}
-                ready={isPreviewReady}
-                reduceMotion={reduceMotion}
-                summary={previewSummary}
-              />
+              {keyboardVisible ? (
+                <FlowFooterButton label="Done" onPress={dismissKeyboard} />
+              ) : <>
+              {timingBlocked && !blocked ? (
+                <Pressable accessibilityRole="button" onPress={() => void openExactAlarmSettingsAsync()}>
+                  <Text style={[styles.footerHelperText, { color: colors.accent }]}>Reminders may arrive late. Fix exact timing</Text>
+                </Pressable>
+              ) : null}
               <FlowFooterButton
                 disabled={isSaving}
-                icon={canSaveCheckpoint ? 'checkmark' : activeStep === 2 ? 'scan' : 'qr-code-outline'}
+                icon={blocked || canSaveCheckpoint ? undefined : activeStep === 2 ? 'scan' : undefined}
                 label={footerButtonLabel}
                 onPress={
-                  activeStep === 2
+                  blocked ? () => void openNotificationSettingsAsync() : activeStep === 2
                     ? !hasLinkedProofCode
                       ? () => void handleOpenScanner(linkMode === 'scanBarcode' ? 'scanBarcode' : 'scanQr')
                       : handleSave
@@ -1583,15 +1581,17 @@ export default function CreateAlarmScreen() {
               />
               {footerHelperCopy ? (
                 <View style={styles.footerHelper}>
-                  <Ionicons color={colors.muted} name="lock-closed-outline" size={12} />
                   <Text style={[styles.footerHelperText, { color: colors.textSoft }]}>{footerHelperCopy}</Text>
                 </View>
               ) : null}
+              </>}
             </View>
           )
         }
         keyboardAware
         scrollProps={{
+          contentInsetAdjustmentBehavior: 'never',
+          onLayout: handleStepLayout,
           keyboardDismissMode: Platform.OS === 'ios' ? 'interactive' : 'on-drag',
         }}
         scrollRef={scrollViewRef}>
@@ -1615,13 +1615,13 @@ export default function CreateAlarmScreen() {
             : activeStep === 1
               ? isOnboardingConversion
                 ? isScanCompletion
-                  ? 'Then link a code and clear it once.'
-                  : 'Then clear it once to see how it works.'
+                  ? 'Link a code, then try checking in.'
+                  : 'Try checking in before your first reminder.'
                 : isEditMode
-                  ? 'Change what you need, then save.'
-                  : 'Set it up in a minute.'
+                  ? undefined
+                  : undefined
               : isOnboardingConversion
-                ? 'Link a code, then clear it once.'
+                ? 'Link a code, then try checking in.'
                 : 'Choose the code that proves completion.'
         }
         title={
@@ -1637,17 +1637,20 @@ export default function CreateAlarmScreen() {
         }
       />
 
-      <CreateStepProgressBar
-        label={stepProgressLabel}
-        progress={stepProgressTarget}
-        reduceMotion={reduceMotion}
-        stageName={stepStageName}
-      />
+      {totalSteps > 1 ? (
+        <CreateStepProgress
+          current={currentStepNumber}
+          label={stepProgressLabel}
+          stageName={stepStageName}
+          total={totalSteps}
+        />
+      ) : null}
 
       {activeStep === 0 ? (
         <FirstUseCaseStep colors={colors} onSelect={(nextUseCaseType) => void handleSelectFirstUseCase(nextUseCaseType)} />
       ) : activeStep === 1 ? (
         <CreateDetailsStep
+          scrollRef={scrollViewRef}
           checklistItems={checklistItems}
           colors={colors}
           completionMethod={completionMethod}
@@ -1657,8 +1660,10 @@ export default function CreateAlarmScreen() {
           gracePeriodSeconds={gracePeriodSeconds}
           gracePreviewSeconds={gracePreviewSeconds}
           guidedFirstRun={(isOnboardingConversion || isFirstCheckpoint) && !params.prefillCircleId}
+          startsPractice={isOnboardingConversion}
           isForCircle={Boolean(params.prefillCircleId)}
           label={label}
+          key={nameRevision}
           nameInputRef={nameInputRef}
           proofCodeVerifiedAt={proofCodeVerifiedAt}
           hasLinkedProofCode={hasLinkedProofCode}
@@ -1693,7 +1698,13 @@ export default function CreateAlarmScreen() {
           }}
           onRepeatDayToggle={handleRepeatDayToggle}
           onScheduleDateChange={handleScheduleDateChange}
-          onSelectedCircleChange={setSelectedCircleId}
+          onSelectedCircleChange={(id) => {
+            if (id !== selectedCircleId) {
+              setShareMisses(false);
+              setShareSuccesses(false);
+              setSelectedCircleId(id);
+            }
+          }}
           onShareMissesToggle={handleShareMissesToggle}
           onShareSuccessesToggle={handleShareSuccessesToggle}
           onSocialModeChange={handleSocialModeChange}
@@ -1713,7 +1724,7 @@ export default function CreateAlarmScreen() {
               setCompletionMethod(defaults.completionMethod);
             }
             if (!label.trim() || label === selectedTemplate.defaultLabel) {
-              setLabel(defaults.label);
+              replaceName(defaults.label);
             }
             if (!placeObject.trim()) {
               setEnteredPlace(null);
@@ -1769,6 +1780,12 @@ export default function CreateAlarmScreen() {
           stickerLabel={stickerLabel}
           onOpenSavedCodes={handleOpenSavedCodes}
           onOpenScanner={handleOpenScanner}
+          onEndPractice={() => {
+            setIsScannerVisible(false);
+            setScannerPurpose('link');
+            setScannerMessage('');
+          }}
+          onScannerLayout={(y) => scrollViewRef.current?.scrollTo({ y: Math.max(0, y - 12), animated: false })}
           onOpenTestScanner={handleOpenTestScanner}
           onUseConfirmInstead={handleUseConfirmInstead}
           onUseSavedCode={handleUseSavedProofCode}
@@ -1785,6 +1802,12 @@ export default function CreateAlarmScreen() {
   );
 }
 
+/** The time each routine starts from, so the list reads as places in the day. */
+function getFirstRunMinutes(useCaseType: UseCaseType) {
+  const time = createFirstRunTime(useCaseType);
+  return time.getHours() * 60 + time.getMinutes();
+}
+
 function FirstUseCaseStep({
   colors,
   onSelect,
@@ -1795,11 +1818,12 @@ function FirstUseCaseStep({
   return (
     <View style={styles.firstUseCaseLayout}>
       <Text style={[styles.firstUseCaseIntro, { color: colors.textSoft }]}>
-        Choose one routine. You will check in when it is done, then clear it once so the loop clicks. Wake-ups
-        start with a code to scan; every routine can use one.
+        Pick a starting point. You can change everything.
       </Text>
-      <GlassSurface material="sheet" style={styles.firstUseCaseList}>
-        {FIRST_CHECKPOINT_TEMPLATES.map((template) => (
+      <View style={[styles.firstUseCaseList, { borderTopColor: colors.line }]}>
+        {[...FIRST_CHECKPOINT_TEMPLATES, {
+          ...getCheckpointTemplate('custom'), title: 'Write my own', description: 'Start with a blank name and choose how to check in.',
+        }].map((template) => (
           <Pressable
             accessibilityLabel={`${template.title}. ${template.description}`}
             accessibilityRole="button"
@@ -1810,9 +1834,7 @@ function FirstUseCaseStep({
               { borderBottomColor: colors.line },
               pressed && styles.pressed,
             ]}>
-            <View style={[styles.firstUseCaseIcon, { backgroundColor: colors.primarySurface }]}>
-              <Ionicons color={colors.primary} name={getFirstRunUseCaseIcon(template.id)} size={22} />
-            </View>
+            <TimeGlyph active={template.id !== 'custom'} minutes={getFirstRunMinutes(template.id)} size={44} />
             <View style={styles.firstUseCaseCopy}>
               <Text style={[styles.firstUseCaseTitle, { color: colors.text }]}>{template.title}</Text>
               <Text style={[styles.firstUseCaseDescription, { color: colors.textSoft }]}>{template.description}</Text>
@@ -1820,18 +1842,16 @@ function FirstUseCaseStep({
             <Ionicons color={colors.muted} name="chevron-forward" size={18} />
           </Pressable>
         ))}
-      </GlassSurface>
-      <View style={[styles.firstUseCaseNote, { backgroundColor: colors.panel, borderColor: colors.line }]}>
-        <Ionicons color={colors.primary} name="notifications-outline" size={16} />
-        <Text style={[styles.firstUseCaseNoteText, { color: colors.textSoft }]}>
-          Reminders open the app so you can check in. Keep notifications on for the best result.
-        </Text>
       </View>
+      <Text style={[styles.firstUseCaseNoteText, { color: colors.textSoft }]}>
+        Each one reminds you, then gives you a few minutes to check in.
+      </Text>
     </View>
   );
 }
 
 function CreateDetailsStep({
+  scrollRef,
   checklistItems,
   colors,
   completionMethod,
@@ -1842,6 +1862,7 @@ function CreateDetailsStep({
   gracePreviewSeconds,
   globalSoundId,
   guidedFirstRun = false,
+  startsPractice,
   isForCircle,
   hasLinkedProofCode,
   label,
@@ -1892,12 +1913,14 @@ function CreateDetailsStep({
   colors: ReturnType<typeof getAppColors>;
   completionMethod: CompletionMethod;
   errors: FormErrors;
+  scrollRef: React.RefObject<ScrollView | null>;
   expandedField: ExpandedField;
   formattedTime: string;
   gracePeriodSeconds: string;
   gracePreviewSeconds: number;
   globalSoundId: NotificationSoundId;
   guidedFirstRun?: boolean;
+  startsPractice: boolean;
   /** Opened to add a checkpoint to a circle: show who sees it first. */
   isForCircle: boolean;
   hasLinkedProofCode: boolean;
@@ -1952,8 +1975,11 @@ function CreateDetailsStep({
   soundId: NotificationSoundId | undefined;
   time: Date;
 }) {
+  const largeText = useWindowDimensions().fontScale >= 1.3;
+  const [initialName] = useState(label);
   const [showMoreOptions, setShowMoreOptions] = useState(false);
   const [isDateCalendarVisible, setIsDateCalendarVisible] = useState(false);
+  const timeButton = useRef<View>(null);
   const [isTimePickerVisible, setIsTimePickerVisible] = useState(false);
   const colorScheme = useColorScheme();
   const today = startOfLocalDay(new Date());
@@ -2008,18 +2034,18 @@ function CreateDetailsStep({
     selectedTemplate.defaultCompletionMethod === 'scan' ? ['scan', 'confirm'] : ['confirm', 'scan'];
   const selectedCircleName = findCircleName(socialCircles, selectedCircleId ?? undefined);
   const accountabilityValue =
-    socialMode === 'circle' && selectedCircleId
+    socialMode === 'circle' && selectedCircleId && (shareMisses || shareSuccesses)
       ? selectedCircleName ?? 'Shared circle'
       : 'Private';
   const accountabilityDescription =
-    socialMode === 'circle' && selectedCircleId
+    socialMode === 'circle' && selectedCircleId && (shareMisses || shareSuccesses)
       ? getSharedOutcomeLabel({ circleId: selectedCircleId, shareMisses, shareSuccesses })
       : 'Not shared';
   const accountabilityRow = (
     <CreateFieldRow
+          scrollRef={scrollRef}
       description={accountabilityDescription}
       expanded={expandedField === 'accountability'}
-      icon="people-outline"
       onPress={() => onFieldToggle('accountability')}
       title="Accountability"
       value={accountabilityValue}>
@@ -2044,11 +2070,10 @@ function CreateDetailsStep({
 
   return (
     <View style={styles.detailsLayout}>
-      {guidedFirstRun ? (
-        <View style={[styles.guidedBanner, { backgroundColor: colors.primarySurface, borderColor: colors.ring }]}>
-          <Ionicons color={colors.primary} name="flash-outline" size={18} />
+      {startsPractice ? (
+        <View style={[styles.guidedBanner, { backgroundColor: colors.card }]}>
           <Text style={[styles.guidedBannerText, { color: colors.text }]}>
-            Practice clear starts as soon as you save. After that, your usual schedule takes over.
+            Practice once now without affecting your score. Your regular schedule starts after practice.
           </Text>
         </View>
       ) : null}
@@ -2057,158 +2082,140 @@ function CreateDetailsStep({
         <AppInput
           autoCapitalize="sentences"
           error={errors.label}
-          inputStyle={styles.nameInput}
-          label="Checkpoint name"
+          accessibilityLabel="Checkpoint name"
           maxLength={MAX_CHECKPOINT_NAME_LENGTH}
           onChangeText={onLabelChange}
           onFocus={() => {
             onNameFocus();
             setShowMoreOptions(false);
           }}
-          placeholder="e.g. Take vitamins"
+          placeholder="Checkpoint name"
+          variant="title"
           ref={nameInputRef}
-          value={label}
+          defaultValue={initialName}
+          autoCorrect={false}
+          onEndEditing={(event) => onLabelChange(event.nativeEvent.text)}
         />
       </View>
 
-      <View style={styles.corePanel}>
-        <GlassMaterial material="sheet" />
+      <View style={styles.timeSection}>
+        <Pressable
+          ref={timeButton}
+          accessibilityHint="Opens the time picker"
+          accessibilityLabel={`Time, ${formattedTime}`}
+          accessibilityRole="button"
+          onPress={openTimePicker}
+          style={({ pressed }) => [styles.timeButton, pressed && styles.pressed]}>
+          <RollingClock color={colors.text} kerned maxFontScale={1.1} size={formattedTime.length > 5 ? 84 : 92}>
+            {formattedTime}
+          </RollingClock>
+          <TimeGlyph minutes={time.getHours() * 60 + time.getMinutes()} size={62} />
+        </Pressable>
+        <ScrollView
+          contentContainerStyle={styles.quickTimeRow}
+          horizontal
+          keyboardShouldPersistTaps="handled"
+          showsHorizontalScrollIndicator={false}
+          style={styles.quickTimeScroll}>
+          {QUICK_TIME_PRESETS.map((preset) => {
+            const isSelected =
+              preset.kind === 'fixed' &&
+              time.getHours() === preset.hour &&
+              time.getMinutes() === preset.minute;
+            const isRelative = preset.kind === 'relative';
+            const presetLabel = isRelative ? preset.label : new Date(2000, 0, 1, preset.hour, preset.minute)
+              .toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+
+            return (
+              <Pressable
+                accessibilityLabel={
+                  preset.kind === 'relative'
+                    ? `Set time to ${preset.offsetMinutes} minutes from now`
+                    : `Set time to ${presetLabel}`
+                }
+                accessibilityRole="button"
+                accessibilityState={{ selected: isSelected }}
+                key={preset.id}
+                onPress={() => {
+                  Keyboard.dismiss();
+                  haptics.selection();
+                  if (preset.kind === 'relative') {
+                    const nextDate = new Date(Date.now() + preset.offsetMinutes * 60_000);
+                    nextDate.setSeconds(0, 0);
+                    onQuickTimeSelect(nextDate, { relative: true });
+                  } else {
+                    const nextDate = new Date(time);
+                    nextDate.setHours(preset.hour, preset.minute, 0, 0);
+                    onQuickTimeSelect(nextDate);
+                  }
+                }}
+                style={({ pressed }) => [styles.quickTime, pressed && styles.pressed]}>
+                <Text
+                  style={[
+                    styles.quickTimeLabel,
+                    {
+                      color: isSelected ? colors.text : colors.textSoft,
+                      fontWeight: isSelected ? '600' : '500',
+                    },
+                  ]}>
+                  {presetLabel}
+                </Text>
+                <View
+                  style={[styles.quickTimeIndex, { backgroundColor: isSelected ? colors.accent : 'transparent' }]}
+                />
+              </Pressable>
+            );
+          })}
+        </ScrollView>
+        {errors.schedule ? (
+          <View
+            accessibilityLiveRegion="polite"
+            accessibilityRole="alert"
+            style={[styles.scheduleErrorBanner, { backgroundColor: colors.dangerSurface }]}>
+            <Text style={[styles.errorText, styles.scheduleErrorText, { color: colors.danger }]}>{errors.schedule}</Text>
+          </View>
+        ) : null}
+        {Platform.OS === 'android' ? null : (
+          <DateTimeSheet
+            returnFocusRef={timeButton}
+            confirmLabel="Set time"
+            mode="time"
+            onClose={() => setIsTimePickerVisible(false)}
+            onConfirm={(nextTime) => {
+              setIsTimePickerVisible(false);
+              onQuickTimeSelect(nextTime);
+            }}
+            title={startsPractice ? 'Usual time' : 'Time'}
+            value={time}
+            visible={isTimePickerVisible}
+          />
+        )}
+      </View>
+
+      <View style={[styles.fieldList, { borderTopColor: colors.line }]}>
         {isForCircle ? accountabilityRow : null}
         <CreateFieldRow
-          description={repeatSchedule === 'once' ? scheduleDateLabel : getRepeatLabel(repeatSchedule, repeatDays)}
+          scrollRef={scrollRef}
+          description={repeatSchedule === 'once' ? 'Runs once on the day you pick' : 'Which days this runs'}
           expanded={expandedField === 'schedule'}
-          icon="alarm-outline"
           onPress={() => onFieldToggle('schedule')}
-          title="When"
-          value={formattedTime}>
-          {errors.schedule ? (
-            <View
-              accessibilityLiveRegion="polite"
-              accessibilityRole="alert"
-              style={[styles.scheduleErrorBanner, { backgroundColor: withAlpha(colors.danger, '14'), borderColor: withAlpha(colors.danger, '40') }]}>
-              <Ionicons color={colors.danger} name="alert-circle-outline" size={18} />
-              <Text style={[styles.errorText, styles.scheduleErrorText, { color: colors.danger }]}>{errors.schedule}</Text>
-            </View>
-          ) : null}
-          <View style={[styles.pickerPanel, { backgroundColor: colors.panelMuted }]}>
-            <Text style={[TextPresets.label, { color: colors.text }]}>
-              {guidedFirstRun ? 'Usual time after practice' : 'Time'}
-            </Text>
-            <ScrollView
-              contentContainerStyle={styles.quickTimeRow}
-              horizontal
-              keyboardShouldPersistTaps="handled"
-              showsHorizontalScrollIndicator={false}
-              style={styles.quickTimeScroll}>
-              {QUICK_TIME_PRESETS.map((preset) => {
-                const isSelected =
-                  preset.kind === 'fixed' &&
-                  time.getHours() === preset.hour &&
-                  time.getMinutes() === preset.minute;
-                const isRelative = preset.kind === 'relative';
-
-                return (
-                  <Pressable
-                    accessibilityLabel={
-                      preset.kind === 'relative'
-                        ? `Set time to ${preset.offsetMinutes} minutes from now`
-                        : `Set time to ${preset.label}`
-                    }
-                    accessibilityRole="button"
-                    accessibilityState={{ selected: isSelected }}
-                    key={preset.id}
-                    onPress={() => {
-                      Keyboard.dismiss();
-                      haptics.selection();
-                      if (preset.kind === 'relative') {
-                        const nextDate = new Date(Date.now() + preset.offsetMinutes * 60_000);
-                        nextDate.setSeconds(0, 0);
-                        onQuickTimeSelect(nextDate, { relative: true });
-                      } else {
-                        const nextDate = new Date(time);
-                        nextDate.setHours(preset.hour, preset.minute, 0, 0);
-                        onQuickTimeSelect(nextDate);
-                      }
-                    }}
-                    style={({ pressed }) => [
-                      styles.quickTimeChip,
-                      {
-                        backgroundColor: isSelected
-                          ? colors.primary
-                          : isRelative
-                            ? colors.primarySurface
-                            : colors.elevated,
-                        borderColor: isSelected
-                          ? colors.primaryStrong
-                          : isRelative
-                            ? colors.ring
-                            : colors.line,
-                      },
-                      pressed && styles.pressed,
-                    ]}>
-                    <Text
-                      style={[
-                        styles.quickTimeChipLabel,
-                        {
-                          color: isSelected
-                            ? colors.primaryText
-                            : isRelative
-                              ? colors.primary
-                              : colors.text,
-                        },
-                      ]}>
-                      {preset.label}
-                    </Text>
-                  </Pressable>
-                );
-              })}
-            </ScrollView>
-            <Pressable
-              accessibilityHint="Opens the time picker"
-              accessibilityLabel={`Time, ${formattedTime}`}
-              accessibilityRole="button"
-              onPress={openTimePicker}
-              style={({ pressed }) => [
-                styles.timeButton,
-                { backgroundColor: colors.elevated, borderColor: colors.line },
-                pressed && styles.pressed,
-              ]}>
-              <Text maxFontSizeMultiplier={1.4} style={[styles.timeButtonValue, { color: colors.text }]}>
-                {formattedTime}
-              </Text>
-              <Text style={[styles.timeButtonAction, { color: colors.primary }]}>Change</Text>
-            </Pressable>
-            {Platform.OS === 'android' ? null : (
-              <DateTimeSheet
-                confirmLabel="Set time"
-                mode="time"
-                onClose={() => setIsTimePickerVisible(false)}
-                onConfirm={(nextTime) => {
-                  setIsTimePickerVisible(false);
-                  onQuickTimeSelect(nextTime);
-                }}
-                title={guidedFirstRun ? 'Usual time' : 'Time'}
-                value={time}
-                visible={isTimePickerVisible}
-              />
-            )}
-          </View>
-          <Text style={[styles.editorLabel, { color: colors.textSoft }]}>REPEATS</Text>
+          title="Repeat"
+          value={repeatSchedule === 'once' ? scheduleDateLabel : getRepeatLabel(repeatSchedule, repeatDays)}>
           <View style={styles.optionGrid}>
             {REPEAT_OPTIONS.map((option) => (
               <OptionChip
                 key={option.value}
                 onPress={() => onRepeatScheduleChange(option.value)}
                 selected={repeatSchedule === option.value}
-                style={styles.repeatOptionChip}
+                style={largeText ? { flexBasis: '100%' } : styles.repeatOptionChip}
                 title={option.label}
               />
             ))}
           </View>
           {activeRepeatDays ? (
             <>
-              <Text style={[styles.editorLabel, { color: colors.textSoft }]}>ON THESE DAYS</Text>
-              <View accessibilityRole="toolbar" style={styles.weekdayRow}>
+              <Text style={[styles.editorLabel, { color: colors.textSoft }]}>On these days</Text>
+              <View accessibilityRole="toolbar" style={[styles.weekdayRow, largeText && { flexWrap: 'wrap', justifyContent: 'flex-start' }]}>
                 {DISPLAY_WEEKDAY_ORDER.map((day) => {
                   const isOn = activeRepeatDays.includes(day);
                   const isLastOn = isOn && activeRepeatDays.length === 1;
@@ -2232,13 +2239,13 @@ function CreateDetailsStep({
                       }}
                       style={({ pressed }) => [
                         styles.weekdayToggle,
+                        largeText && { flex: 0, width: 46, height: 46 },
                         {
-                          backgroundColor: isOn ? colors.primary : colors.elevated,
-                          borderColor: isOn ? colors.primary : colors.line,
+                          backgroundColor: isOn ? colors.primary : colors.card,
                         },
                         pressed && styles.pressed,
                       ]}>
-                      <Text style={[styles.weekdayToggleText, { color: isOn ? colors.primaryText : colors.text }]}>
+                      <Text maxFontSizeMultiplier={1.6} style={[styles.weekdayToggleText, { color: isOn ? colors.primaryText : colors.text }]}>
                         {WEEKDAY_TOGGLE_LETTERS[day]}
                       </Text>
                     </Pressable>
@@ -2249,7 +2256,7 @@ function CreateDetailsStep({
           ) : null}
           {repeatSchedule === 'once' ? (
             <>
-              <Text style={[styles.editorLabel, { color: colors.textSoft }]}>DATE</Text>
+              <Text style={[styles.editorLabel, { color: colors.textSoft }]}>Date</Text>
               <View style={styles.optionGrid}>
                 <OptionChip
                   onPress={() => {
@@ -2290,13 +2297,13 @@ function CreateDetailsStep({
         </CreateFieldRow>
 
         <CreateFieldRow
+          scrollRef={scrollRef}
           description={
             completionMethod === 'scan'
               ? 'How long you have to reach the code after the reminder'
               : 'How long you have to check in after the reminder'
           }
           expanded={expandedField === 'window'}
-          icon="timer-outline"
           onPress={() => onFieldToggle('window')}
           title="Time to check in"
           value={formatGracePeriodLabel(gracePreviewSeconds || 0)}>
@@ -2322,13 +2329,13 @@ function CreateDetailsStep({
         </CreateFieldRow>
 
         <CreateFieldRow
+          scrollRef={scrollRef}
           description={
             completionMethod === 'scan'
               ? 'Walk to a linked code and scan it'
               : 'Check in from the app when it is done'
           }
           expanded={expandedField === 'completion'}
-          icon={completionMethod === 'scan' ? 'scan-outline' : 'checkmark-done-outline'}
           onPress={() => onFieldToggle('completion')}
           title="How you finish"
           value={completionMethod === 'scan' ? 'Scan a code' : 'Confirm'}>
@@ -2354,8 +2361,7 @@ function CreateDetailsStep({
             )}
           </View>
           {completionMethod === 'confirm' && selectedTemplate.confirmCaution ? (
-            <View style={[styles.completionCaution, { backgroundColor: colors.warningSurface, borderColor: colors.line }]}>
-              <Ionicons color={colors.warning} name="alert-circle-outline" size={16} />
+            <View style={[styles.completionCaution, { backgroundColor: colors.warningSurface }]}>
               <Text style={[styles.completionCautionText, { color: colors.textSoft }]}>
                 {selectedTemplate.confirmCaution} You will hold the button to confirm.
               </Text>
@@ -2365,6 +2371,7 @@ function CreateDetailsStep({
 
         {completionMethod === 'scan' ? (
           <CreateFieldRow
+          scrollRef={scrollRef}
             description={
               hasLinkedProofCode
                 ? proofCodeVerifiedAt
@@ -2373,7 +2380,6 @@ function CreateDetailsStep({
                 : 'Scan a QR code or barcode'
             }
             expanded={false}
-            icon={hasLinkedProofCode ? (proofCodeVerifiedAt ? 'checkmark-circle-outline' : 'qr-code-outline') : 'qr-code-outline'}
             onPress={() => {
               onDismissKeyboard();
               onExpectedCodePress();
@@ -2384,9 +2390,9 @@ function CreateDetailsStep({
         ) : null}
 
         <CreateFieldRow
+          scrollRef={scrollRef}
           description="Things to tick off before you finish"
           expanded={expandedField === 'checklist'}
-          icon="list-outline"
           onPress={() => onFieldToggle('checklist')}
           title="Checklist"
           value={
@@ -2414,12 +2420,11 @@ function CreateDetailsStep({
         subtitle={
           guidedFirstRun || isForCircle ? 'Category, sound, location, and notes' : 'Category, sound, sharing, location, and notes'
         }>
-        <View style={styles.optionalPanel}>
-          <GlassMaterial material="sheet" />
+        <View>
           <CreateFieldRow
-            description="Helps personalize defaults"
+          scrollRef={scrollRef}
+            description="Sets the suggestions you see"
             expanded={expandedField === 'category'}
-            icon="shapes-outline"
             onPress={() => onFieldToggle('category')}
             title="Category"
             value={selectedTemplate.title}>
@@ -2436,21 +2441,21 @@ function CreateDetailsStep({
           </CreateFieldRow>
 
           <CreateFieldRow
-            description="Override your Soundscape for this checkpoint"
+          scrollRef={scrollRef}
+            description="Just for this checkpoint"
             expanded={expandedField === 'sound'}
-            icon="musical-notes-outline"
             onPress={() => onFieldToggle('sound')}
             title="Sound"
-            value={soundId ? getNotificationSoundOption(soundId).label : 'Soundscape'}>
+            value={soundId ? getNotificationSoundOption(soundId).label : 'Same as the rest'}>
             <SoundscapePicker inheritFrom={globalSoundId} onChange={onSoundChange} value={soundId} />
           </CreateFieldRow>
 
           {!guidedFirstRun && !isForCircle ? accountabilityRow : null}
 
           <CreateFieldRow
+          scrollRef={scrollRef}
             description={completionMethod === 'scan' ? 'Where the proof code lives' : 'Where you do it'}
             expanded={expandedField === 'place'}
-            icon="location-outline"
             onPress={() => onFieldToggle('place')}
             title="Place or object"
             value={placeObject.trim() || 'Optional'}>
@@ -2464,9 +2469,9 @@ function CreateDetailsStep({
           </CreateFieldRow>
 
           <CreateFieldRow
+          scrollRef={scrollRef}
             description="Anything useful to remember"
             expanded={expandedField === 'notes'}
-            icon="document-text-outline"
             onPress={() => onFieldToggle('notes')}
             title="Notes"
             value={notes.trim() ? 'Added' : 'Optional'}>
@@ -2503,6 +2508,8 @@ function LinkCodeStep({
   onMakeCode,
   onOpenSavedCodes,
   onOpenScanner,
+  onEndPractice,
+  onScannerLayout,
   onOpenTestScanner,
   onSticker,
   onUseConfirmInstead,
@@ -2535,6 +2542,8 @@ function LinkCodeStep({
   stickerLabel: string;
   onOpenSavedCodes: () => void;
   onOpenScanner: (mode: Extract<LinkMode, 'scanQr' | 'scanBarcode'>) => void;
+  onEndPractice: () => void;
+  onScannerLayout: (y: number) => void;
   onOpenTestScanner: () => void;
   onUseConfirmInstead: () => void;
   onUseSavedCode: (preset: CheckpointPreset) => void;
@@ -2546,6 +2555,9 @@ function LinkCodeStep({
   shouldShowCameraFallback: boolean;
 }) {
   const [isTorchEnabled, setIsTorchEnabled] = useState(false);
+  const [walkingTo, setWalkingTo] = useState('');
+  const walking = Boolean(walkingTo && walkingTo === expectedQrPayload);
+  useEffect(() => setWalkingTo(''), [expectedQrPayload, proofCodeVerifiedAt]);
   const activeBarcodeTypes =
     scannerPurpose === 'test' || linkMode === 'scanBarcode' ? PROOF_CODE_BARCODE_TYPES : QR_BARCODE_TYPES;
   const cameraScannerKey = `${scannerPurpose}:${linkMode}`;
@@ -2560,7 +2572,17 @@ function LinkCodeStep({
 
   return (
     <>
-      <View style={styles.scanModeGrid}>
+      {shouldShowCameraFallback && scannerPurpose !== 'test' ? (
+        <FlowPanel tone="warning">
+          <Text accessibilityRole="alert" style={[TextPresets.label, { color: colors.text }]}>{cameraFallbackTitle}</Text>
+          <Text style={[TextPresets.body, styles.smallBody, { color: colors.textSoft }]}>
+            Enable camera access to scan, or check in without a code.
+          </Text>
+          <AppButton label={cameraFallbackActionLabel} onPress={onCameraFallbackAction} size="compact" />
+          <AppButton label="Use tap confirmation" onPress={onUseConfirmInstead} size="compact" variant="secondary" />
+        </FlowPanel>
+      ) : null}
+      <View style={[styles.linkModeList, { borderTopColor: colors.line }]}>
         <LinkModeTile
           glyph="scan-outline"
           label="Scan QR code"
@@ -2589,7 +2611,7 @@ function LinkCodeStep({
 
       {linkMode === 'saved' ? (
         <FlowPanel>
-          <FlowSectionLabel>SAVED CODES</FlowSectionLabel>
+          <FlowSectionLabel>Saved codes</FlowSectionLabel>
           {savedCodePresets.length > 0 ? savedCodePresets.map((preset) => {
             const isSelected = selectedSavedCodePresetId === preset.id;
 
@@ -2613,14 +2635,6 @@ function LinkCodeStep({
                 onPress={() => onUseSavedCode(preset)}
                 statusLabel={isSelected ? 'Selected' : 'Use'}
                 statusTone={isSelected ? 'success' : 'default'}
-                style={
-                  isSelected
-                    ? {
-                        backgroundColor: colors.successSurface,
-                        borderColor: colors.success,
-                      }
-                    : undefined
-                }
                 title={preset.label}
               />
             );
@@ -2633,57 +2647,59 @@ function LinkCodeStep({
       ) : null}
 
       {isScannerVisible ? (
-        <FlowPanel style={styles.scannerPanel}>
-          <View style={styles.scannerHeader}>
-            <View style={styles.scannerCopy}>
-              <Text style={[TextPresets.label, { color: colors.text }]}>
-                {scannerPurpose === 'test' ? 'Test scan' : linkMode === 'scanBarcode' ? 'Scan barcode' : 'Scan QR code'}
-              </Text>
-              <Text style={[TextPresets.body, styles.smallBody, { color: colors.textSoft }]}>
-                {SCANNER_DISTANCE_HINT}
-              </Text>
-            </View>
-            <View style={styles.scannerActions}>
-              {permissionGranted ? (
+        <View onLayout={event => onScannerLayout(event.nativeEvent.layout.y)}>
+          <FlowPanel style={styles.scannerPanel}>
+            <View style={styles.scannerHeader}>
+              <View style={styles.scannerCopy}>
+                <Text style={[TextPresets.label, { color: colors.text }]}>
+                  {scannerPurpose === 'test' ? 'Test scan' : linkMode === 'scanBarcode' ? 'Scan barcode' : 'Scan QR code'}
+                </Text>
+                <Text style={[TextPresets.body, styles.smallBody, { color: colors.textSoft }]}>
+                  {SCANNER_DISTANCE_HINT}
+                </Text>
+              </View>
+              <View style={styles.scannerActions}>
+                {permissionGranted ? (
+                  <AppIconButton
+                    accessibilityHint={isTorchEnabled ? 'Turns the flashlight off' : 'Turns the flashlight on'}
+                    accessibilityLabel={isTorchEnabled ? 'Turn flash off' : 'Turn flash on'}
+                    icon={isTorchEnabled ? 'flash' : 'flash-outline'}
+                    onPress={() => setIsTorchEnabled((currentValue) => !currentValue)}
+                    size="compact"
+                    variant="ghost"
+                  />
+                ) : null}
                 <AppIconButton
-                  accessibilityHint={isTorchEnabled ? 'Turns the flashlight off' : 'Turns the flashlight on'}
-                  accessibilityLabel={isTorchEnabled ? 'Turn flash off' : 'Turn flash on'}
-                  icon={isTorchEnabled ? 'flash' : 'flash-outline'}
-                  onPress={() => setIsTorchEnabled((currentValue) => !currentValue)}
+                  accessibilityHint="Closes the camera preview"
+                  accessibilityLabel="Hide scanner"
+                  icon="close"
+                  onPress={onHideScanner}
                   size="compact"
                   variant="ghost"
                 />
-              ) : null}
-              <AppIconButton
-                accessibilityHint="Closes the camera preview"
-                accessibilityLabel="Hide scanner"
-                icon="close"
-                onPress={onHideScanner}
-                size="compact"
-                variant="ghost"
-              />
+              </View>
             </View>
-          </View>
-          {permissionGranted ? (
-            <ProofCodeCamera
-              key={cameraScannerKey}
-              barcodeTypes={activeBarcodeTypes}
-              enableTorch={isTorchEnabled}
-              onBarcodeScanned={isScannerEnabled ? onBarcodeScanned : undefined}
-              style={styles.camera}
-            />
-          ) : null}
-        </FlowPanel>
+            {permissionGranted ? (
+              <ProofCodeCamera
+                key={cameraScannerKey}
+                barcodeTypes={activeBarcodeTypes}
+                enableTorch={isTorchEnabled}
+                onBarcodeScanned={isScannerEnabled ? onBarcodeScanned : undefined}
+                style={styles.camera}
+              />
+            ) : null}
+          </FlowPanel>
+        </View>
       ) : null}
 
       <FlowPanel>
-        <FlowSectionLabel>SAVED CODE PREVIEW</FlowSectionLabel>
         {expectedQrPayload ? (
-          <View style={[styles.codePreview, { backgroundColor: colors.elevated, borderColor: colors.line }]}>
+          <View style={styles.codePreview}>
             <View style={styles.codePreviewHeader}>
-              <Text style={[styles.savedBadge, { backgroundColor: colors.successSurface, color: colors.success }]}>
-                {proofCodeVerifiedAt ? 'Tested' : selectedSavedCodePreset ? 'Saved code' : 'Saved'}
-              </Text>
+              <StatusPill
+                label={proofCodeVerifiedAt ? 'Tested' : selectedSavedCodePreset ? 'Saved code' : 'Saved'}
+                tone="success"
+              />
               <AppIconButton
                 accessibilityHint="Removes the linked proof code from this checkpoint"
                 accessibilityLabel="Clear saved code"
@@ -2746,8 +2762,7 @@ function LinkCodeStep({
             ) : null}
           </View>
         ) : (
-          <View style={[styles.emptyCodePreview, { borderColor: colors.line }]}>
-            <FlowIconBadge icon="qr-code-outline" tone="muted" />
+          <View style={styles.emptyCodePreview}>
             <Text style={[TextPresets.label, { color: colors.text }]}>No code linked yet</Text>
             <Text style={[TextPresets.body, styles.smallBody, { color: colors.textSoft }]}>
               Scan a code, choose a saved one, or make your own to print.
@@ -2774,53 +2789,57 @@ function LinkCodeStep({
 
       {expectedQrPayload.trim() ? (
         <View style={styles.testScanGroup}>
-          <FlowSectionLabel>OPTIONAL TEST SCAN</FlowSectionLabel>
-          <Pressable
-            accessibilityLabel={`Test Scan. Optionally verify this code matches. ${proofCodeVerifiedAt ? 'Matched' : 'Optional'}.`}
-            accessibilityRole="button"
-            onPress={onOpenTestScanner}
-            style={({ pressed }) => [styles.testScanRow, pressed && styles.pressed]}>
-            <Ionicons color={colors.primary} name="scan-outline" size={19} />
-            <View style={styles.testScanCopy}>
-              <Text style={[styles.testScanTitle, { color: colors.text }]}>Test Scan</Text>
-              <Text style={[styles.testScanDescription, { color: colors.textSoft }]}>
-                {proofCodeVerifiedAt ? 'Verified. This code matches.' : 'Optional — confirm the linked code still matches'}
-              </Text>
+          <FlowSectionLabel>Optional practice</FlowSectionLabel>
+          <FlowPanel tone="muted">
+            <View style={styles.testScanRow}>
+              <View style={styles.testScanCopy}>
+                <Text style={[styles.testScanTitle, { color: colors.text }]}>Walk to your code</Text>
+                <Text style={[styles.testScanDescription, { color: colors.textSoft }]}>
+                  {walking ? 'Start where you’ll hear the alarm. Walk to the code and scan it there.'
+                    : proofCodeVerifiedAt ? 'This code matched on this device.'
+                    : isMade ? 'Print your sticker and place it where the routine happens.'
+                    : 'Try reaching the linked code before the alarm starts.'}
+                </Text>
+              </View>
+              <StatusPill label={proofCodeVerifiedAt ? 'Matched' : 'Untested'} tone={proofCodeVerifiedAt ? 'success' : 'default'} />
             </View>
-            <StatusPill label={proofCodeVerifiedAt ? 'Matched' : 'Optional'} tone={proofCodeVerifiedAt ? 'success' : 'default'} />
-            <Ionicons color={colors.muted} name="chevron-forward" size={17} />
-          </Pressable>
+            {walking ? (
+              <>
+                <Text style={[TextPresets.body, styles.smallBody, { color: colors.textSoft }]}>
+                  This test won’t save a checkpoint or affect your streak.
+                </Text>
+                {shouldShowCameraFallback ? (
+                  <>
+                    <Text accessibilityRole="alert" style={[TextPresets.label, { color: colors.warning }]}>{cameraFallbackTitle}</Text>
+                    <AppButton label={cameraFallbackActionLabel} onPress={onCameraFallbackAction} size="compact" />
+                  </>
+                ) : !isScannerVisible ? (
+                  <AppButton label="Test scan" onPress={onOpenTestScanner} size="compact" />
+                ) : null}
+                <AppButton label="End practice" onPress={() => {
+                  setWalkingTo('');
+                  onEndPractice();
+                }} size="compact" variant="secondary" />
+              </>
+            ) : (
+              <AppButton label={proofCodeVerifiedAt ? 'Practice again' : 'Start practice walk'} onPress={() => setWalkingTo(expectedQrPayload)} size="compact" variant="secondary" />
+            )}
+          </FlowPanel>
           {error ? <Text style={[styles.errorText, { color: colors.danger }]}>{error}</Text> : null}
         </View>
       ) : null}
 
-      <FlowPanel style={styles.strictInfo} tone="muted">
-        <View style={styles.strictInfoIcon}>
-          <Ionicons color={colors.primary} name="shield-checkmark-outline" size={22} />
-        </View>
-        <View style={styles.strictInfoCopy}>
-          <Text style={[TextPresets.label, { color: colors.text }]}>Exact matching is required.</Text>
-          <Text style={[TextPresets.body, styles.smallBody, { color: colors.textSoft }]}>
-            The scanned code must match this code exactly to check in.
-          </Text>
-        </View>
-      </FlowPanel>
+      <Text style={[TextPresets.body, styles.smallBody, { color: colors.textSoft }]}>
+        The scanned code must match this code exactly to check in.
+      </Text>
 
-      {scannerMessage ? (
+      {scannerMessage && !shouldShowCameraFallback ? (
         <Text style={[TextPresets.body, styles.scannerMessage, { color: permissionGranted ? colors.textSoft : colors.danger }]}>
           {scannerMessage}
         </Text>
       ) : null}
 
-      {shouldShowCameraFallback ? (
-        <FlowPanel tone="warning">
-          <Text style={[TextPresets.label, { color: colors.text }]}>{cameraFallbackTitle}</Text>
-          <Text style={[TextPresets.body, styles.smallBody, { color: colors.textSoft }]}>
-            Camera access is required to scan a QR code or barcode for this checkpoint.
-          </Text>
-          <AppButton label={cameraFallbackActionLabel} onPress={onCameraFallbackAction} size="compact" variant="secondary" />
-        </FlowPanel>
-      ) : null}
+
     </>
   );
 }
@@ -2908,7 +2927,7 @@ function AccountabilityEditor({
         </FlowPanel>
       ) : sessionState.isProfileUnavailable ? (
         <FlowPanel tone="warning">
-          <Text style={[TextPresets.label, { color: colors.text }]}>Can&apos;t reach your circles</Text>
+          <Text style={[TextPresets.label, { color: colors.text }]}>Can’t reach your circles</Text>
           <Text style={[TextPresets.body, styles.smallBody, { color: colors.textSoft }]}>
             Check your connection. Private checkpoints still save normally.
           </Text>
@@ -2962,21 +2981,29 @@ function AccountabilityEditor({
             ))}
           </View>
 
-          <FlowSectionLabel>SHARE WITH CIRCLE</FlowSectionLabel>
-          <View style={styles.optionGrid}>
-            <OptionChip
-              description="Tell the circle when this is missed"
-              onPress={onShareMissesToggle}
-              selected={shareMisses}
-              title="Share misses"
-            />
-            <OptionChip
-              description="Tell the circle when this is cleared"
-              onPress={onShareSuccessesToggle}
-              selected={shareSuccesses}
-              title="Share clears"
-            />
-          </View>
+          {selectedCircleId && circles.some(circle => circle.id === selectedCircleId) ? (
+            <CircleOutcomeChoices
+              key={selectedCircleId}
+              circleId={selectedCircleId}
+              colors={colors}
+              misses={shareMisses}
+              clears={shareSuccesses}>
+              <View style={styles.optionGrid}>
+                <OptionChip
+                  description="Tell the circle when this is missed"
+                  onPress={onShareMissesToggle}
+                  selected={shareMisses}
+                  title="Share misses"
+                />
+                <OptionChip
+                  description="Tell the circle when this is cleared"
+                  onPress={onShareSuccessesToggle}
+                  selected={shareSuccesses}
+                  title="Share clears"
+                />
+              </View>
+            </CircleOutcomeChoices>
+          ) : null}
         </>
       ) : null}
     </View>
@@ -3022,8 +3049,8 @@ function ChecklistEditor({
           {items.map((item, index) => (
             <View
               key={item.id}
-              style={[styles.checklistEditorRow, { backgroundColor: colors.elevated, borderColor: colors.line }]}>
-              <Ionicons color={colors.muted} name="ellipse-outline" size={18} />
+              style={[styles.checklistEditorRow, { borderBottomColor: colors.line }]}>
+              <Plot size={14} status="upcoming" />
               <Text numberOfLines={1} style={[styles.checklistEditorLabel, { color: colors.text }]}>
                 {item.label}
               </Text>
@@ -3050,7 +3077,7 @@ function ChecklistEditor({
 
       {!isFull && availableSuggestions.length > 0 ? (
         <>
-          <Text style={[styles.editorLabel, { color: colors.textSoft }]}>SUGGESTIONS</Text>
+          <Text style={[styles.editorLabel, { color: colors.textSoft }]}>Suggestions</Text>
           <View style={styles.checklistSuggestionRow}>
             {availableSuggestions.map((suggestion) => (
               <Pressable
@@ -3062,10 +3089,10 @@ function ChecklistEditor({
                 }}
                 style={({ pressed }) => [
                   styles.checklistSuggestion,
-                  { backgroundColor: colors.elevated, borderColor: colors.line },
+                  { backgroundColor: colors.card },
                   pressed && styles.pressed,
                 ]}>
-                <Ionicons color={colors.primary} name="add" size={15} />
+                <Ionicons color={colors.accent} name="add" size={16} />
                 <Text style={[styles.checklistSuggestionText, { color: colors.text }]}>{suggestion}</Text>
               </Pressable>
             ))}
@@ -3103,58 +3130,78 @@ function ChecklistEditor({
 }
 
 function CreateFieldRow({
+  scrollRef,
   children,
   description,
   expanded,
-  icon,
   onPress,
   title,
   value,
 }: {
+  scrollRef?: React.RefObject<ScrollView | null>;
   children?: React.ReactNode;
   description: string;
   expanded: boolean;
-  icon: keyof typeof Ionicons.glyphMap;
   onPress: () => void;
   title: string;
   value: string;
 }) {
   const colors = getAppColors(useColorScheme());
+  const largeText = useWindowDimensions().fontScale >= 1.3;
   const hasEditor = Boolean(children);
+  const row = useRef<View>(null);
+  const wasExpanded = useRef(expanded);
+  useEffect(() => {
+    const opening = expanded && !wasExpanded.current;
+    wasExpanded.current = expanded;
+    if (!opening || !hasEditor) return;
+    // Measure once the earlier section has collapsed and the new one has its full height.
+    const timer = setTimeout(() => {
+      const scroll = scrollRef?.current;
+      // React Native exposes the native content view on ScrollView at runtime.
+      const parent = (scroll as (ScrollView & { getInnerViewRef?: () => View | null }) | null)?.getInnerViewRef?.();
+      if (parent) row.current?.measureLayout(parent, (_, y) => {
+        scroll?.scrollTo({ y: Math.max(0, y - 12), animated: false });
+      });
+    }, disclosureOpenTiming.duration);
+    return () => clearTimeout(timer);
+  }, [expanded, hasEditor, scrollRef]);
 
   return (
-    <View
+    <View ref={row}
       style={[
         styles.fieldCard,
         {
-          borderBottomColor: expanded && hasEditor ? colors.primary : colors.line,
+          borderBottomColor: colors.line,
         },
       ]}>
       <Pressable
         accessibilityRole="button"
+        accessibilityLabel={`${title}. ${description}. ${value}`}
         accessibilityState={{ expanded: hasEditor ? expanded : undefined }}
         onPress={() => {
           Keyboard.dismiss();
           haptics.selection();
           onPress();
         }}
-        style={({ pressed }) => [styles.fieldHeader, pressed && styles.disclosurePressed]}>
-        <View
-          style={[
-            styles.fieldIconBadge,
-            { backgroundColor: expanded && hasEditor ? colors.primarySurface : colors.panelMuted },
-          ]}>
-          <Ionicons color={colors.primary} name={icon} size={22} />
-        </View>
-        <View style={styles.fieldCopy}>
+        style={({ pressed }) => [styles.fieldHeader, largeText && styles.fieldHeaderStacked, pressed && styles.disclosurePressed]}>
+        <View style={[styles.fieldCopy, largeText && styles.fieldCopyStacked]}>
           <Text style={[styles.fieldTitle, { color: colors.text }]}>{title}</Text>
-          <Text style={[styles.fieldDescription, { color: colors.textSoft }]}>{description}</Text>
+          {expanded || !hasEditor ? (
+            <Text style={[styles.fieldDescription, { color: colors.textSoft }]}>{description}</Text>
+          ) : null}
         </View>
-        <View style={[styles.fieldValuePill, { backgroundColor: colors.panelMuted }]}>
-          <Text numberOfLines={1} style={[styles.fieldValue, { color: colors.text }]}>
+        {!expanded ? (
+          <Text
+            numberOfLines={largeText ? undefined : 1}
+            style={[
+              styles.fieldValue,
+              largeText && styles.fieldValueStacked,
+              { color: value === 'Optional' ? colors.muted : colors.textSoft },
+            ]}>
             {value}
           </Text>
-        </View>
+        ) : null}
         {hasEditor ? (
           <DisclosureChevron color={colors.muted} expanded={expanded} pointsForwardWhenClosed size={18} />
         ) : (
@@ -3163,9 +3210,7 @@ function CreateFieldRow({
       </Pressable>
       {hasEditor ? (
         <DisclosureContent expanded={expanded}>
-          <View style={[styles.fieldDivider, { backgroundColor: colors.line }]} />
           <View style={styles.fieldEditor}>
-            <Text style={[styles.fieldEditorEyebrow, { color: colors.primary }]}>{title}</Text>
             {children}
           </View>
         </DisclosureContent>
@@ -3191,27 +3236,18 @@ function MoreOptionsDisclosure({
     <View style={styles.moreOptionsBlock}>
       <Pressable
         accessibilityRole="button"
+        accessibilityLabel={`More options. ${subtitle}`}
         accessibilityState={{ expanded }}
         onPress={() => {
           haptics.selection();
           onToggle();
         }}
-        style={({ pressed }) => [
-          styles.moreOptionsButton,
-          {
-            backgroundColor: expanded ? colors.panel : colors.panelMuted,
-            borderColor: expanded ? colors.primary : colors.line,
-          },
-          pressed && styles.disclosurePressed,
-        ]}>
-        <View style={[styles.fieldIconBadge, { backgroundColor: expanded ? colors.primarySurface : colors.elevated }]}>
-          <Ionicons color={expanded ? colors.primary : colors.textSoft} name="options-outline" size={20} />
-        </View>
+        style={({ pressed }) => [styles.moreOptionsButton, { borderBottomColor: colors.line }, pressed && styles.disclosurePressed]}>
         <View style={styles.moreOptionsCopy}>
           <Text style={[styles.moreOptionsTitle, { color: colors.text }]}>More options</Text>
           <Text style={[styles.moreOptionsDescription, { color: colors.textSoft }]}>{subtitle}</Text>
         </View>
-        <DisclosureChevron color={colors.muted} expanded={expanded} size={20} />
+        <DisclosureChevron color={colors.muted} expanded={expanded} size={18} />
       </Pressable>
       <DisclosureContent expanded={expanded}>{children}</DisclosureContent>
     </View>
@@ -3348,14 +3384,13 @@ function OptionChip({
       style={({ pressed }) => [
         styles.optionChip,
         {
-          backgroundColor: selected ? colors.primarySurface : colors.elevated,
-          borderColor: selected ? colors.primary : colors.line,
+          backgroundColor: selected ? colors.primary : colors.card,
         },
         style,
         pressed && styles.pressed,
       ]}>
-      <Text style={[styles.optionChipTitle, { color: selected ? colors.primary : colors.text }]}>{title}</Text>
-      {description ? <Text style={[styles.optionChipDescription, { color: colors.textSoft }]}>{description}</Text> : null}
+      <Text style={[styles.optionChipTitle, { color: selected ? colors.primaryText : colors.text }]}>{title}</Text>
+      {description ? <Text style={[styles.optionChipDescription, { color: selected ? colors.primaryText : colors.textSoft }]}>{description}</Text> : null}
     </Pressable>
   );
 }
@@ -3375,156 +3410,50 @@ function LinkModeTile({
 
   return (
     <Pressable
+      accessibilityLabel={label}
       accessibilityRole="button"
       accessibilityState={{ selected }}
       onPress={() => {
         haptics.selection();
         onPress();
       }}
-      style={({ pressed }) => [
-        styles.linkModeTile,
-        {
-          backgroundColor: selected ? colors.primarySurface : colors.elevated,
-          borderColor: selected ? colors.primary : colors.line,
-        },
-        pressed && styles.pressed,
-      ]}>
-      <Ionicons color={selected ? colors.primary : colors.text} name={glyph} size={27} />
-      <Text style={[styles.linkModeLabel, { color: selected ? colors.primary : colors.text }]}>{label}</Text>
+      style={({ pressed }) => [styles.linkModeRow, { borderBottomColor: colors.line }, pressed && styles.pressed]}>
+      <Ionicons color={colors.text} name={glyph} size={22} />
+      <Text style={[styles.linkModeLabel, { color: colors.text, fontWeight: selected ? '600' : '500' }]}>{label}</Text>
+      {selected ? <Plot size={16} status="cleared" /> : null}
     </Pressable>
   );
 }
 
-function CreateStepProgressBar({
+/** One index per step, filled as each is done. The same mark the dial uses. */
+function CreateStepProgress({
+  current,
   label,
-  progress,
-  reduceMotion,
   stageName,
+  total,
 }: {
+  current: number;
   label: string;
-  progress: number;
-  reduceMotion: boolean;
   stageName: string;
+  total: number;
 }) {
   const colors = getAppColors(useColorScheme());
-  const clampedTarget = Math.max(0.05, Math.min(1, progress));
-  const fillProgress = useSharedValue(clampedTarget);
-  const trackWidth = useSharedValue(0);
-
-  useEffect(() => {
-    fillProgress.set(reduceMotion ? clampedTarget : withSpring(clampedTarget, swipeSpring));
-  }, [clampedTarget, fillProgress, reduceMotion]);
-
-  const handleTrackLayout = useCallback(
-    (event: LayoutChangeEvent) => {
-      trackWidth.set(event.nativeEvent.layout.width);
-    },
-    [trackWidth]
-  );
-
-  const fillStyle = useAnimatedStyle(() => {
-    const fraction = Math.max(0.02, Math.min(1, fillProgress.get()));
-    const width = trackWidth.get();
-    const direction = I18nManager.isRTL ? 1 : -1;
-    return {
-      opacity: width > 0 ? 1 : 0,
-      transform: [
-        { translateX: (direction * (1 - fraction) * width) / 2 },
-        { scaleX: fraction },
-      ],
-    };
-  });
 
   return (
     <View
-      accessibilityLabel={`${label}. ${stageName}`}
+      accessible
+      accessibilityLabel={`Step ${current} of ${total}. ${label}. ${stageName}`}
       accessibilityRole="progressbar"
-      accessibilityValue={{ min: 0, max: 100, now: Math.round(clampedTarget * 100) }}
-      style={styles.stepProgressContainer}>
-      <View style={styles.stepProgressHeader}>
-        <Text style={[styles.stepProgressLabel, { color: colors.primary }]}>{label}</Text>
-        <Text numberOfLines={1} style={[styles.stepProgressStage, { color: colors.textSoft }]}>
-          {stageName}
-        </Text>
+      accessibilityValue={{ min: 1, max: total, now: current }}
+      style={styles.stepProgress}>
+      <View style={styles.stepProgressMarks}>
+        {Array.from({ length: total }, (_, index) => (
+          <Plot key={index} size={16} status={index < current ? 'cleared' : 'upcoming'} />
+        ))}
       </View>
-      <View
-        onLayout={handleTrackLayout}
-        style={[
-          styles.stepProgressTrack,
-          { backgroundColor: colors.panelMuted, borderColor: colors.line },
-        ]}>
-        <Animated.View style={[styles.stepProgressFill, fillStyle]}>
-          <LinearGradient
-            colors={[colors.primaryStrong, colors.primary]}
-            end={{ x: 1, y: 0.5 }}
-            start={{ x: 0, y: 0.5 }}
-            style={StyleSheet.absoluteFill}
-          />
-        </Animated.View>
-      </View>
+      <Text style={[styles.stepProgressLabel, { color: colors.text }]}>{label}</Text>
+      <Text style={[styles.stepProgressStage, { color: colors.textSoft }]}>{stageName}</Text>
     </View>
-  );
-}
-
-function CheckpointPreviewPill({
-  icon,
-  ready,
-  reduceMotion,
-  summary,
-}: {
-  icon: keyof typeof Ionicons.glyphMap;
-  ready: boolean;
-  reduceMotion: boolean;
-  summary: string;
-}) {
-  const colors = getAppColors(useColorScheme());
-  const pulse = useSharedValue(1);
-  const previousSummaryRef = useRef(summary);
-
-  useEffect(() => {
-    if (previousSummaryRef.current === summary) {
-      return;
-    }
-
-    previousSummaryRef.current = summary;
-
-    if (reduceMotion) {
-      pulse.set(1);
-      return;
-    }
-
-    pulse.set(
-      withSequence(
-        withTiming(1.016, { duration: 90 }),
-        withTiming(1, settleTiming)
-      )
-    );
-  }, [pulse, reduceMotion, summary]);
-
-  const pulseStyle = useAnimatedStyle(() => ({
-    transform: [{ scale: pulse.get() }],
-  }));
-
-  return (
-    <Animated.View
-      accessibilityLabel={`Checkpoint preview: ${summary}`}
-      accessibilityLiveRegion="polite"
-      style={[styles.previewPill, pulseStyle]}>
-      <GlassMaterial material="control" radius={Radius.pill} tone={ready ? 'default' : 'muted'} />
-      <View
-        style={[
-          styles.previewDot,
-          {
-            backgroundColor: ready ? colors.success : colors.primary,
-            borderColor: withAlpha(ready ? colors.success : colors.primary, '38'),
-          },
-        ]}
-      />
-      <Text numberOfLines={1} style={[styles.previewSummaryText, { color: colors.text }]}>
-        {summary}
-      </Text>
-      <Ionicons color={colors.textSoft} name={icon} size={15} />
-    </Animated.View>
   );
 }
 
@@ -3533,23 +3462,12 @@ const styles = StyleSheet.create({
     flex: 1,
   },
   screenContent: {
-    gap: Spacing.md,
-    paddingHorizontal: Spacing.lg,
-    paddingTop: Spacing.xs,
-  },
-  modeRow: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    gap: Spacing.sm,
-  },
-  formPanel: {
-    backgroundColor: 'transparent',
-    borderColor: 'transparent',
-    gap: 7,
-    padding: 0,
+    gap: Spacing.xl,
+    paddingHorizontal: Gutter,
+    paddingTop: Spacing.sm,
   },
   detailsLayout: {
-    gap: Spacing.md,
+    gap: Spacing.xl,
   },
   disclosureClip: {
     overflow: 'hidden',
@@ -3564,42 +3482,23 @@ const styles = StyleSheet.create({
   },
   nameSection: {
     gap: Spacing.sm,
-    paddingHorizontal: Spacing.xs,
-    paddingTop: Spacing.sm,
-  },
-  nameInput: {
-    fontSize: 18,
-    lineHeight: 24,
-    minHeight: 58,
-  },
-  corePanel: {
-    borderRadius: Radius.lg,
-    overflow: 'hidden',
-    paddingHorizontal: Spacing.sm,
-  },
-  optionalPanel: {
-    borderRadius: Radius.lg,
-    overflow: 'hidden',
-    paddingHorizontal: Spacing.sm,
   },
   editorLabel: {
     ...TextPresets.eyebrow,
-    fontSize: 12,
-    letterSpacing: 0.6,
-    lineHeight: 16,
+    fontSize: 14,
+    lineHeight: 19,
   },
   moreOptionsBlock: {
     gap: 0,
+    marginTop: -Spacing.xl,
   },
   moreOptionsButton: {
     alignItems: 'center',
-    borderRadius: Radius.md,
-    borderWidth: 1,
+    borderBottomWidth: StyleSheet.hairlineWidth,
     flexDirection: 'row',
     gap: Spacing.md,
-    minHeight: 76,
-    paddingHorizontal: 14,
-    paddingVertical: 14,
+    minHeight: 72,
+    paddingVertical: Spacing.md,
   },
   moreOptionsCopy: {
     flex: 1,
@@ -3608,13 +3507,15 @@ const styles = StyleSheet.create({
   },
   moreOptionsTitle: {
     ...TextPresets.label,
-    fontSize: 16,
-    lineHeight: 21,
+    fontSize: 17,
+    fontWeight: '500',
+    letterSpacing: -0.2,
+    lineHeight: 23,
   },
   moreOptionsDescription: {
     ...TextPresets.body,
-    fontSize: 13,
-    lineHeight: 18,
+    fontSize: 15,
+    lineHeight: 20,
   },
   firstUseCaseLayout: {
     gap: Spacing.lg,
@@ -3622,28 +3523,19 @@ const styles = StyleSheet.create({
   },
   firstUseCaseIntro: {
     ...TextPresets.body,
-    fontSize: 14,
-    lineHeight: 21,
-    paddingHorizontal: Spacing.xs,
+    fontSize: 17,
+    lineHeight: 24,
   },
   firstUseCaseList: {
-    paddingHorizontal: Spacing.md,
+    borderTopWidth: StyleSheet.hairlineWidth,
   },
   firstUseCaseCard: {
     alignItems: 'center',
     borderBottomWidth: StyleSheet.hairlineWidth,
     flexDirection: 'row',
-    gap: Spacing.md,
+    gap: Spacing.lg,
     minHeight: 88,
-    paddingHorizontal: Spacing.md,
-    paddingVertical: Spacing.md,
-  },
-  firstUseCaseIcon: {
-    alignItems: 'center',
-    borderRadius: Radius.sm,
-    height: 44,
-    justifyContent: 'center',
-    width: 44,
+    paddingVertical: Spacing.lg,
   },
   firstUseCaseCopy: {
     flex: 1,
@@ -3652,43 +3544,29 @@ const styles = StyleSheet.create({
   },
   firstUseCaseTitle: {
     ...TextPresets.label,
-    fontSize: 16,
-    lineHeight: 21,
+    fontSize: 18,
+    letterSpacing: -0.3,
+    lineHeight: 24,
   },
   firstUseCaseDescription: {
     ...TextPresets.body,
-    fontSize: 12,
-    lineHeight: 17,
-  },
-  firstUseCaseNote: {
-    alignItems: 'flex-start',
-    borderRadius: Radius.md,
-    borderWidth: 1,
-    flexDirection: 'row',
-    gap: Spacing.sm,
-    paddingHorizontal: Spacing.md,
-    paddingVertical: Spacing.md,
+    fontSize: 15,
+    lineHeight: 20,
   },
   firstUseCaseNoteText: {
     ...TextPresets.body,
-    flex: 1,
-    fontSize: 12,
-    lineHeight: 17,
+    fontSize: 14,
+    lineHeight: 20,
   },
   guidedBanner: {
-    alignItems: 'flex-start',
+    borderCurve: 'continuous',
     borderRadius: Radius.md,
-    borderWidth: 1,
-    flexDirection: 'row',
-    gap: Spacing.sm,
-    paddingHorizontal: Spacing.md,
-    paddingVertical: Spacing.md,
+    padding: Spacing.lg,
   },
   guidedBannerText: {
     ...TextPresets.body,
-    flex: 1,
-    fontSize: 14,
-    lineHeight: 20,
+    fontSize: 15,
+    lineHeight: 21,
   },
   fieldCard: {
     borderBottomWidth: StyleSheet.hairlineWidth,
@@ -3697,17 +3575,15 @@ const styles = StyleSheet.create({
   fieldHeader: {
     alignItems: 'center',
     flexDirection: 'row',
-    gap: 12,
-    minHeight: 76,
-    paddingHorizontal: 14,
-    paddingVertical: 14,
+    gap: Spacing.md,
+    minHeight: 60,
+    paddingVertical: Spacing.md,
   },
-  fieldIconBadge: {
-    alignItems: 'center',
-    borderRadius: 12,
-    height: 40,
-    justifyContent: 'center',
-    width: 40,
+  fieldHeaderStacked: {
+    flexWrap: 'wrap',
+  },
+  fieldCopyStacked: {
+    flexBasis: '100%',
   },
   fieldCopy: {
     flex: 1,
@@ -3717,42 +3593,34 @@ const styles = StyleSheet.create({
   fieldTitle: {
     ...TextPresets.label,
     flexShrink: 1,
-    fontSize: 16,
-    lineHeight: 21,
+    fontSize: 17,
+    fontWeight: '500',
+    letterSpacing: -0.2,
+    lineHeight: 23,
   },
   fieldDescription: {
     ...TextPresets.body,
     flexShrink: 1,
-    fontSize: 13,
-    lineHeight: 18,
-  },
-  fieldValuePill: {
-    borderRadius: Radius.pill,
-    maxWidth: 132,
-    paddingHorizontal: 10,
-    paddingVertical: 6,
+    fontSize: 15,
+    lineHeight: 20,
   },
   fieldValue: {
-    ...TextPresets.label,
-    ...ClockType,
-    fontSize: 13,
-    lineHeight: 17,
+    ...TabularType,
+    flexShrink: 1,
+    fontSize: 17,
+    lineHeight: 23,
+    maxWidth: '56%',
+    textAlign: 'right',
   },
-  fieldDivider: {
-    height: StyleSheet.hairlineWidth,
-    marginLeft: 66,
+  fieldValueStacked: {
+    flex: 1,
+    maxWidth: '100%',
+    textAlign: 'left',
   },
   fieldEditor: {
     gap: Spacing.md,
-    paddingBottom: 16,
-    paddingHorizontal: 16,
-    paddingTop: 12,
-  },
-  fieldEditorEyebrow: {
-    ...TextPresets.eyebrow,
-    fontSize: 12,
-    letterSpacing: 0.7,
-    lineHeight: 16,
+    paddingBottom: Spacing.xl,
+    paddingTop: Spacing.xs,
   },
   optionGrid: {
     flexDirection: 'row',
@@ -3760,19 +3628,15 @@ const styles = StyleSheet.create({
     gap: Spacing.sm,
   },
   completionCaution: {
-    alignItems: 'flex-start',
-    borderRadius: 12,
-    borderWidth: 1,
-    flexDirection: 'row',
-    gap: Spacing.sm,
-    marginTop: Spacing.sm,
-    padding: Spacing.sm,
+    borderCurve: 'continuous',
+    borderRadius: Radius.md,
+    padding: Spacing.md,
   },
   completionCautionText: {
     ...TextPresets.body,
     flex: 1,
-    fontSize: 12,
-    lineHeight: 17,
+    fontSize: 14,
+    lineHeight: 19,
   },
   checklistEditor: {
     gap: Spacing.sm,
@@ -3782,18 +3646,15 @@ const styles = StyleSheet.create({
   },
   checklistEditorRow: {
     alignItems: 'center',
-    borderRadius: 12,
-    borderWidth: 1,
+    borderBottomWidth: StyleSheet.hairlineWidth,
     flexDirection: 'row',
-    gap: Spacing.sm,
-    minHeight: 48,
-    paddingLeft: Spacing.sm,
-    paddingRight: Spacing.xs,
+    gap: Spacing.md,
+    minHeight: 52,
   },
   checklistEditorLabel: {
     ...TextPresets.body,
     flex: 1,
-    fontSize: 15,
+    fontSize: 16,
     fontWeight: '600',
   },
   checklistSuggestionRow: {
@@ -3803,17 +3664,16 @@ const styles = StyleSheet.create({
   },
   checklistSuggestion: {
     alignItems: 'center',
-    borderRadius: Radius.pill,
-    borderWidth: 1,
+    borderRadius: Radius.md,
     flexDirection: 'row',
     gap: 4,
-    minHeight: 36,
-    paddingHorizontal: 12,
+    minHeight: 44,
+    paddingHorizontal: 14,
   },
   checklistSuggestionText: {
-    fontFamily: Fonts.rounded,
-    fontSize: 13,
-    fontWeight: '700',
+    fontFamily: Fonts.sans,
+    fontSize: 15,
+    fontWeight: '500',
   },
   checklistAddRow: {
     alignItems: 'flex-end',
@@ -3824,14 +3684,15 @@ const styles = StyleSheet.create({
     flex: 1,
   },
   optionChip: {
-    borderRadius: 12,
-    borderWidth: 1,
+    borderCurve: 'continuous',
+    borderRadius: Radius.md,
     flexBasis: 108,
     flexGrow: 1,
     gap: 2,
-    minHeight: 54,
-    paddingHorizontal: Spacing.md,
-    paddingVertical: Spacing.sm,
+    justifyContent: 'center',
+    minHeight: 52,
+    paddingHorizontal: Spacing.md + 2,
+    paddingVertical: Spacing.md,
   },
   repeatOptionChip: {
     // Two per row keeps the four repeat options in a tidy 2×2 grid.
@@ -3845,55 +3706,33 @@ const styles = StyleSheet.create({
   weekdayToggle: {
     alignItems: 'center',
     aspectRatio: 1,
-    borderRadius: 999,
-    borderWidth: 1,
+    borderCurve: 'continuous',
+    borderRadius: Radius.sm,
     flex: 1,
     justifyContent: 'center',
     maxWidth: 46,
   },
   weekdayToggleText: {
     ...TextPresets.label,
-    fontSize: 15,
-    lineHeight: 20,
+    fontSize: 16,
+    lineHeight: 21,
   },
   optionChipTitle: {
     ...TextPresets.label,
-    fontSize: 15,
-    lineHeight: 20,
+    fontSize: 16,
+    lineHeight: 21,
   },
   optionChipDescription: {
     ...TextPresets.body,
-    fontSize: 12,
-    lineHeight: 16,
-  },
-  pickerPanel: {
-    borderRadius: 10,
-    gap: Spacing.sm,
-    overflow: 'hidden',
-    padding: Spacing.md,
+    fontSize: 14,
+    lineHeight: 19,
   },
   timeButton: {
     alignItems: 'center',
-    borderRadius: Radius.md,
-    borderWidth: 1,
     flexDirection: 'row',
     gap: Spacing.md,
     justifyContent: 'space-between',
-    minHeight: 60,
-    paddingHorizontal: Spacing.lg,
-    paddingVertical: Spacing.sm,
-  },
-  timeButtonValue: {
-    ...ClockType,
-    fontSize: 30,
-    fontWeight: '800',
-    letterSpacing: -0.6,
-    lineHeight: 38,
-  },
-  timeButtonAction: {
-    ...TextPresets.label,
-    fontSize: 14,
-    lineHeight: 18,
+    minHeight: 96,
   },
   accountabilityEditor: {
     gap: Spacing.md,
@@ -3901,27 +3740,23 @@ const styles = StyleSheet.create({
   circlePickerList: {
     gap: Spacing.sm,
   },
-  scanModeGrid: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    gap: 8,
-  },
-  linkModeTile: {
-    alignItems: 'center',
-    borderRadius: 10,
-    borderWidth: 1,
-    flexBasis: '47%',
-    flexGrow: 1,
-    gap: 7,
-    justifyContent: 'center',
-    minHeight: 84,
-    padding: 8,
-  },
   linkModeLabel: {
     ...TextPresets.label,
-    fontSize: 12,
-    lineHeight: 15,
-    textAlign: 'center',
+    flex: 1,
+    fontSize: 17,
+    letterSpacing: -0.2,
+    lineHeight: 23,
+  },
+  linkModeList: {
+    borderTopWidth: StyleSheet.hairlineWidth,
+  },
+  linkModeRow: {
+    alignItems: 'center',
+    borderBottomWidth: StyleSheet.hairlineWidth,
+    flexDirection: 'row',
+    gap: Spacing.lg,
+    minHeight: 60,
+    paddingVertical: Spacing.md,
   },
   scannerPanel: {
     gap: Spacing.md,
@@ -3949,10 +3784,7 @@ const styles = StyleSheet.create({
   },
   codePreview: {
     alignItems: 'center',
-    borderRadius: 10,
-    borderWidth: 1,
-    gap: 7,
-    padding: 10,
+    gap: Spacing.sm,
   },
   codePreviewHeader: {
     alignItems: 'center',
@@ -3960,19 +3792,8 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     justifyContent: 'space-between',
   },
-  savedBadge: {
-    ...TextPresets.eyebrow,
-    borderRadius: Radius.pill,
-    overflow: 'hidden',
-    paddingHorizontal: 8,
-    paddingVertical: 4,
-  },
   emptyCodePreview: {
-    alignItems: 'center',
-    borderRadius: 10,
-    borderWidth: 1,
-    gap: Spacing.sm,
-    padding: Spacing.lg,
+    gap: Spacing.xs,
   },
   stickerLabel: {
     textAlign: 'center',
@@ -3992,27 +3813,23 @@ const styles = StyleSheet.create({
     width: 96,
   },
   codeId: {
-    fontFamily: Fonts.rounded,
-    fontSize: 14,
-    fontWeight: '700',
-    lineHeight: 18,
+    fontFamily: Fonts.sans,
+    fontSize: 15,
+    fontWeight: '600',
+    lineHeight: 20,
   },
   codeTimestamp: {
     ...TextPresets.body,
-    fontSize: 11,
-    lineHeight: 15,
+    fontSize: 14,
+    lineHeight: 19,
   },
   testScanGroup: {
     gap: 7,
   },
   testScanRow: {
     alignItems: 'center',
-    borderRadius: 12,
     flexDirection: 'row',
-    gap: 10,
-    minHeight: 56,
-    paddingHorizontal: 2,
-    paddingVertical: 8,
+    gap: Spacing.md,
   },
   testScanCopy: {
     flex: 1,
@@ -4022,143 +3839,98 @@ const styles = StyleSheet.create({
   testScanTitle: {
     ...TextPresets.label,
     flexShrink: 1,
-    fontSize: 13,
-    lineHeight: 17,
+    fontSize: 17,
+    lineHeight: 22,
   },
   testScanDescription: {
     ...TextPresets.body,
     flexShrink: 1,
-    fontSize: 10,
-    lineHeight: 14,
-  },
-  strictInfo: {
-    alignItems: 'flex-start',
-    flexDirection: 'row',
-    gap: 10,
-  },
-  strictInfoIcon: {
-    paddingTop: 2,
-  },
-  strictInfoCopy: {
-    flex: 1,
-    gap: 2,
+    fontSize: 14,
+    lineHeight: 19,
   },
   smallBody: {
-    fontSize: 12,
-    lineHeight: 17,
+    fontSize: 15,
+    lineHeight: 21,
   },
   scannerMessage: {
-    fontSize: 13,
+    fontSize: 14,
     lineHeight: 19,
   },
   errorText: {
     ...TextPresets.body,
-    fontSize: 12,
-    lineHeight: 16,
+    fontSize: 14,
+    lineHeight: 19,
     textAlign: 'center',
   },
   scheduleErrorBanner: {
-    alignItems: 'center',
-    borderRadius: 12,
-    borderWidth: 1,
-    flexDirection: 'row',
-    gap: Spacing.sm,
-    paddingHorizontal: Spacing.md,
-    paddingVertical: Spacing.sm,
+    borderCurve: 'continuous',
+    borderRadius: Radius.md,
+    padding: Spacing.md,
   },
   scheduleErrorText: {
-    flex: 1,
+    fontSize: 15,
+    lineHeight: 20,
     textAlign: 'left',
   },
   pressed: {
-    opacity: 0.86,
-    transform: [{ scale: 0.99 }],
+    opacity: 0.6,
   },
   bottomFooter: {
-    gap: 8,
-  },
-  stepProgressContainer: {
-    gap: 6,
-    paddingHorizontal: Spacing.xs,
-  },
-  stepProgressHeader: {
-    alignItems: 'center',
-    flexDirection: 'row',
-    gap: Spacing.sm,
-    justifyContent: 'space-between',
+    gap: Spacing.md,
   },
   stepProgressLabel: {
-    ...TextPresets.eyebrow,
-    ...ClockType,
-    fontSize: 11,
-    letterSpacing: 0.6,
-    lineHeight: 14,
+    ...TextPresets.label,
+    fontSize: 15,
+    lineHeight: 20,
+  },
+  stepProgress: {
+    alignItems: 'center',
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: Spacing.sm,
+  },
+  stepProgressMarks: {
+    flexDirection: 'row',
+    gap: 5,
+    marginRight: Spacing.xs,
   },
   stepProgressStage: {
     ...TextPresets.body,
     flexShrink: 1,
-    fontSize: 12,
-    lineHeight: 16,
-  },
-  stepProgressTrack: {
-    borderRadius: Radius.pill,
-    borderWidth: StyleSheet.hairlineWidth,
-    height: 5,
-    overflow: 'hidden',
-    width: '100%',
-  },
-  stepProgressFill: {
-    borderRadius: Radius.pill,
-    height: '100%',
-    overflow: 'hidden',
-    width: '100%',
+    fontSize: 15,
+    lineHeight: 20,
+    marginLeft: 'auto',
   },
   quickTimeScroll: {
-    marginHorizontal: -Spacing.xs,
+    flexGrow: 0,
+    marginHorizontal: -Gutter,
   },
   quickTimeRow: {
-    alignItems: 'center',
-    gap: 6,
-    paddingHorizontal: Spacing.xs,
-    paddingVertical: 2,
+    gap: Spacing.xl,
+    paddingHorizontal: Gutter,
   },
-  quickTimeChip: {
-    alignItems: 'center',
-    borderRadius: Radius.pill,
-    borderWidth: 1,
+  quickTime: {
     justifyContent: 'center',
-    minHeight: 34,
-    paddingHorizontal: 12,
-    paddingVertical: 6,
+    minHeight: 44,
   },
-  quickTimeChipLabel: {
-    ...ClockType,
-    fontSize: 13,
-    fontWeight: '700',
-    lineHeight: 16,
+  quickTimeLabel: {
+    ...TabularType,
+    fontSize: 16,
+    lineHeight: 21,
   },
-  previewPill: {
-    alignItems: 'center',
-    borderRadius: Radius.pill,
-    flexDirection: 'row',
-    gap: Spacing.sm,
-    minHeight: 38,
-    paddingHorizontal: 14,
-    paddingVertical: 8,
+  quickTimeIndex: {
+    borderRadius: 1,
+    bottom: 2,
+    height: 3,
+    left: 0,
+    position: 'absolute',
+    width: 14,
   },
-  previewDot: {
-    borderRadius: Radius.pill,
-    borderWidth: 2,
-    height: 9,
-    width: 9,
+  timeSection: {
+    gap: Spacing.xs,
   },
-  previewSummaryText: {
-    ...TextPresets.label,
-    ...ClockType,
-    flex: 1,
-    fontSize: 12,
-    lineHeight: 16,
-    minWidth: 0,
+  fieldList: {
+    borderTopWidth: StyleSheet.hairlineWidth,
   },
   footerHelper: {
     alignItems: 'center',
@@ -4168,8 +3940,9 @@ const styles = StyleSheet.create({
   },
   footerHelperText: {
     ...TextPresets.body,
-    fontSize: 11,
-    lineHeight: 15,
+    fontSize: 14,
+    lineHeight: 19,
     textAlign: 'center',
+    flexShrink: 1,
   },
 });

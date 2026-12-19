@@ -1,13 +1,14 @@
 import { useFocusEffect, useLocalSearchParams } from 'expo-router';
 import { useCallback, useState } from 'react';
-import { StyleSheet, Switch } from 'react-native';
+import { StyleSheet, Switch, Text, View } from 'react-native';
 
 import { AppButton } from '@/components/ui/app-button';
 import { AppScreen } from '@/components/ui/app-screen';
-import { FlowListRow, FlowPanel, FlowSectionLabel, FlowTopBar } from '@/components/ui/flow-primitives';
+import { PersonDisc, getInitials } from '@/components/ui/circle-table';
+import { FlowListRow, FlowTopBar } from '@/components/ui/flow-primitives';
 import { LoadingBlock } from '@/components/ui/loading-block';
 import { StateCard } from '@/components/ui/state-card';
-import { Spacing, getAppColors } from '@/constants/theme';
+import { Spacing, TabularType, TextPresets, getAppColors, Gutter } from '@/constants/theme';
 import { useColorScheme } from '@/hooks/use-color-scheme';
 import { useGoBack } from '@/hooks/use-go-back';
 import { hydrateAlarmRuntimeForCurrentUser } from '@/lib/alarms';
@@ -85,7 +86,7 @@ export default function CircleSettingsScreen() {
     } catch (error) {
       setCircle(circle);
       void alert({
-        title: 'Unable to change alerts',
+        title: 'Couldn’t change alerts',
         description: getErrorMessage(error, 'Try again in a moment.'),
         tone: 'warning',
       });
@@ -115,7 +116,7 @@ export default function CircleSettingsScreen() {
     } catch (error) {
       haptics.error();
       void alert({
-        title: 'Unable to remove them',
+        title: 'Couldn’t remove them',
         description: getErrorMessage(error, 'Try again in a moment.'),
         tone: 'warning',
       });
@@ -153,7 +154,7 @@ export default function CircleSettingsScreen() {
       haptics.error();
       setIsBusy(false);
       void alert({
-        title: 'Unable to leave',
+        title: 'Couldn’t leave',
         description: getErrorMessage(error, 'Try again in a moment.'),
         tone: 'warning',
       });
@@ -190,8 +191,9 @@ export default function CircleSettingsScreen() {
         />
       ) : (
         <>
-          <FlowPanel>
+          <View style={[styles.list, { borderBottomColor: colors.line }]}>
             <FlowListRow
+              grouped
               description="Misses, cheers and nudges from this circle"
               title="Alerts"
               trailing={
@@ -200,43 +202,50 @@ export default function CircleSettingsScreen() {
                   onValueChange={(enabled) => {
                     void handleMuteChange(enabled);
                   }}
-                  trackColor={{ false: colors.border, true: colors.primary }}
+                  trackColor={{ false: colors.track, true: colors.switchOn }}
                   value={circle.notificationsEnabled}
                 />
               }
             />
-          </FlowPanel>
+          </View>
 
-          <FlowPanel>
-            <FlowSectionLabel>
+          <View style={styles.members}>
+            <Text accessibilityRole="header" style={[styles.sectionTitle, { color: colors.text }]}>
               {members.length} {members.length === 1 ? 'member' : 'members'}
-            </FlowSectionLabel>
-            {members.map((member) => (
-              <FlowListRow
-                description={member.handle ? `@${member.handle}` : undefined}
-                key={member.id}
-                statusLabel={member.role === 'owner' ? 'Owner' : undefined}
-                title={member.isMe ? `${member.displayName} (you)` : member.displayName}
-                trailing={
-                  circle.myRole === 'owner' && !member.isMe ? (
-                    <AppButton
-                      disabled={isBusy}
-                      label="Remove"
-                      onPress={() => {
-                        void handleRemove(member);
-                      }}
-                      size="compact"
-                      variant="ghost"
-                    />
-                  ) : undefined
-                }
-              />
-            ))}
-          </FlowPanel>
+            </Text>
+            <View style={[styles.list, { borderBottomColor: colors.line }]}>
+              {members.map((member) => (
+                <FlowListRow
+                  description={
+                    [member.handle ? `@${member.handle}` : null, member.role === 'owner' ? 'Owner' : null]
+                      .filter(Boolean)
+                      .join(' · ') || undefined
+                  }
+                  grouped
+                  key={member.id}
+                  leading={<PersonDisc initials={getInitials(member.displayName)} size={44} status="quiet" />}
+                  title={member.isMe ? `${member.displayName} (you)` : member.displayName}
+                  trailing={
+                    circle.myRole === 'owner' && !member.isMe ? (
+                      <AppButton
+                        accessibilityLabel={`Remove ${member.displayName}`}
+                        disabled={isBusy}
+                        label="Remove"
+                        onPress={() => {
+                          void handleRemove(member);
+                        }}
+                        size="compact"
+                        variant="ghost"
+                      />
+                    ) : undefined
+                  }
+                />
+              ))}
+            </View>
+          </View>
 
           <AppButton
             disabled={isBusy}
-            icon="exit-outline"
             label="Leave circle"
             onPress={() => {
               void handleLeave();
@@ -251,6 +260,19 @@ export default function CircleSettingsScreen() {
 
 const styles = StyleSheet.create({
   content: {
-    gap: Spacing.lg,
+    gap: Spacing.xl,
+    paddingHorizontal: Gutter,
+  },
+  list: {
+    borderBottomWidth: StyleSheet.hairlineWidth,
+  },
+  members: {
+    gap: Spacing.md,
+  },
+  sectionTitle: {
+    ...TextPresets.title,
+    ...TabularType,
+    fontSize: 20,
+    lineHeight: 26,
   },
 });

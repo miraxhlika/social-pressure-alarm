@@ -1,10 +1,8 @@
-import { Ionicons } from '@expo/vector-icons';
 import { useEffect, useState } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 
 import { AppButton } from '@/components/ui/app-button';
-import { FlowSectionLabel } from '@/components/ui/flow-primitives';
-import { GlassSurface } from '@/components/ui/glass-surface';
+import { Plot } from '@/components/ui/plot';
 import { Radius, Spacing, TextPresets, getAppColors } from '@/constants/theme';
 import { useColorScheme } from '@/hooks/use-color-scheme';
 import { formatAlarmTime } from '@/lib/alarms';
@@ -117,8 +115,8 @@ export function MissReasonCard({
     } catch (error) {
       haptics.error();
       void alert({
-        title: 'Unable to save',
-        description: error instanceof Error ? error.message : 'Please try again.',
+        title: 'Couldn’t save that',
+        description: error instanceof Error ? error.message : 'Try again in a moment.',
         tone: 'warning',
       });
     } finally {
@@ -143,9 +141,9 @@ export function MissReasonCard({
   };
 
   return (
-    <GlassSurface style={styles.card}>
+    <View style={styles.card}>
       <View style={styles.heading}>
-        <FlowSectionLabel>WHAT GOT IN THE WAY?</FlowSectionLabel>
+        <Text accessibilityRole="header" style={[styles.title, { color: colors.text }]}>What got in the way?</Text>
         <Text style={[styles.body, { color: colors.textSoft }]}>Optional. It stays on this phone.</Text>
       </View>
       <View style={styles.reasons}>
@@ -161,13 +159,10 @@ export function MissReasonCard({
               onPress={() => handleSelect(reason)}
               style={({ pressed }) => [
                 styles.reason,
-                {
-                  backgroundColor: isSelected ? colors.primarySurface : colors.elevated,
-                  borderColor: isSelected ? colors.primary : colors.line,
-                },
+                { backgroundColor: isSelected ? colors.primary : colors.card },
                 pressed && styles.pressed,
               ]}>
-              <Text style={[styles.reasonLabel, { color: isSelected ? colors.primary : colors.text }]}>
+              <Text style={[styles.reasonLabel, { color: isSelected ? colors.primaryText : colors.text }]}>
                 {REASON_LABELS[reason]}
               </Text>
             </Pressable>
@@ -177,7 +172,7 @@ export function MissReasonCard({
       {suggestion && copy && selected ? (
         <View
           accessibilityLiveRegion="polite"
-          style={[styles.suggestion, { backgroundColor: colors.panelMuted }]}>
+          style={[styles.suggestion, { backgroundColor: colors.card }]}>
           <Text style={[styles.suggestionTitle, { color: colors.text }]}>{copy.title}</Text>
           <Text style={[styles.body, { color: colors.textSoft }]}>
             {`This checkpoint ${REASON_IN_SENTENCE[selected]} more than once. ${copy.detail}`}
@@ -201,26 +196,30 @@ export function MissReasonCard({
       ) : null}
       {doneMessage ? (
         <View accessibilityLiveRegion="polite" style={styles.done}>
-          <Ionicons color={colors.success} name="checkmark-circle" size={18} />
-          <Text style={[styles.reasonLabel, styles.doneLabel, { color: colors.success }]}>{doneMessage}</Text>
+          <Plot size={18} status="cleared" />
+          <Text style={[styles.reasonLabel, styles.doneLabel, { color: colors.text }]}>{doneMessage}</Text>
         </View>
       ) : null}
-    </GlassSurface>
+    </View>
   );
 }
 
 const styles = StyleSheet.create({
   card: {
     gap: Spacing.md,
-    padding: Spacing.lg,
   },
   heading: {
     gap: 2,
   },
+  title: {
+    ...TextPresets.title,
+    fontSize: 20,
+    lineHeight: 26,
+  },
   body: {
     ...TextPresets.body,
-    fontSize: 12,
-    lineHeight: 16,
+    fontSize: 15,
+    lineHeight: 20,
   },
   reasons: {
     flexDirection: 'row',
@@ -228,8 +227,8 @@ const styles = StyleSheet.create({
     gap: 8,
   },
   reason: {
-    borderRadius: Radius.pill,
-    borderWidth: 1,
+    borderCurve: 'continuous',
+    borderRadius: Radius.md,
     justifyContent: 'center',
     minHeight: 44,
     paddingHorizontal: 14,
@@ -237,18 +236,19 @@ const styles = StyleSheet.create({
   },
   reasonLabel: {
     ...TextPresets.label,
-    fontSize: 13,
-    lineHeight: 17,
+    fontSize: 16,
+    lineHeight: 21,
   },
   suggestion: {
-    borderRadius: Radius.md,
+    borderCurve: 'continuous',
+    borderRadius: Radius.lg,
     gap: 6,
-    padding: 14,
+    padding: Spacing.lg,
   },
   suggestionTitle: {
     ...TextPresets.label,
-    fontSize: 15,
-    lineHeight: 20,
+    fontSize: 16,
+    lineHeight: 21,
   },
   suggestionActions: {
     flexDirection: 'row',
@@ -265,6 +265,6 @@ const styles = StyleSheet.create({
     flex: 1,
   },
   pressed: {
-    opacity: 0.86,
+    opacity: 0.6,
   },
 });

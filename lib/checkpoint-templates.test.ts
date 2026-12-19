@@ -28,50 +28,50 @@ function makeSource(overrides: Partial<CheckpointNotificationCopySource> = {}): 
 Deno.test('scan reminders send people to the saved place', () => {
   assertEquals(
     getCheckpointNotificationCopy(makeSource()).body,
-    'Open the app, stand up, get to Bathroom sink, and scan within 10 min.'
+    'Get out of bed and scan the QR code at Bathroom sink. You have 10 min.'
   );
   assertEquals(
     getCheckpointNotificationCopy(makeSource(), 300).body,
-    'Open the app, get to Bathroom sink, and scan now.'
+    'Scan the QR code at Bathroom sink now. Snoozing does not count.'
   );
   assertEquals(
     getCheckpointReadinessNotificationCopy(makeSource()).body,
-    'Keep Bathroom sink ready tonight so the wake-up proof is clean in the morning.'
+    'You’ll scan the QR code at Bathroom sink. Make sure it’s in place tonight.'
   );
 });
 
 Deno.test('a checkpoint without its own place names the code instead', () => {
-  const expected = 'Open the app, stand up, get to your “Wake up” code, and scan within 10 min.';
+  const expected = 'Get out of bed and scan your “Wake up” QR code. You have 10 min.';
 
   // Setup saves the name as the place when the field is left empty.
   assertEquals(getCheckpointNotificationCopy(makeSource({ placeObject: ' wake up ' })).body, expected);
   assertEquals(getCheckpointNotificationCopy(makeSource({ placeObject: undefined })).body, expected);
 });
 
-Deno.test('custom checkpoints keep their name in the title', () => {
+Deno.test('checkpoints keep their name in the title', () => {
   const source = makeSource({ useCaseType: 'custom', label: 'Vitamins', placeObject: 'Kitchen shelf' });
 
   assertEquals(getCheckpointNotificationCopy(source), {
-    title: 'Checkpoint live: Vitamins',
-    body: 'Get to Kitchen shelf and scan within 10 min.',
+    title: 'Time to check in: Vitamins',
+    body: 'Go and scan the QR code at Kitchen shelf. You have 10 min.',
   });
   assertEquals(getCheckpointNotificationCopy({ ...source, proofCodeType: 'barcode' }, 120), {
     title: '2 min left: Vitamins',
-    body: 'Reach Kitchen shelf and scan the saved barcode now.',
+    body: 'Scan the barcode at Kitchen shelf now. Snoozing does not count.',
   });
 });
 
 Deno.test('live copy names the place and the kind of code', () => {
   assertEquals(
     getCheckpointLiveCopy(makeSource()).description,
-    'Stand up, get all the way to Bathroom sink, and scan the saved QR code.'
+    'Get out of bed and scan the QR code at Bathroom sink.'
   );
 
   const barcode = getCheckpointLiveCopy(makeSource({ proofCodeType: 'barcode' }));
-  assertEquals(barcode.description, 'Stand up, get all the way to Bathroom sink, and scan the saved barcode.');
+  assertEquals(barcode.description, 'Get out of bed and scan the barcode at Bathroom sink.');
   assertEquals(
     barcode.permissionDescription,
-    'Allow camera access so you can scan the barcode for Bathroom sink and prove you are out of bed.'
+    'You need the camera to scan the barcode at Bathroom sink. Without it, this checkpoint can’t be cleared.'
   );
 });
 
@@ -79,7 +79,7 @@ Deno.test('older checkpoints without a code type are recognised by their payload
   const copy = getCheckpointLiveCopy(
     makeSource({ proofCodeType: undefined, expectedQrPayload: '5901234123457' })
   );
-  assertEquals(copy.description, 'Stand up, get all the way to Bathroom sink, and scan the saved barcode.');
+  assertEquals(copy.description, 'Get out of bed and scan the barcode at Bathroom sink.');
 });
 
 Deno.test('only wake-ups suggest scanning first', () => {

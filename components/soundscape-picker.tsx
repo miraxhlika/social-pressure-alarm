@@ -10,6 +10,7 @@ import Animated, {
   withTiming,
 } from 'react-native-reanimated';
 
+import { Plot } from '@/components/ui/plot';
 import { Spacing, TextPresets, getAppColors } from '@/constants/theme';
 import { useColorScheme } from '@/hooks/use-color-scheme';
 import { haptics } from '@/lib/haptics';
@@ -25,7 +26,7 @@ type SoundscapePickerProps = {
   /** `undefined` selects the inherit row when `inheritFrom` is provided. */
   value: NotificationSoundId | undefined;
   onChange: (value: NotificationSoundId | undefined) => void;
-  /** Shows a first "Use my Soundscape" row that inherits this global tone. */
+  /** Shows a first "Same as the rest" row that inherits this global tone. */
   inheritFrom?: NotificationSoundId;
   /** Explains the automatic Crisp Beacon follow-up when urgency reminders are on. */
   showUrgencyHint?: boolean;
@@ -62,8 +63,8 @@ export function SoundscapePicker({ inheritFrom, onChange, showUrgencyHint = fals
             key: 'inherit',
             value: undefined,
             previewSoundId: inheritFrom,
-            label: 'Use my Soundscape',
-            description: `${getNotificationSoundOption(inheritFrom).label}, from Account settings.`,
+            label: 'Same as the rest',
+            description: `${getNotificationSoundOption(inheritFrom).label}, from Settings.`,
             previewDurationMs: getNotificationSoundOption(inheritFrom).previewDurationMs,
           },
         ]
@@ -104,13 +105,7 @@ export function SoundscapePicker({ inheritFrom, onChange, showUrgencyHint = fals
         return (
           <View
             key={row.key}
-            style={[
-              styles.row,
-              {
-                backgroundColor: selected ? colors.primarySurface : colors.elevated,
-                borderColor: selected ? colors.primary : colors.line,
-              },
-            ]}>
+            style={[styles.row, { borderTopColor: colors.line }]}>
             <Pressable
               accessibilityLabel={`${row.label}. ${row.description}`}
               accessibilityRole="radio"
@@ -121,16 +116,9 @@ export function SoundscapePicker({ inheritFrom, onChange, showUrgencyHint = fals
                 void preview(row);
               }}
               style={({ pressed }) => [styles.selectArea, pressed && styles.pressed]}>
-              <View
-                style={[
-                  styles.radio,
-                  { borderColor: selected ? colors.primary : colors.line },
-                  selected && { backgroundColor: colors.primary },
-                ]}>
-                {selected ? <Ionicons color={colors.primaryText} name="checkmark" size={13} /> : null}
-              </View>
+              <Plot size={18} status={selected ? 'cleared' : 'idle'} />
               <View style={styles.copy}>
-                <Text style={[styles.label, { color: selected ? colors.primary : colors.text }]}>{row.label}</Text>
+                <Text style={[styles.label, { color: colors.text, fontWeight: selected ? '600' : '400' }]}>{row.label}</Text>
                 <Text style={[styles.description, { color: colors.textSoft }]}>{row.description}</Text>
               </View>
             </Pressable>
@@ -149,12 +137,8 @@ export function SoundscapePicker({ inheritFrom, onChange, showUrgencyHint = fals
                   }
                   void preview(row);
                 }}
-                style={({ pressed }) => [
-                  styles.previewButton,
-                  { backgroundColor: isPlaying ? colors.primary : colors.primarySurface },
-                  pressed && styles.pressed,
-                ]}>
-                <PreviewIndicator color={isPlaying ? colors.primaryText : colors.primary} playing={isPlaying} />
+                style={({ pressed }) => [styles.previewButton, pressed && styles.pressed]}>
+                <PreviewIndicator color={isPlaying ? colors.accent : colors.textSoft} playing={isPlaying} />
               </Pressable>
             ) : null}
           </View>
@@ -162,7 +146,7 @@ export function SoundscapePicker({ inheritFrom, onChange, showUrgencyHint = fals
       })}
       {showUrgencyHint ? (
         <Text style={[styles.hint, { color: colors.muted }]}>
-          Urgency follow-ups use Crisp Beacon whenever a custom tone is on.
+          The last call always uses Crisp Beacon, unless your sound is the default.
         </Text>
       ) : null}
     </View>
@@ -177,7 +161,7 @@ function PreviewIndicator({ color, playing }: { color: string; playing: boolean 
   useEffect(() => {
     if (playing && !reduceMotion) {
       scale.set(
-        withRepeat(withSequence(withTiming(1.14, { duration: 420 }), withTiming(1, { duration: 420 })), -1, false)
+        withRepeat(withSequence(withTiming(1.08, { duration: 420 }), withTiming(1, { duration: 420 })), -1, false)
       );
     } else {
       cancelAnimation(scale);
@@ -189,69 +173,57 @@ function PreviewIndicator({ color, playing }: { color: string; playing: boolean 
 
   return (
     <Animated.View style={animatedStyle}>
-      <Ionicons color={color} name={playing ? 'volume-high' : 'play'} size={16} />
+      <Ionicons color={color} name={playing ? 'volume-high' : 'play'} size={20} />
     </Animated.View>
   );
 }
 
 const styles = StyleSheet.create({
   list: {
-    gap: Spacing.sm,
+    gap: 0,
   },
   row: {
     alignItems: 'center',
-    borderRadius: 12,
-    borderWidth: 1,
+    borderTopWidth: StyleSheet.hairlineWidth,
     flexDirection: 'row',
     gap: Spacing.sm,
-    minHeight: 58,
-    paddingRight: Spacing.md,
+    minHeight: 62,
   },
   selectArea: {
     alignItems: 'center',
     flex: 1,
     flexDirection: 'row',
-    gap: Spacing.md,
-    paddingLeft: Spacing.md,
-    paddingVertical: Spacing.sm,
-  },
-  radio: {
-    alignItems: 'center',
-    borderRadius: 999,
-    borderWidth: 1.5,
-    height: 22,
-    justifyContent: 'center',
-    width: 22,
+    gap: Spacing.lg,
+    paddingVertical: Spacing.md,
   },
   copy: {
     flex: 1,
-    gap: 2,
+    gap: 1,
   },
   label: {
     ...TextPresets.label,
-    fontSize: 15,
-    lineHeight: 20,
+    fontSize: 17,
+    letterSpacing: -0.2,
+    lineHeight: 22,
   },
   description: {
     ...TextPresets.body,
-    fontSize: 12,
-    lineHeight: 16,
+    fontSize: 15,
+    lineHeight: 20,
   },
   previewButton: {
-    alignItems: 'center',
-    borderRadius: 999,
-    height: 34,
+    alignItems: 'flex-end',
+    height: 44,
     justifyContent: 'center',
-    width: 34,
+    width: 44,
   },
   hint: {
     ...TextPresets.body,
-    fontSize: 12,
-    lineHeight: 16,
-    paddingHorizontal: Spacing.xs,
+    fontSize: 14,
+    lineHeight: 19,
+    paddingTop: Spacing.md,
   },
   pressed: {
-    opacity: 0.86,
-    transform: [{ scale: 0.99 }],
+    opacity: 0.6,
   },
 });

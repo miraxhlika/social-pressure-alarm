@@ -1,9 +1,8 @@
 import Animated, { useAnimatedStyle, useSharedValue, withTiming } from 'react-native-reanimated';
 import { pressInTiming, settleTiming } from '@/constants/motion';
 import { useMaterialPreferences } from '@/providers/material-preferences';
-import { GlassMaterial } from '@/components/ui/glass-surface';
 import { Ionicons } from '@expo/vector-icons';
-import { Pressable, StyleProp, StyleSheet, Text, TextStyle, ViewStyle } from 'react-native';
+import { GestureResponderEvent, Pressable, StyleProp, StyleSheet, Text, TextStyle, ViewStyle } from 'react-native';
 
 import { Fonts, getAppColors, Radius, Spacing, TextPresets } from '@/constants/theme';
 import { useColorScheme } from '@/hooks/use-color-scheme';
@@ -11,13 +10,15 @@ import { haptics } from '@/lib/haptics';
 
 const AnimatedPressable = Animated.createAnimatedComponent(Pressable);
 
-type AppButtonVariant = 'primary' | 'tonal' | 'secondary' | 'ghost' | 'danger';
+/** `signal` is the lit button. Use it only for checking in while the window is open. */
+type AppButtonVariant = 'primary' | 'signal' | 'tonal' | 'secondary' | 'ghost' | 'danger';
 type AppButtonSize = 'default' | 'compact';
 
 type AppButtonProps = {
+  accessibilityLabel?: string;
   label: string;
   icon?: keyof typeof Ionicons.glyphMap;
-  onPress: () => void;
+  onPress: (event: GestureResponderEvent) => void;
   variant?: AppButtonVariant;
   size?: AppButtonSize;
   disabled?: boolean;
@@ -26,62 +27,24 @@ type AppButtonProps = {
   textStyle?: StyleProp<TextStyle>;
 };
 
-function getVariantStyles(variant: AppButtonVariant, colors: ReturnType<typeof getAppColors>) {
+function getVariantColors(variant: AppButtonVariant, colors: ReturnType<typeof getAppColors>) {
   switch (variant) {
+    case 'signal':
+      return { fill: colors.signal, label: colors.signalText };
     case 'tonal':
-      return {
-        container: {
-          backgroundColor: 'transparent',
-          borderColor: colors.ring,
-        },
-        label: {
-          color: colors.primary,
-        },
-      };
     case 'secondary':
-      return {
-        container: {
-          backgroundColor: 'transparent',
-          borderColor: colors.line,
-        },
-        label: {
-          color: colors.text,
-        },
-      };
+      return { fill: colors.primarySurface, label: colors.text };
     case 'ghost':
-      return {
-        container: {
-          backgroundColor: 'transparent',
-          borderColor: colors.line,
-        },
-        label: {
-          color: colors.textSoft,
-        },
-      };
+      return { fill: 'transparent', label: colors.textSoft };
     case 'danger':
-      return {
-        container: {
-          backgroundColor: colors.dangerSurface,
-          borderColor: colors.danger,
-        },
-        label: {
-          color: colors.danger,
-        },
-      };
+      return { fill: colors.dangerSurface, label: colors.danger };
     default:
-      return {
-        container: {
-          backgroundColor: colors.primary,
-          borderColor: colors.primaryStrong,
-        },
-        label: {
-          color: colors.primaryText,
-        },
-      };
+      return { fill: colors.primary, label: colors.primaryText };
   }
 }
 
 export function AppButton({
+  accessibilityLabel,
   label,
   icon,
   onPress,
@@ -93,26 +56,30 @@ export function AppButton({
   textStyle,
 }: AppButtonProps) {
   const colors = getAppColors(useColorScheme());
-  const variantStyles = getVariantStyles(variant, colors);
+  const palette = getVariantColors(variant, colors);
 
   const { reduceMotion } = useMaterialPreferences();
   const pressure = useSharedValue(0);
   const feedback = useAnimatedStyle(() => ({
-    opacity: disabled ? 0.45 : 1 - pressure.get() * 0.12,
-    transform: [{ scale: reduceMotion || disabled ? 1 : 1 - pressure.get() * 0.016 }],
+    opacity: disabled ? 0.4 : 1 - pressure.get() * 0.1,
+    // A key travels down, it does not shrink away.
+    transform: [
+      { translateY: reduceMotion || disabled ? 0 : pressure.get() * 1 },
+      { scale: reduceMotion || disabled ? 1 : 1 - pressure.get() * 0.012 },
+    ],
   }));
 
   return (
     <AnimatedPressable
       android_ripple={{ color: colors.ring }}
-      accessibilityLabel={label}
+      accessibilityLabel={accessibilityLabel ?? label}
       accessibilityRole="button"
       accessibilityState={{ disabled }}
       disabled={disabled}
       onPress={onPress}
       onPressIn={() => {
         if (haptic && !disabled) {
-          if (variant === 'primary' || variant === 'danger') {
+          if (variant === 'primary' || variant === 'signal' || variant === 'danger') {
             haptics.tap();
           } else {
             haptics.selection();
@@ -124,21 +91,18 @@ export function AppButton({
       style={[
         styles.base,
         size === 'compact' ? styles.compact : null,
-        variantStyles.container,
+        { backgroundColor: palette.fill },
         style,
         feedback,
       ]}>
-      {variant === 'tonal' || variant === 'secondary' ? (
-        <GlassMaterial material="control" radius={size === 'compact' ? Radius.md : Radius.lg} tone={variant === 'tonal' ? 'primary' : 'default'} />
-      ) : null}
       {icon ? (
         <Ionicons
-          color={variantStyles.label.color}
+          color={palette.label}
           name={icon}
-          size={size === 'compact' ? 17 : 19}
+          size={size === 'compact' ? 16 : 18}
         />
       ) : null}
-      <Text style={[styles.label, size === 'compact' ? styles.compactLabel : null, variantStyles.label, textStyle]}>
+      <Text style={[styles.label, size === 'compact' ? styles.compactLabel : null, { color: palette.label }, textStyle]}>
         {label}
       </Text>
     </AnimatedPressable>
@@ -148,33 +112,35 @@ export function AppButton({
 const styles = StyleSheet.create({
   base: {
     alignItems: 'center',
+    borderCurve: 'continuous',
     borderRadius: Radius.lg,
-    borderWidth: 1,
     flexDirection: 'row',
     gap: Spacing.sm,
     flexShrink: 1,
     justifyContent: 'center',
-    minHeight: 52,
+    minHeight: 54,
     minWidth: 0,
     paddingHorizontal: Spacing.xl,
     paddingVertical: 14,
   },
   compact: {
     borderRadius: Radius.md,
-    minHeight: 42,
+    minHeight: 44,
     paddingHorizontal: Spacing.lg,
     paddingVertical: 10,
   },
   label: {
     ...TextPresets.label,
     flexShrink: 1,
-    fontFamily: Fonts.rounded,
-    fontSize: 14,
-    fontWeight: '700',
-    letterSpacing: 0.12,
+    fontFamily: Fonts.sans,
+    fontSize: 17,
+    fontWeight: '600',
+    letterSpacing: -0.2,
+    lineHeight: 22,
     textAlign: 'center',
   },
   compactLabel: {
-    fontSize: 13,
+    fontSize: 15,
+    lineHeight: 20,
   },
 });

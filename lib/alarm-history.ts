@@ -1,5 +1,10 @@
 import type { FailureHistoryEntry, SuccessHistoryEntry } from '../types/alarm';
 
+/** A retry has taken over recovery. Its own miss, if any, is a separate occurrence. */
+export function hasRetried(entry: FailureHistoryEntry) {
+  return Boolean(entry.retryScheduledFor);
+}
+
 function getOccurrenceTimestamp(scheduledFor: string | undefined, resolvedAt: string) {
   if (scheduledFor && !Number.isNaN(new Date(scheduledFor).getTime())) {
     return scheduledFor;
