@@ -1,11 +1,11 @@
+import { useScreenCovered } from '@/providers/app-dialog-provider';
+import { useIsFocused } from '@react-navigation/native';
 import { useKeyboardVisible } from '@/hooks/use-keyboard-visible';
-import { GlassBackdrop } from '@/components/ui/glass-surface';
-import { LinearGradient } from 'expo-linear-gradient';
 import { PropsWithChildren, ReactNode, RefObject } from 'react';
-import { KeyboardAvoidingView, Platform, ScrollView, ScrollViewProps, StyleProp, StyleSheet, View, ViewStyle } from 'react-native';
+import { KeyboardAvoidingView, useWindowDimensions, Platform, ScrollView, ScrollViewProps, StyleProp, StyleSheet, View, ViewStyle } from 'react-native';
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 
-import { Dock, Spacing, getAppColors, withAlpha } from '@/constants/theme';
+import { Dock, Gutter, Spacing, getAppColors } from '@/constants/theme';
 import { useColorScheme } from '@/hooks/use-color-scheme';
 
 type AppScreenProps = PropsWithChildren<{
@@ -32,6 +32,12 @@ export function AppScreen({
 }: AppScreenProps) {
   const colors = getAppColors(useColorScheme());
   const insets = useSafeAreaInsets();
+  const focused = useIsFocused();
+  const covered = useScreenCovered();
+  const hidden = !focused || covered;
+  const { fontScale } = useWindowDimensions();
+  // Keep long instructions in document order when a fixed footer would obscure the form.
+  const inlineFooter = scroll && fontScale >= 1.3;
   // Scrolling screens without a footer let content run under the home indicator, so the list
   // never ends at a hard edge. iOS insets the scroll content automatically; Android needs padding.
   const extendsUnderBottomInset = scroll && !footer;
@@ -43,6 +49,7 @@ export function AppScreen({
 
   const content = scroll ? (
     <ScrollView
+      key={fontScale}
       contentContainerStyle={[
         styles.content,
         contentStyle,
@@ -56,6 +63,7 @@ export function AppScreen({
       style={[styles.flex, scrollStyle]}
       {...restScrollProps}>
       {children}
+      {inlineFooter ? footer : null}
     </ScrollView>
   ) : (
     <View style={[styles.content, styles.staticContent, contentStyle]}>{children}</View>
@@ -63,21 +71,15 @@ export function AppScreen({
 
   return (
     <SafeAreaView
+      accessibilityElementsHidden={hidden}
+      importantForAccessibility={hidden ? 'no-hide-descendants' : 'auto'}
       edges={extendsUnderBottomInset ? ['top', 'left', 'right'] : undefined}
       style={[styles.safeArea, { backgroundColor: colors.canvas }, style]}>
-      <GlassBackdrop />
-      <KeyboardAvoidingView behavior={Platform.OS === 'ios' && keyboardAware ? 'padding' : undefined}
+      <KeyboardAvoidingView keyboardVerticalOffset={keyboardAware ? insets.top : 0} behavior={Platform.OS === 'ios' && keyboardAware ? 'padding' : undefined}
         style={[styles.flex, { marginBottom: footer ? dockSpace : 0 }]}>
         {content}
-        {footer ? (
-          <View style={styles.footer}>
-            {scroll ? (
-              <LinearGradient
-                colors={[withAlpha(colors.canvas, '00'), colors.canvas]}
-                pointerEvents="none"
-                style={styles.footerFade}
-              />
-            ) : null}
+        {footer && !inlineFooter ? (
+          <View style={[styles.footer, { backgroundColor: colors.canvas, borderTopColor: colors.border }, keyboardAware && keyboardVisible && { paddingBottom: Spacing.sm }]}>
             {footer}
           </View>
         ) : null}
@@ -94,30 +96,25 @@ const styles = StyleSheet.create({
     flex: 1,
   },
   content: {
+    flexGrow: 1,
     width: '100%',
     maxWidth: 720,
     alignSelf: 'center',
     gap: Spacing.xl,
-    paddingHorizontal: Spacing.xl,
+    paddingHorizontal: Gutter,
     paddingTop: Spacing.lg,
     paddingBottom: Spacing.xxxl,
   },
   staticContent: {
     flex: 1,
   },
-  footerFade: {
-    height: Spacing.xl,
-    left: 0,
-    position: 'absolute',
-    right: 0,
-    top: -Spacing.xl,
-  },
   footer: {
+    borderTopWidth: StyleSheet.hairlineWidth,
     width: '100%',
     maxWidth: 720,
     alignSelf: 'center',
-    paddingTop: Spacing.sm,
-    paddingHorizontal: Spacing.xl,
+    paddingTop: Spacing.md,
+    paddingHorizontal: Gutter,
     paddingBottom: Spacing.lg,
   },
 });

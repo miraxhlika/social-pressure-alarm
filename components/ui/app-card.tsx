@@ -1,7 +1,7 @@
 import { PropsWithChildren } from 'react';
 import { StyleProp, StyleSheet, ViewStyle } from 'react-native';
 
-import { SurfaceTone, Radius, Shadows, Spacing } from '@/constants/theme';
+import { SurfaceTone, Radius, Spacing } from '@/constants/theme';
 import { GlassSurface } from '@/components/ui/glass-surface';
 
 type AppCardVariant = 'default' | 'hero' | 'inline';
@@ -14,7 +14,7 @@ type AppCardProps = PropsWithChildren<{
   elevated?: boolean;
 }>;
 
-export function AppCard({ children, tone = 'default', variant = 'default', style, padded = true, elevated = false }: AppCardProps) {
+export function AppCard({ children, tone = 'default', variant = 'default', style, padded = true }: AppCardProps) {
   return (
     <GlassSurface tone={tone}
       style={[
@@ -23,7 +23,6 @@ export function AppCard({ children, tone = 'default', variant = 'default', style
         variant === 'inline' && styles.inline,
         padded && styles.padded,
         padded && variant === 'inline' && styles.paddedInline,
-        elevated && variant === 'hero' ? Shadows.hero : elevated ? Shadows.card : null,
         style,
       ]}>
       {children}

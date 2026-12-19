@@ -12,6 +12,7 @@ import {
   updateAlarm,
 } from '@/lib/alarms';
 import { advanceRecurringOccurrence, createNextOccurrenceDate, getRepeatRule } from '@/lib/alarm-schedule';
+import { todayDialFrame } from '@/lib/today-dial';
 import { trackAnalyticsEvent } from '@/lib/analytics';
 import { getExactAlarmAccessState } from '@/lib/exact-alarm-access';
 import { isLiveActivitySupported, syncCheckpointLiveActivity } from '@/lib/live-activity';
@@ -164,6 +165,7 @@ export function useAlarmRuntime() {
             }
           : {
               alarmId,
+              dial: todayDialFrame(alarmId),
             },
       });
     };

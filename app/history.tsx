@@ -1,7 +1,7 @@
 import { Ionicons } from '@expo/vector-icons';
 import { useFocusEffect, useRouter } from 'expo-router';
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { I18nManager, Pressable, Share, StyleSheet, Text, View } from 'react-native';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Pressable, Share, StyleSheet, Text, View } from 'react-native';
 import Animated, {
   cancelAnimation,
   useAnimatedStyle,
@@ -13,18 +13,13 @@ import Animated, {
 
 import { AppScreen } from '@/components/ui/app-screen';
 import { EmptyState } from '@/components/ui/empty-state';
-import {
-  FlowIconBadge,
-  FlowPanel,
-  FlowTopBar,
-} from '@/components/ui/flow-primitives';
-import {
-  FlowProgressBar,
-} from '@/components/ui/flow-visuals';
-import { GlassSurface } from '@/components/ui/glass-surface';
+import { ClockText } from '@/components/ui/clock-text';
+import { FlowListRow, FlowTopBar } from '@/components/ui/flow-primitives';
 import { LoadingBlock } from '@/components/ui/loading-block';
-import { chartBarSpring, dockSpring, settleTiming } from '@/constants/motion';
-import { ClockType, Fonts, Radius, Spacing, TextPresets, getAppColors } from '@/constants/theme';
+import { Plot } from '@/components/ui/plot';
+import { ReadingRow } from '@/components/ui/reading-row';
+import { chartBarSpring, settleTiming } from '@/constants/motion';
+import { Radius, Spacing, TabularType, TextPresets, getAppColors, Gutter } from '@/constants/theme';
 import { useColorScheme } from '@/hooks/use-color-scheme';
 import {
   getCountedMisses,
@@ -36,7 +31,7 @@ import { haptics } from '@/lib/haptics';
 import { getHeadlineStreak } from '@/lib/checkpoint-streak';
 import { getPeriodReliability, PeriodReliability, ProgressPeriod, UseCaseReliability } from '@/lib/progress';
 import { useMaterialPreferences } from '@/providers/material-preferences';
-import { AlarmStore, UseCaseType } from '@/types/alarm';
+import { AlarmStore } from '@/types/alarm';
 import { useGoBack } from '@/hooks/use-go-back';
 
 type AnalyticPeriod = 'thisWeek' | 'lastWeek' | 'thisMonth';
@@ -53,12 +48,16 @@ type PeriodStats = {
   missPoints: number[];
 };
 
-const MAX_RHYTHM_BAR_HEIGHT = 58;
+const MAX_RHYTHM_BAR_HEIGHT = 104;
+/** Past this many in one column the indices would not fit, so it becomes a bar. */
+const MAX_INDEXED_ATTEMPTS = 5;
+/** One index and the gap above it. */
+const INDEX_PITCH = 21;
 const WEEKDAY_LABELS = ['S', 'M', 'T', 'W', 'T', 'F', 'S'];
 const ANALYTIC_PERIOD_LABELS: Record<AnalyticPeriod, string> = {
-  lastWeek: 'Last Week',
-  thisMonth: 'This Month',
-  thisWeek: 'This Week',
+  lastWeek: 'Last week',
+  thisMonth: 'This month',
+  thisWeek: 'This week',
 };
 const ANALYTIC_PERIOD_OPTIONS: AnalyticPeriod[] = ['thisWeek', 'lastWeek', 'thisMonth'];
 const EMPTY_PERIOD_STATS: PeriodStats = {
@@ -132,12 +131,12 @@ function getAnalyticPeriodRange(period: AnalyticPeriod, day = new Date()): Perio
 }
 
 function getPreviousPeriodRange(range: PeriodRange): PeriodRange {
-  const duration = range.end.getTime() - range.start.getTime();
+  const monthly = range.end.getTime() - range.start.getTime() > 8 * 86400000;
 
   return {
     ...range,
     end: new Date(range.start),
-    start: new Date(range.start.getTime() - duration),
+    start: monthly ? addMonths(range.start, -1) : addDays(range.start, -7),
   };
 }
 
@@ -187,29 +186,29 @@ function getMostActiveUseCases(useCases: UseCaseReliability[]) {
 
 function getInsight(reliability: PeriodReliability | null) {
   if (reliability?.strongestUseCase) {
-    return `You're most consistent with ${reliability.strongestUseCase.label.toLowerCase()}. Keep building that momentum.`;
+    return `${reliability.strongestUseCase.label} is your steadiest.`;
   }
 
   return 'Complete a checkpoint this week to spot a pattern.';
 }
 
 function getReliabilityDelta(current: PeriodStats, previous: PeriodStats, comparisonLabel: string) {
-  if (previous.attempts === 0) {
+  if (current.attempts < 5 || previous.attempts < 5) {
     return {
       tone: 'warning' as const,
-      value: current.attempts === 0 ? 'No check-ins in this period yet' : 'First baseline for this period',
+      value: current.attempts === 0 ? 'No check-ins in this period yet' : 'Comparisons start after 5 check-ins in each period',
     };
   }
 
   const delta = current.completionRate - previous.completionRate;
 
   if (delta === 0) {
-    return { tone: 'warning' as const, value: `No change vs ${comparisonLabel}` };
+    return { tone: 'warning' as const, value: `The same as ${comparisonLabel}` };
   }
 
   return {
     tone: delta > 0 ? ('success' as const) : ('danger' as const),
-    value: `${Math.abs(delta)} pts ${delta > 0 ? 'higher' : 'lower'} than ${comparisonLabel}`,
+    value: `${Math.abs(delta)} ${Math.abs(delta) === 1 ? 'point' : 'points'} ${delta > 0 ? 'higher' : 'lower'} than ${comparisonLabel}`,
   };
 }
 
@@ -314,6 +313,9 @@ export default function HistoryScreen() {
   const averageClearSeconds = periodReliability?.stats.averageTimeToClearSeconds ?? null;
   const recoveryCategory = analyticPeriod === 'thisWeek' ? periodReliability?.recoveryUseCase ?? null : null;
 
+  const canCompareCategories = periodStats.attempts >= 5 &&
+    periodCategories.filter((category) => category.attempts >= 2).length >= 2;
+
   const handleShareSummary = useCallback(() => {
     if (!store) {
       return;
@@ -325,14 +327,14 @@ export default function HistoryScreen() {
       currentStreak: store.currentStreak,
       periodLabel: ANALYTIC_PERIOD_LABELS[analyticPeriod],
       periodStats,
-      topCategory: periodCategories[0],
+      topCategory: canCompareCategories ? periodCategories[0] : undefined,
     });
 
     void Share.share({
       message,
       title: `Checkpoint Alarm · ${ANALYTIC_PERIOD_LABELS[analyticPeriod]}`,
     }).catch(() => null);
-  }, [analyticPeriod, averageClearSeconds, periodCategories, periodStats, store]);
+  }, [analyticPeriod, averageClearSeconds, canCompareCategories, periodCategories, periodStats, store]);
 
   if (isLoading) {
     return (
@@ -356,11 +358,12 @@ export default function HistoryScreen() {
           title="Progress"
         />
         <EmptyState
-          actionLabel="Back to today"
-          description="Create or run a checkpoint to start building your history."
+          actionLabel="Go to Today"
+          description="Your check-ins and misses show up here after the first scheduled run. Practice doesn’t count."
+          fill
+          icon="time-outline"
           onAction={() => router.replace('/')}
-          title="History starts after the first live run"
-          tone="primary"
+          title="Nothing to show yet"
         />
       </AppScreen>
     );
@@ -381,110 +384,84 @@ export default function HistoryScreen() {
 
       <PeriodSelector
         onSelect={setAnalyticPeriod}
-        reduceMotion={reduceMotion}
         selectedPeriod={analyticPeriod}
       />
 
-      <FlowPanel style={styles.progressHero}>
-        <Text style={[styles.heroEyebrow, { color: colors.textSoft }]}>COMPLETION RATE</Text>
-        <View style={styles.heroMetricRow}>
-          <Text style={[styles.reliabilityValue, { color: colors.text }]}>{reliability}%</Text>
-          <View style={styles.heroSummary}>
-            <View style={styles.summaryLine}>
-              <View style={[styles.summaryDot, { backgroundColor: colors.success }]} />
-              <Text style={[styles.summaryText, { color: colors.textSoft }]}>{clears} completed</Text>
-            </View>
-            <View style={styles.summaryLine}>
-              <View style={[styles.summaryDot, { backgroundColor: misses > 0 ? colors.danger : colors.line }]} />
-              <Text style={[styles.summaryText, { color: colors.textSoft }]}>{misses} missed</Text>
-            </View>
-          </View>
-        </View>
-        <FlowProgressBar progress={reliability / 100} tone={reliability >= 70 ? 'success' : 'warning'} />
-        <View style={styles.trendRow}>
-          <Ionicons
-            color={
-              reliabilityDelta.tone === 'success'
-                ? colors.success
-                : reliabilityDelta.tone === 'danger'
-                  ? colors.danger
-                  : colors.warning
-            }
-            name={
-              reliabilityDelta.tone === 'success'
-                ? 'trending-up'
-                : reliabilityDelta.tone === 'danger'
-                  ? 'trending-down'
-                  : 'remove'
-            }
-            size={15}
-          />
-          <Text
-            style={[
-              styles.trendText,
-              {
-                color:
-                  reliabilityDelta.tone === 'success'
-                    ? colors.success
-                    : reliabilityDelta.tone === 'danger'
-                      ? colors.danger
-                      : colors.textSoft,
-              },
-            ]}>
-            {reliabilityDelta.value}
-          </Text>
-        </View>
-        <Text style={[styles.heroMessage, { color: colors.textSoft }]}>
-          {periodStats.attempts === 0
-            ? 'Complete a checkpoint to start tracking this period.'
-            : reliability === 100
-              ? 'Every checkpoint completed. Keep the rhythm going.'
-              : `${clears} of ${periodStats.attempts} checkpoints completed this period.`}
+      <View style={styles.hero}>
+        <Text style={[styles.period, { color: colors.textSoft }]}>
+          {periodRange.start.toLocaleDateString([], { month: 'short', day: 'numeric' })} – {addDays(periodRange.end, -1).toLocaleDateString([], { month: 'short', day: 'numeric' })} · {periodStats.attempts} {periodStats.attempts === 1 ? 'attempt' : 'attempts'}
         </Text>
-      </FlowPanel>
-
-      <View style={styles.activitySection}>
-        <View style={styles.sectionHeader}>
-          <Text style={[styles.sectionTitle, { color: colors.text }]}>Your rhythm</Text>
-          <Text style={[styles.sectionCount, { color: colors.textSoft }]}>
-            {analyticPeriod === 'thisMonth' ? 'This month' : '7-day view'}
-          </Text>
-        </View>
-        <FlowPanel style={styles.rhythmPanel}>
-          <RhythmChart
-            clearPoints={periodStats.clearPoints}
-            missPoints={periodStats.missPoints}
-            period={analyticPeriod}
-            reduceMotion={reduceMotion}
-          />
-          <View style={styles.rhythmLegend}>
-            <View style={styles.legendItem}>
-              <View style={[styles.legendDot, { backgroundColor: colors.success }]} />
-              <Text style={[styles.legendLabel, { color: colors.textSoft }]}>Completed</Text>
+        {periodStats.attempts === 0 ? (
+          <>
+            <Text style={[styles.sectionTitle, { color: colors.text }]}>No results this period</Text>
+            <Text style={[styles.heroMessage, { color: colors.textSoft }]}>
+              Check-ins and misses show up here. Practice never counts.
+            </Text>
+          </>
+        ) : (
+          <>
+            <View style={styles.heroReading}>
+              <ClockText
+                accessibilityLabel={`${reliability}% completed`}
+                color={colors.text}
+                maxFontSizeMultiplier={1.2}
+                size={104}
+                weight="light">
+                {`${reliability}%`}
+              </ClockText>
+              <View style={styles.heroKey}>
+                <View accessible style={styles.keyLine}>
+                  <Plot size={15} status="cleared" />
+                  <Text style={[styles.keyText, { color: colors.text }]}>{clears} cleared</Text>
+                </View>
+                <View accessible style={styles.keyLine}>
+                  <Plot size={15} status={misses > 0 ? 'missed' : 'idle'} />
+                  <Text style={[styles.keyText, { color: colors.text }]}>{misses} missed</Text>
+                </View>
+              </View>
             </View>
-            <View style={styles.legendItem}>
-              <View style={[styles.legendDot, { backgroundColor: colors.danger }]} />
-              <Text style={[styles.legendLabel, { color: colors.textSoft }]}>Missed</Text>
-            </View>
-          </View>
-        </FlowPanel>
+            <Text
+              style={[
+                styles.heroMessage,
+                { color: reliabilityDelta.tone === 'success' ? colors.success : colors.textSoft },
+              ]}>
+              {reliabilityDelta.value}
+            </Text>
+            <RhythmChart
+              clearPoints={periodStats.clearPoints}
+              missPoints={periodStats.missPoints}
+              period={analyticPeriod}
+              reduceMotion={reduceMotion}
+            />
+          </>
+        )}
       </View>
 
-      <View style={styles.metricGrid}>
-        <ProgressStat
-          helper={headlineStreak ? `in a row · ${headlineStreak.label}` : 'Clear one to start'}
-          icon="flame-outline"
-          label="Current streak"
-          value={`${store.currentStreak}`}
-        />
-        <ProgressStat
-          helper={averageClearSeconds === null ? 'Complete one to measure' : 'average completion time'}
-          icon="timer-outline"
-          label="Clear speed"
-          value={averageClearSeconds === null ? '—' : `${averageClearSeconds}s`}
+      <View style={[styles.rows, { borderBottomColor: colors.line }]}>
+        {periodStats.attempts > 0 ? (
+          <>
+            <ReadingRow
+              helper={headlineStreak ? `In a row, ${headlineStreak.label}` : 'Clear one to start'}
+              label="Current streak"
+              value={`${store.currentStreak}`}
+            />
+            <ReadingRow
+              helper={averageClearSeconds === null ? 'Measured after a reminder starts' : 'From reminder to check-in'}
+              label="Average time"
+              value={averageClearSeconds === null ? '—' : `${averageClearSeconds}s`}
+            />
+          </>
+        ) : null}
+        <FlowListRow
+          accessibilityLabel="View today’s activity"
+          grouped
+          onPress={() => router.push('/today-activity')}
+          title="Today’s activity"
         />
       </View>
 
+      {canCompareCategories && analyticPeriod === 'thisWeek' &&
+        ((recoveryCategory ?? periodReliability?.strongestUseCase)?.attempts ?? 0) >= 3 ? (
       <Pressable
         accessibilityLabel="Review checkpoints based on this insight"
         accessibilityRole="button"
@@ -492,41 +469,35 @@ export default function HistoryScreen() {
           haptics.selection();
           router.push('/alarms');
         }}
-        style={({ pressed }) => [
-          styles.insightPanel,
-          {
-            backgroundColor: colors.primarySurface,
-            borderColor: colors.ring,
-          },
-          pressed && styles.pressed,
-        ]}>
-        <FlowIconBadge icon={recoveryCategory ? 'build-outline' : 'sparkles-outline'} size="small" tone="primary" />
+        style={({ pressed }) => [styles.insightPanel, { backgroundColor: colors.card }, pressed && styles.pressed]}>
         <View style={styles.insightCopy}>
           <Text style={[styles.insightTitle, { color: colors.text }]}>
-            {recoveryCategory ? `${recoveryCategory.label} needs attention` : 'Pattern spotted'}
+            {recoveryCategory ? `Most misses: ${recoveryCategory.label.toLowerCase()}` : 'Going well'}
           </Text>
           <Text style={[styles.insightBody, { color: colors.textSoft }]}>
             {recoveryCategory
-              ? `${recoveryCategory.failures} of ${recoveryCategory.attempts} attempts were missed. Review its time or setup.`
-              : analyticPeriod === 'thisWeek'
-                ? getInsight(periodReliability)
-                : reliabilityDelta.value}
+              ? `${recoveryCategory.failures} of ${recoveryCategory.attempts} missed. See if the time still suits it.`
+              : getInsight(periodReliability)}
           </Text>
         </View>
-        <Ionicons color={colors.primary} name="chevron-forward" size={18} />
+        <Ionicons color={colors.muted} name="chevron-forward" size={17} />
       </Pressable>
 
-      {periodCategories.length > 1 ? (
+      ) : null}
+
+      {canCompareCategories ? (
         <View style={styles.activitySection}>
-          <View style={styles.sectionHeader}>
-            <Text style={[styles.sectionTitle, { color: colors.text }]}>By category</Text>
-            <Text style={[styles.sectionCount, { color: colors.textSoft }]}>Most active</Text>
-          </View>
-          <FlowPanel tone="muted" style={styles.categoryGrid}>
+          <Text style={[styles.sectionTitle, { color: colors.text }]}>By category</Text>
+          <View>
             {periodCategories.map((entry) => (
-              <CategoryTile entry={entry} key={entry.useCaseType} />
+              <ReadingRow
+                helper={`${entry.successes} of ${entry.attempts} cleared`}
+                key={entry.useCaseType}
+                label={entry.label}
+                value={`${entry.completionRate}%`}
+              />
             ))}
-          </FlowPanel>
+          </View>
         </View>
       ) : null}
 
@@ -536,79 +507,42 @@ export default function HistoryScreen() {
 
 function PeriodSelector({
   onSelect,
-  reduceMotion,
   selectedPeriod,
 }: {
   onSelect: (period: AnalyticPeriod) => void;
-  reduceMotion: boolean;
   selectedPeriod: AnalyticPeriod;
 }) {
   const colors = getAppColors(useColorScheme());
-  const [trackWidth, setTrackWidth] = useState(0);
-  const selectedIndex = Math.max(0, ANALYTIC_PERIOD_OPTIONS.indexOf(selectedPeriod));
-  const segmentWidth = trackWidth / ANALYTIC_PERIOD_OPTIONS.length;
-  const direction = I18nManager.isRTL ? -1 : 1;
-  const selection = useSharedValue(selectedIndex);
-
-  useLayoutEffect(() => {
-    selection.set(
-      reduceMotion
-        ? selectedIndex
-        : withSpring(selectedIndex, dockSpring)
-    );
-  }, [reduceMotion, selectedIndex, selection]);
-
-  const indicatorStyle = useAnimatedStyle(() => ({
-    transform: [{ translateX: selection.get() * segmentWidth * direction }],
-  }));
 
   return (
-    <GlassSurface material="control" style={styles.periodTabs}>
-      <View
-        onLayout={({ nativeEvent }) => setTrackWidth(nativeEvent.layout.width)}
-        style={styles.periodTabsTrack}>
-        {segmentWidth > 0 ? (
-          <Animated.View
-            pointerEvents="none"
-            style={[
-              styles.periodIndicator,
-              {
-                backgroundColor: colors.elevated,
-                borderTopColor: colors.glassEdge,
-                shadowColor: colors.text,
-                width: segmentWidth,
-              },
-              indicatorStyle,
-            ]}
-          />
-        ) : null}
-        {ANALYTIC_PERIOD_OPTIONS.map((period) => {
-          const isSelected = period === selectedPeriod;
+    <View accessibilityRole="tablist" style={styles.periodTabs}>
+      {ANALYTIC_PERIOD_OPTIONS.map((period) => {
+        const isSelected = period === selectedPeriod;
 
-          return (
-            <Pressable
-              accessibilityRole="button"
-              accessibilityState={{ selected: isSelected }}
-              key={period}
-              onPress={() => {
-                if (period !== selectedPeriod) {
-                  haptics.selection();
-                }
-                onSelect(period);
-              }}
-              style={({ pressed }) => [
-                styles.periodTab,
-                segmentWidth === 0 && isSelected && { backgroundColor: colors.elevated },
-                pressed && styles.pressed,
+        return (
+          <Pressable
+            accessibilityRole="tab"
+            accessibilityState={{ selected: isSelected }}
+            key={period}
+            onPress={() => {
+              if (period !== selectedPeriod) {
+                haptics.selection();
+              }
+              onSelect(period);
+            }}
+            style={({ pressed }) => [styles.periodTab, pressed && styles.pressed]}>
+            <Text
+              style={[
+                styles.periodTabLabel,
+                { color: isSelected ? colors.text : colors.textSoft, fontWeight: isSelected ? '600' : '500' },
               ]}>
-              <Text style={[styles.periodTabLabel, { color: isSelected ? colors.text : colors.textSoft }]}>
-                {ANALYTIC_PERIOD_LABELS[period]}
-              </Text>
-            </Pressable>
-          );
-        })}
-      </View>
-    </GlassSurface>
+              {ANALYTIC_PERIOD_LABELS[period]}
+            </Text>
+            <View style={[styles.periodIndex, { backgroundColor: isSelected ? colors.accent : 'transparent' }]} />
+          </Pressable>
+        );
+      })}
+    </View>
   );
 }
 
@@ -695,10 +629,21 @@ function RhythmBarColumn({
     <View
       accessibilityLabel={`${label}. ${clearCount} completed, ${missCount} missed`}
       style={styles.rhythmColumn}>
+      {maximum <= MAX_INDEXED_ATTEMPTS ? (
+        // One index per attempt, so a day can be counted instead of estimated.
+        <View style={[styles.rhythmTrack, { height: maximum * INDEX_PITCH }]}>
+          {total === 0 ? <View style={[styles.emptyRhythmBar, { backgroundColor: colors.track }]} /> : null}
+          <View style={styles.indexStack}>
+            {Array.from({ length: total }, (_, attempt) => (
+              <Plot key={attempt} size={17} status={attempt < missCount ? 'missed' : 'cleared'} />
+            ))}
+          </View>
+        </View>
+      ) : (
       <View style={styles.rhythmTrack}>
         <Animated.View
           pointerEvents="none"
-          style={[styles.emptyRhythmBar, { backgroundColor: colors.line }, emptyBarStyle]}
+          style={[styles.emptyRhythmBar, { backgroundColor: colors.track }, emptyBarStyle]}
         />
         <Animated.View
           pointerEvents="none"
@@ -707,10 +652,11 @@ function RhythmBarColumn({
             <View style={{ backgroundColor: colors.danger, flex: displayMiss }} />
           ) : null}
           {displayClear > 0 ? (
-            <View style={{ backgroundColor: colors.success, flex: displayClear }} />
+            <View style={{ backgroundColor: colors.lume, borderColor: colors.lumeEdge, borderWidth: 1.5, flex: displayClear }} />
           ) : null}
         </Animated.View>
       </View>
+      )}
       <Text style={[styles.rhythmLabel, { color: total > 0 ? colors.text : colors.muted }]}>
         {label}
       </Text>
@@ -759,199 +705,89 @@ function RhythmChart({
   );
 }
 
-function ProgressStat({
-  helper,
-  icon,
-  label,
-  value,
-}: {
-  helper: string;
-  icon: keyof typeof Ionicons.glyphMap;
-  label: string;
-  value: string;
-}) {
-  const colors = getAppColors(useColorScheme());
-
-  return (
-    <FlowPanel style={styles.progressStat}>
-      <View style={styles.progressStatHeader}>
-        <Ionicons color={colors.primary} name={icon} size={17} />
-        <Text style={[styles.progressStatLabel, { color: colors.textSoft }]}>{label}</Text>
-      </View>
-      <Text style={[styles.progressStatValue, { color: colors.text }]}>{value}</Text>
-      <Text style={[styles.progressStatHelper, { color: colors.muted }]}>{helper}</Text>
-    </FlowPanel>
-  );
-}
-
-function getCategoryIcon(useCaseType: UseCaseType): keyof typeof Ionicons.glyphMap {
-  switch (useCaseType) {
-    case 'wake_up':
-      return 'sunny-outline';
-    case 'medication':
-      return 'medical-outline';
-    case 'study_start':
-      return 'book-outline';
-    case 'deep_work':
-      return 'layers-outline';
-    case 'leave_home':
-      return 'exit-outline';
-    case 'workout':
-      return 'barbell-outline';
-    default:
-      return 'shapes-outline';
-  }
-}
-
-function CategoryTile({ entry }: { entry: UseCaseReliability }) {
-  const colors = getAppColors(useColorScheme());
-  const tone = entry.completionRate >= 70 ? 'success' : entry.completionRate >= 40 ? 'warning' : 'danger';
-  const accentColor = tone === 'success' ? colors.success : tone === 'warning' ? colors.warning : colors.danger;
-  const accentSurface =
-    tone === 'success' ? colors.successSurface : tone === 'warning' ? colors.warningSurface : colors.dangerSurface;
-
-  return (
-    <View style={[styles.categoryTile, { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: colors.line }]}>
-      <View style={styles.categoryTileHeader}>
-        <View style={[styles.categoryTileIcon, { backgroundColor: accentSurface }]}>
-          <Ionicons color={accentColor} name={getCategoryIcon(entry.useCaseType)} size={18} />
-        </View>
-        <Text style={[styles.categoryTileValue, { color: accentColor }]}>{entry.completionRate}%</Text>
-      </View>
-      <View style={styles.categoryTileCopy}>
-        <Text numberOfLines={1} style={[styles.categoryTileTitle, { color: colors.text }]}>
-          {entry.label}
-        </Text>
-        <Text style={[styles.categoryTileHelper, { color: colors.textSoft }]}>
-          {entry.successes} of {entry.attempts} completed
-        </Text>
-      </View>
-      <FlowProgressBar progress={entry.completionRate / 100} tone={tone} />
-    </View>
-  );
-}
-
 const styles = StyleSheet.create({
   screenContent: {
-    gap: Spacing.lg,
-    paddingBottom: 36,
-    paddingHorizontal: Spacing.lg,
+    gap: Spacing.xl,
+    paddingBottom: Spacing.xxl,
+    paddingHorizontal: Gutter,
     paddingTop: Spacing.xs,
   },
-  periodTabs: {
-    borderRadius: Radius.md,
-    padding: 3,
+  hero: {
+    gap: Spacing.sm,
   },
-  periodTabsTrack: {
+  period: {
+    ...TabularType,
+    fontSize: 15,
+    lineHeight: 20,
+  },
+  heroReading: {
+    alignItems: 'center',
     flexDirection: 'row',
-    position: 'relative',
+    flexWrap: 'wrap',
+    gap: Spacing.lg,
+    justifyContent: 'space-between',
   },
-  periodIndicator: {
-    borderRadius: Radius.md - 3,
-    borderTopWidth: StyleSheet.hairlineWidth,
-    bottom: 0,
-    elevation: 2,
+  heroKey: {
+    gap: Spacing.sm,
+  },
+  keyLine: {
+    alignItems: 'center',
+    flexDirection: 'row',
+    gap: Spacing.sm,
+  },
+  keyText: {
+    ...TabularType,
+    fontSize: 16,
+    lineHeight: 21,
+  },
+  rows: {
+    borderBottomWidth: StyleSheet.hairlineWidth,
+  },
+  indexStack: {
+    alignItems: 'center',
+    gap: 4,
+  },
+  periodIndex: {
+    borderRadius: 1,
+    bottom: 2,
+    height: 3,
     left: 0,
     position: 'absolute',
-    shadowOffset: { height: 2, width: 0 },
-    shadowOpacity: 0.08,
-    shadowRadius: 6,
-    top: 0,
+    width: 14,
+  },
+  periodTabs: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    columnGap: Spacing.xl,
   },
   periodTab: {
-    alignItems: 'center',
-    borderRadius: Radius.md - 3,
-    flex: 1,
     justifyContent: 'center',
-    minHeight: 38,
-    paddingHorizontal: 6,
+    minHeight: 44,
+    paddingVertical: 8,
   },
   periodTabLabel: {
     ...TextPresets.label,
-    fontSize: 12,
-    lineHeight: 16,
-    textAlign: 'center',
-  },
-  progressHero: {
-    borderRadius: Radius.lg,
-    gap: Spacing.md,
-    padding: Spacing.lg,
-  },
-  heroEyebrow: {
-    ...TextPresets.eyebrow,
-    fontSize: 11,
-    lineHeight: 15,
-  },
-  heroMetricRow: {
-    alignItems: 'center',
-    flexDirection: 'row',
-    gap: Spacing.xl,
-    justifyContent: 'space-between',
-  },
-  heroSummary: {
-    gap: Spacing.sm,
-  },
-  summaryLine: {
-    alignItems: 'center',
-    flexDirection: 'row',
-    gap: 7,
-  },
-  summaryDot: {
-    borderRadius: Radius.pill,
-    height: 7,
-    width: 7,
-  },
-  summaryText: {
-    ...TextPresets.body,
-    fontSize: 12,
-    lineHeight: 16,
+    fontSize: 16,
+    letterSpacing: -0.2,
+    lineHeight: 22,
   },
   heroMessage: {
-    ...TextPresets.body,
-    fontSize: 12,
-    lineHeight: 17,
-  },
-  trendRow: {
-    alignItems: 'center',
-    flexDirection: 'row',
-    gap: 6,
-  },
-  trendText: {
-    ...TextPresets.label,
-    flex: 1,
-    fontSize: 11,
-    lineHeight: 15,
+    ...TabularType,
+    fontSize: 16,
+    lineHeight: 22,
   },
   activitySection: {
     gap: Spacing.md,
   },
-  sectionHeader: {
-    alignItems: 'center',
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    paddingHorizontal: Spacing.xs,
-  },
   sectionTitle: {
-    fontFamily: Fonts.rounded,
-    fontSize: 16,
-    fontWeight: '800',
-    lineHeight: 21,
-  },
-  sectionCount: {
-    ...TextPresets.body,
-    fontSize: 11,
-    lineHeight: 15,
-  },
-  rhythmPanel: {
-    gap: Spacing.md,
-    padding: Spacing.lg,
+    ...TextPresets.title,
+    fontSize: 20,
+    lineHeight: 26,
   },
   rhythmChart: {
-    alignItems: 'flex-end',
     flexDirection: 'row',
-    gap: Spacing.sm,
-    height: 86,
-    justifyContent: 'space-between',
+    marginTop: Spacing.lg,
+    paddingBottom: Spacing.md,
   },
   rhythmColumn: {
     alignItems: 'center',
@@ -960,10 +796,10 @@ const styles = StyleSheet.create({
   },
   rhythmTrack: {
     alignItems: 'center',
-    height: 62,
+    height: MAX_RHYTHM_BAR_HEIGHT,
     justifyContent: 'flex-end',
     position: 'relative',
-    width: 18,
+    width: 20,
   },
   rhythmStack: {
     borderRadius: 6,
@@ -982,123 +818,19 @@ const styles = StyleSheet.create({
     width: 16,
   },
   rhythmLabel: {
-    ...ClockType,
-    fontSize: 11,
-    fontWeight: '700',
-    lineHeight: 14,
-  },
-  rhythmLegend: {
-    flexDirection: 'row',
-    gap: Spacing.lg,
-    justifyContent: 'center',
-  },
-  legendItem: {
-    alignItems: 'center',
-    flexDirection: 'row',
-    gap: 6,
-  },
-  legendDot: {
-    borderRadius: Radius.pill,
-    height: 6,
-    width: 6,
-  },
-  legendLabel: {
-    ...TextPresets.body,
-    fontSize: 11,
-    lineHeight: 15,
-  },
-  reliabilityValue: {
-    ...ClockType,
-    fontSize: 40,
-    fontWeight: '800',
-    letterSpacing: -1.2,
-    lineHeight: 43,
-  },
-  metricGrid: {
-    flexDirection: 'row',
-    gap: Spacing.sm,
-  },
-  progressStat: {
-    flex: 1,
-    gap: 6,
-    minWidth: 0,
-    padding: Spacing.md,
-  },
-  progressStatHeader: {
-    alignItems: 'center',
-    flexDirection: 'row',
-    gap: 6,
-  },
-  progressStatLabel: {
-    ...TextPresets.eyebrow,
-    flex: 1,
-    fontSize: 11,
-    lineHeight: 14,
-  },
-  progressStatValue: {
-    ...ClockType,
-    fontSize: 28,
-    fontWeight: '800',
-    letterSpacing: -0.6,
-    lineHeight: 32,
-  },
-  progressStatHelper: {
-    ...TextPresets.body,
-    fontSize: 11,
-    lineHeight: 15,
-  },
-  categoryGrid: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    gap: Spacing.sm,
-  },
-  categoryTile: {
-    flexBasis: '47%',
-    flexGrow: 1,
-    gap: Spacing.sm,
-    minWidth: 0,
-    padding: Spacing.md,
-  },
-  categoryTileHeader: {
-    alignItems: 'center',
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-  },
-  categoryTileIcon: {
-    alignItems: 'center',
-    borderRadius: Radius.sm,
-    height: 34,
-    justifyContent: 'center',
-    width: 34,
-  },
-  categoryTileValue: {
-    ...ClockType,
-    fontSize: 18,
-    fontWeight: '800',
-    letterSpacing: -0.3,
-    lineHeight: 22,
-  },
-  categoryTileCopy: {
-    gap: 1,
-  },
-  categoryTileTitle: {
-    ...TextPresets.label,
-    fontSize: 13,
-    fontWeight: '800',
-    lineHeight: 17,
-  },
-  categoryTileHelper: {
-    ...TextPresets.body,
-    fontSize: 11,
-    lineHeight: 15,
+    ...TabularType,
+    fontSize: 14,
+    fontWeight: '500',
+    lineHeight: 18,
+    textAlign: 'center',
   },
   insightPanel: {
     alignItems: 'center',
+    borderCurve: 'continuous',
     borderRadius: Radius.lg,
-    borderWidth: 1,
     flexDirection: 'row',
     gap: Spacing.md,
-    padding: Spacing.md,
+    padding: Spacing.lg,
   },
   insightCopy: {
     flex: 1,
@@ -1107,13 +839,13 @@ const styles = StyleSheet.create({
   },
   insightTitle: {
     ...TextPresets.label,
-    fontSize: 14,
-    lineHeight: 18,
+    fontSize: 15,
+    lineHeight: 20,
   },
   insightBody: {
     ...TextPresets.body,
-    fontSize: 12,
-    lineHeight: 16,
+    fontSize: 14,
+    lineHeight: 19,
   },
   pressed: {
     opacity: 0.82,

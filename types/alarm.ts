@@ -77,6 +77,8 @@ export type FailureHistoryEntry = {
   failedAt: string;
   /** Set when a banked Grace Pass forgave this miss; forgiven misses don't break the streak. */
   gracedAt?: string;
+  /** Exact occurrence started from this miss. Does not change historical scoring. */
+  retryScheduledFor?: string;
 };
 
 export type SuccessHistoryEntry = {

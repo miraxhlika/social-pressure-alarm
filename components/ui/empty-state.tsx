@@ -2,8 +2,9 @@ import { Ionicons } from '@expo/vector-icons';
 import { ReactNode } from 'react';
 import { StyleProp, StyleSheet, View, ViewStyle } from 'react-native';
 
+import { RadialMark } from '@/components/ui/day-dial';
 import { StateCard } from '@/components/ui/state-card';
-import { Radius, getAppColors, getTonePalette } from '@/constants/theme';
+import { Spacing, getAppColors, getTonePalette } from '@/constants/theme';
 import { useColorScheme } from '@/hooks/use-color-scheme';
 
 type EmptyStateIconName = keyof typeof Ionicons.glyphMap;
@@ -20,6 +21,8 @@ type EmptyStateProps = {
   tone?: 'default' | 'muted' | 'primary' | 'success' | 'danger' | 'canvas' | 'transparent';
   variant?: 'default' | 'inline';
   actionVariant?: 'primary' | 'secondary' | 'ghost' | 'danger';
+  /** Stands in for the whole page: sits in the middle of the space that is left. */
+  fill?: boolean;
   style?: StyleProp<ViewStyle>;
 };
 
@@ -31,7 +34,9 @@ export function EmptyState({
   icon,
   actionLabel,
   onAction,
-  tone = 'canvas',
+  fill = false,
+  // Nothing to set it apart from when it is the whole page, so no panel.
+  tone = fill ? 'transparent' : 'canvas',
   variant = 'default',
   actionVariant = 'primary',
   style,
@@ -47,47 +52,53 @@ export function EmptyState({
       align="center"
       description={description}
       eyebrow={eyebrow}
-      leading={
-        icon ? (
-          <View
-            style={[
-              styles.iconShell,
-              {
-                backgroundColor: palette.backgroundColor,
-                borderColor: palette.borderColor,
-              },
-            ]}>
-            <View style={[styles.iconInset, { backgroundColor: colors.elevated, borderColor: colors.line }]}>
-              <Ionicons color={iconTone} name={icon} size={32} />
-            </View>
-          </View>
-        ) : undefined
-      }
+      leading={icon ? <UnsetDial color={colors.track} icon={icon} iconColor={iconTone} /> : undefined}
       onAction={onAction}
-      style={style}
+      style={[fill && styles.fill, style]}
       title={title}
-      tone={tone}
+      tone={tone === 'danger' ? 'default' : tone}
       variant={variant}>
       {children}
     </StateCard>
   );
 }
 
+const HOURS = Array.from({ length: 24 }, (_, index) => index);
+const DIAL_SIZE = 88;
+
+/** A dial with nothing set on it. Every empty, error and permission state shares it. */
+function UnsetDial({ color, icon, iconColor }: { color: string; icon: EmptyStateIconName; iconColor: string }) {
+  return (
+    <View
+      accessibilityElementsHidden
+      importantForAccessibility="no-hide-descendants"
+      style={styles.dial}>
+      {HOURS.map((hour) => (
+        <RadialMark
+          angle={hour * 15}
+          color={color}
+          length={hour % 6 === 0 ? 8 : 4}
+          key={hour}
+          radius={DIAL_SIZE / 2}
+          size={DIAL_SIZE}
+          width={1.5}
+        />
+      ))}
+      <Ionicons color={iconColor} name={icon} size={26} />
+    </View>
+  );
+}
+
 const styles = StyleSheet.create({
-  iconShell: {
-    alignItems: 'center',
-    borderRadius: Radius.pill,
-    borderWidth: 1,
-    height: 82,
-    justifyContent: 'center',
-    width: 82,
+  fill: {
+    flexGrow: 1,
+    // A little above the true middle, where a page feels balanced.
+    paddingBottom: Spacing.xxxl * 2,
   },
-  iconInset: {
+  dial: {
     alignItems: 'center',
-    borderRadius: Radius.pill,
-    borderWidth: 1,
-    height: 58,
+    height: DIAL_SIZE,
     justifyContent: 'center',
-    width: 58,
+    width: DIAL_SIZE,
   },
 });

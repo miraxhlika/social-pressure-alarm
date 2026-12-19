@@ -47,9 +47,9 @@ export function StateCard({
       style={[styles.card, variant === 'inline' && styles.inlineCard, isCentered && styles.centeredCard, style]}>
       {leading ? <View style={[styles.leadingWrap, isCentered && styles.leadingCentered]}>{leading}</View> : null}
       {eyebrow ? (
-        <Text style={[TextPresets.eyebrow, { color: colors.primary }, isCentered && styles.centeredText]}>{eyebrow}</Text>
+        <Text style={[TextPresets.eyebrow, { color: colors.textSoft }, isCentered && styles.centeredText]}>{eyebrow}</Text>
       ) : null}
-      <Text style={[styles.title, variant === 'inline' && styles.titleInline, { color: colors.text }, isCentered && styles.centeredText]}>
+      <Text maxFontSizeMultiplier={1.5} style={[styles.title, variant === 'inline' && styles.titleInline, { color: colors.text }, isCentered && styles.centeredText]}>
         {title}
       </Text>
       <Text style={[styles.description, { color: colors.textSoft }, isCentered && styles.centeredText]}>{description}</Text>
@@ -64,7 +64,7 @@ export function StateCard({
 const styles = StyleSheet.create({
   card: {
     gap: Spacing.md,
-    minHeight: 168,
+    paddingVertical: Spacing.xl,
   },
   inlineCard: {
     alignItems: 'flex-start',
@@ -82,16 +82,19 @@ const styles = StyleSheet.create({
   },
   title: {
     ...TextPresets.title,
+    fontSize: 22,
+    lineHeight: 28,
     flexShrink: 1,
   },
   titleInline: {
-    fontSize: 22,
-    lineHeight: 28,
+    fontSize: 20,
+    letterSpacing: -0.3,
+    lineHeight: 26,
   },
   description: {
     ...TextPresets.body,
     flexShrink: 1,
-    maxWidth: 520,
+    maxWidth: 460,
   },
   childrenWrap: {
     gap: Spacing.sm,
@@ -101,6 +104,7 @@ const styles = StyleSheet.create({
     alignItems: 'center',
   },
   actionCentered: {
+    marginTop: Spacing.xs,
     minWidth: 180,
   },
   centeredText: {

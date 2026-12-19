@@ -1,6 +1,7 @@
 import { StyleSheet, Text, View } from 'react-native';
 
-import { Radius, Spacing, getAppColors, getTonePalette, TextPresets } from '@/constants/theme';
+import { Plot, PlotStatus } from '@/components/ui/plot';
+import { Spacing, getAppColors, getTonePalette, TextPresets } from '@/constants/theme';
 import { useColorScheme } from '@/hooks/use-color-scheme';
 
 type StatusTone = 'default' | 'primary' | 'success' | 'danger' | 'warning';
@@ -8,16 +9,25 @@ type StatusTone = 'default' | 'primary' | 'success' | 'danger' | 'warning';
 type StatusPillProps = {
   label: string;
   tone?: StatusTone;
-}
+};
 
+const TONE_PLOT: Record<StatusTone, PlotStatus> = {
+  default: 'idle',
+  primary: 'upcoming',
+  success: 'cleared',
+  danger: 'missed',
+  warning: 'live',
+};
+
+/** A state in words, with the same mark it has on the dial. */
 export function StatusPill({ label, tone = 'default' }: StatusPillProps) {
   const colors = getAppColors(useColorScheme());
-  const pillStyles = getTonePalette(tone, colors);
+  const color = tone === 'default' || tone === 'primary' ? colors.textSoft : getTonePalette(tone, colors).foregroundColor;
 
   return (
-    <View style={[styles.pill, { backgroundColor: pillStyles.backgroundColor, borderColor: pillStyles.borderColor }]}>
-      <View style={[styles.dot, { backgroundColor: pillStyles.foregroundColor }]} />
-      <Text numberOfLines={1} style={[styles.label, { color: pillStyles.foregroundColor }]}>
+    <View style={styles.row}>
+      <Plot size={12} status={TONE_PLOT[tone]} />
+      <Text numberOfLines={1} style={[styles.label, { color }]}>
         {label}
       </Text>
     </View>
@@ -25,27 +35,18 @@ export function StatusPill({ label, tone = 'default' }: StatusPillProps) {
 }
 
 const styles = StyleSheet.create({
-  pill: {
+  row: {
     alignItems: 'center',
     alignSelf: 'flex-start',
-    borderRadius: Radius.pill,
-    borderWidth: 1,
     flexDirection: 'row',
-    gap: Spacing.sm - 2,
-    justifyContent: 'center',
+    gap: Spacing.sm,
     maxWidth: '100%',
-    minHeight: 30,
-    paddingHorizontal: 12,
-    paddingVertical: 7,
-  },
-  dot: {
-    borderRadius: Radius.pill,
-    height: 4,
-    width: 4,
+    minHeight: 24,
   },
   label: {
     ...TextPresets.eyebrow,
     flexShrink: 1,
-    letterSpacing: 0.5,
+    fontSize: 14,
+    lineHeight: 19,
   },
 });

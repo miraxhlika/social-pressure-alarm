@@ -13,6 +13,7 @@ module.exports = (config) => ({
   bundleIdentifier: '.liveactivity',
   // ActivityContent and stale dates need iOS 16.2.
   deploymentTarget: '16.2',
+  // CheckpointNumerals-*.ttf in this folder is written by `npm run numerals:generate` and named in Info.plist.
   frameworks: ['SwiftUI', 'WidgetKit', 'ActivityKit'],
   // Same App Group as the app, so the widgets can read the snapshot that
   // lib/widget-snapshot.ts writes to the shared UserDefaults.
@@ -20,7 +21,7 @@ module.exports = (config) => ({
     'com.apple.security.application-groups': config.ios.entitlements['com.apple.security.application-groups'],
   },
   colors: {
-    $accent: '#C45735',
-    $widgetBackground: { light: '#FEF4E8', dark: '#161210' },
+    $accent: { light: '#2A3F9D', dark: '#D6DF98' },
+    $widgetBackground: { light: '#E8E8E4', dark: '#1D130E' },
   },
 });

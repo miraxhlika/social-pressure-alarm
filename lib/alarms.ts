@@ -13,11 +13,7 @@ import {
   RepeatWeekday,
   SuccessHistoryEntry,
 } from '@/types/alarm';
-import {
-  getFailureOccurrenceTimestamp,
-  getSuccessOccurrenceTimestamp,
-  wasClearedEarly,
-} from '@/lib/alarm-history';
+import { wasClearedEarly } from '@/lib/alarm-history';
 import { mergeAlarmDefinitions } from '@/lib/alarm-merge';
 import {
   advanceRecurringOccurrence,
@@ -410,6 +406,7 @@ function normalizeFailureEntry(rawEntry: unknown): FailureHistoryEntry | null {
     scheduledFor: getOptionalIsoString(rawEntry.scheduledFor),
     failedAt,
     gracedAt: getOptionalIsoString(rawEntry.gracedAt),
+    retryScheduledFor: getOptionalIsoString(rawEntry.retryScheduledFor),
   };
 }
 
@@ -567,7 +564,7 @@ export function resolveAlarmOutcomeInStore(
       alarm.repeatSchedule === 'once' ? undefined : alarm.notificationRegistrations,
     notificationStrategyKey: alarm.repeatSchedule === 'once' ? undefined : alarm.notificationStrategyKey,
     scheduledFor: nextScheduledFor,
-    lastOutcome: outcome,
+    lastOutcome: alarm.isPracticeRun ? undefined : outcome,
     updatedAt: resolvedAt,
   };
   const isAlreadyRecorded =
@@ -575,7 +572,8 @@ export function resolveAlarmOutcomeInStore(
     (outcome === 'missed'
       ? hasFailureHistoryForOccurrence(store.failureHistory, alarm.id, scheduledFor)
       : hasSuccessHistoryForOccurrence(store.successHistory, alarm.id, scheduledFor));
-  const didRecordOutcome = !isAlreadyRecorded;
+  // Rehearsals advance the schedule without producing history, streaks or shared events.
+  const didRecordOutcome = !alarm.isPracticeRun && !isAlreadyRecorded;
   const failureEntry: FailureHistoryEntry | null =
     didRecordOutcome && outcome === 'missed'
       ? {
@@ -734,7 +732,8 @@ export function reconcileOverdueAlarmOutcomesInStore(
 
         nextStore = resolution.store;
         dirtyAlarmIds.push(alarm.id);
-        resolvedCount += resolution.didRecordOutcome ? 1 : 0;
+        // An expired rehearsal also needs its advanced schedule persisted.
+        resolvedCount += resolution.didRecordOutcome || alarm.isPracticeRun ? 1 : 0;
 
         if (resolution.eventRecord) {
           eventRecords.push(resolution.eventRecord);
@@ -1383,9 +1382,14 @@ function mergeProgressHistories(
     if (!existingEntry || shouldPreferHistoryEntry(existingEntry.failedAt, entry.failedAt)) {
       // The event history doesn't carry grace; keep it even when the remote copy of the same miss wins.
       const gracedAt = entry.gracedAt ?? existingEntry?.gracedAt;
-      failureHistoryByKey.set(historyKey, gracedAt ? { ...entry, gracedAt } : entry);
-    } else if (entry.gracedAt && !existingEntry.gracedAt) {
-      failureHistoryByKey.set(historyKey, { ...existingEntry, gracedAt: entry.gracedAt });
+      const retryScheduledFor = entry.retryScheduledFor ?? existingEntry?.retryScheduledFor;
+      failureHistoryByKey.set(historyKey, { ...entry, gracedAt, retryScheduledFor });
+    } else if (entry.gracedAt || entry.retryScheduledFor) {
+      failureHistoryByKey.set(historyKey, {
+        ...existingEntry,
+        gracedAt: existingEntry.gracedAt ?? entry.gracedAt,
+        retryScheduledFor: existingEntry.retryScheduledFor ?? entry.retryScheduledFor,
+      });
     }
   }
 
@@ -1879,7 +1883,7 @@ export async function saveNewAlarm(alarm: Alarm) {
   return nextStore;
 }
 
-export async function updateAlarm(updatedAlarm: Alarm) {
+export async function updateAlarm(updatedAlarm: Alarm, retryOf?: FailureHistoryEntry) {
   const { store, runtimeStore } = await readLocalAlarmState();
   const now = new Date().toISOString();
   const alarmToSave: Alarm = {
@@ -1899,6 +1903,13 @@ export async function updateAlarm(updatedAlarm: Alarm) {
 
   const nextStore: AlarmStore = {
     ...store,
+    failureHistory: retryOf
+      ? store.failureHistory.map((failure) =>
+          getFailureHistoryKey(failure) === getFailureHistoryKey(retryOf)
+            ? { ...failure, retryScheduledFor: alarmToSave.scheduledFor }
+            : failure
+        )
+      : store.failureHistory,
     alarms: sortAlarms(
       store.alarms.map((alarm) =>
         alarm.id === alarmToSave.id ? stripAlarmRuntimeMetadata(alarmToSave) : alarm
@@ -1943,7 +1954,7 @@ export async function updateAlarm(updatedAlarm: Alarm) {
   return alarmToSave;
 }
 
-export async function restartAlarmNow(alarmOrId: Alarm | string) {
+export async function restartAlarmNow(alarmOrId: Alarm | string, retryOf?: FailureHistoryEntry) {
   const alarm = typeof alarmOrId === 'string' ? await getAlarmById(alarmOrId) : alarmOrId;
 
   if (!alarm) {
@@ -1962,7 +1973,7 @@ export async function restartAlarmNow(alarmOrId: Alarm | string) {
     notificationRegistrations: undefined,
     notificationStrategyKey: undefined,
     scheduledFor: new Date().toISOString(),
-  });
+  }, retryOf);
 }
 
 export async function rescheduleAlarm(

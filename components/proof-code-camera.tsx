@@ -1,6 +1,5 @@
 import { Ionicons } from '@expo/vector-icons';
 import { BarcodeScanningResult, CameraView } from 'expo-camera';
-import { LinearGradient } from 'expo-linear-gradient';
 import { useEffect } from 'react';
 import { StyleProp, StyleSheet, View, ViewStyle } from 'react-native';
 import Animated, {
@@ -11,12 +10,10 @@ import Animated, {
   useSharedValue,
   withRepeat,
   withSequence,
-  withSpring,
   withTiming,
 } from 'react-native-reanimated';
 
-import { reticleLockSpring, sealSpring } from '@/constants/motion';
-import { Radius, getAppColors, withAlpha } from '@/constants/theme';
+import { Radius, Colors, getAppColors } from '@/constants/theme';
 import { useColorScheme } from '@/hooks/use-color-scheme';
 import {
   PROOF_CODE_BARCODE_TYPES,
@@ -58,10 +55,10 @@ type ProofScannerReticleProps = {
   state: ProofReticleState;
 };
 
-const SEARCHING_BRACKET_COLOR = '#FAF2E6';
-const LOCKED_BRACKET_COLOR = '#F6C299';
-const LOCKED_FLASH_COLOR = '#FFE9D2';
-const REJECTED_BRACKET_COLOR = '#FF6B6B';
+const SEARCHING_BRACKET_COLOR = Colors.dark.text;
+const LOCKED_BRACKET_COLOR = Colors.dark.accent;
+const LOCKED_FLASH_COLOR = Colors.dark.primary;
+const REJECTED_BRACKET_COLOR = Colors.dark.danger;
 
 export function ProofScannerReticle({
   frameStyle,
@@ -101,26 +98,9 @@ export function ProofScannerReticle({
         return;
       }
 
-      frameScale.set(
-        withRepeat(
-          withSequence(
-            withTiming(1.028, { duration: 1550, easing: Easing.inOut(Easing.sin) }),
-            withTiming(0.988, { duration: 1550, easing: Easing.inOut(Easing.sin) })
-          ),
-          -1,
-          false
-        )
-      );
-      frameOpacity.set(
-        withRepeat(
-          withSequence(
-            withTiming(1, { duration: 1550, easing: Easing.inOut(Easing.sin) }),
-            withTiming(0.74, { duration: 1550, easing: Easing.inOut(Easing.sin) })
-          ),
-          -1,
-          false
-        )
-      );
+      // Only the line moves while searching. The frame holds still so it is easy to aim.
+      frameScale.set(withTiming(1, { duration: 160 }));
+      frameOpacity.set(withTiming(1, { duration: 160 }));
       scanBeamProgress.set(0);
       scanBeamProgress.set(
         withRepeat(
@@ -152,7 +132,7 @@ export function ProofScannerReticle({
       frameScale.set(
         withSequence(
           withTiming(1.035, { duration: 60, easing: Easing.out(Easing.quad) }),
-          withSpring(0.91, reticleLockSpring)
+          withTiming(0.94, { duration: 180, easing: Easing.out(Easing.cubic) })
         )
       );
       lockFlashOpacity.set(
@@ -162,7 +142,7 @@ export function ProofScannerReticle({
         )
       );
       lockBadgeProgress.set(0);
-      lockBadgeProgress.set(withSpring(1, sealSpring));
+      lockBadgeProgress.set(withTiming(1, { duration: 260, easing: Easing.out(Easing.cubic) }));
       return;
     }
 
@@ -183,7 +163,7 @@ export function ProofScannerReticle({
     frameScale.set(
       withSequence(
         withTiming(1.045, { duration: 90, easing: Easing.out(Easing.quad) }),
-        withSpring(1, reticleLockSpring)
+        withTiming(1, { duration: 180, easing: Easing.out(Easing.cubic) })
       )
     );
     shakeX.set(
@@ -261,7 +241,7 @@ export function ProofScannerReticle({
     const progress = lockBadgeProgress.get();
     return {
       opacity: interpolate(progress, [0, 0.35, 1], [0, 1, 1]),
-      transform: [{ scale: interpolate(progress, [0, 1], [0.62, 1]) }],
+      transform: [{ scale: interpolate(progress, [0, 1], [0.86, 1]) }],
     };
   });
 
@@ -323,28 +303,15 @@ export function ProofScannerReticle({
 
         {state === 'searching' && !reduceMotion ? (
           <Animated.View style={[styles.scanBeamWrap, scanBeamAnimatedStyle]}>
-            <LinearGradient
-              colors={[
-                'rgba(237, 171, 130, 0)',
-                withAlpha('#F6C299', 'D9'),
-                'rgba(237, 171, 130, 0)',
-              ]}
-              end={{ x: 1, y: 0.5 }}
-              start={{ x: 0, y: 0.5 }}
-              style={styles.scanBeam}
-            />
+            <View style={[styles.scanBeam, { backgroundColor: Colors.dark.accent }]} />
           </Animated.View>
         ) : null}
 
         {state === 'locked' ? (
           <Animated.View style={[styles.lockSeal, lockBadgeStyle]}>
-            <LinearGradient
-              colors={[colors.primary, colors.primaryStrong]}
-              end={{ x: 1, y: 1 }}
-              start={{ x: 0, y: 0 }}
-              style={styles.lockSealGradient}>
-              <Ionicons color={colors.primaryText} name="checkmark" size={34} />
-            </LinearGradient>
+            <View style={[styles.lockSealFill, { backgroundColor: Colors.dark.lume }]}>
+              <Ionicons color={Colors.dark.signalText} name="checkmark" size={34} />
+            </View>
           </Animated.View>
         ) : null}
       </Animated.View>
@@ -363,11 +330,11 @@ const styles = StyleSheet.create({
     top: 150,
   },
   corner: {
-    borderRadius: Radius.sm,
-    borderWidth: 4,
-    height: 48,
+    borderRadius: 4,
+    borderWidth: 3,
+    height: 36,
     position: 'absolute',
-    width: 48,
+    width: 36,
   },
   cornerTopLeft: {
     borderBottomWidth: 0,
@@ -403,15 +370,15 @@ const styles = StyleSheet.create({
     height: 2,
     width: '100%',
   },
+  // The index from the dial, filled.
   lockSeal: {
-    borderColor: withAlpha('#FFF8F3', '66'),
-    borderRadius: Radius.pill,
-    borderWidth: 3,
-    height: 74,
+    borderCurve: 'continuous',
+    borderRadius: Radius.md,
+    height: 92,
     overflow: 'hidden',
-    width: 74,
+    width: 60,
   },
-  lockSealGradient: {
+  lockSealFill: {
     alignItems: 'center',
     flex: 1,
     justifyContent: 'center',

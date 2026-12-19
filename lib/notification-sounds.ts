@@ -39,7 +39,7 @@ const CUSTOM_SOUND_FILE_NAMES: Record<CustomNotificationSoundId, string> = {
 };
 
 const CUSTOM_SOUND_CHANNEL_NAMES: Record<CustomNotificationSoundId, string> = {
-  'terracotta-chime': 'Checkpoint reminders · Terracotta Chime',
+  'terracotta-chime': 'Checkpoint reminders · Glacial Chime',
   'sunrise-pulse': 'Checkpoint reminders · Sunrise Pulse',
   'crisp-beacon': 'Checkpoint reminders · Crisp Beacon',
 };
@@ -47,14 +47,14 @@ const CUSTOM_SOUND_CHANNEL_NAMES: Record<CustomNotificationSoundId, string> = {
 export const NOTIFICATION_SOUND_OPTIONS: readonly NotificationSoundOption[] = [
   {
     id: 'terracotta-chime',
-    label: 'Terracotta Chime',
-    description: 'Warm marimba triad. The Checkpoint signature.',
+    label: 'Glacial Chime',
+    description: 'Three soft marimba notes.',
     previewDurationMs: 3400,
   },
   {
     id: 'sunrise-pulse',
     label: 'Sunrise Pulse',
-    description: 'A gentle rising glow for mornings.',
+    description: 'A gentle rising tone for mornings.',
     previewDurationMs: 5200,
   },
   {

@@ -2,10 +2,10 @@ import { GlassMaterial, GlassSurface } from '@/components/ui/glass-surface';
 import { AppButton } from '@/components/ui/app-button';
 import { Ionicons } from '@expo/vector-icons';
 import { ReactNode } from 'react';
-import { Pressable, StyleProp, StyleSheet, Text, View, ViewStyle } from 'react-native';
+import { GestureResponderEvent, Pressable, StyleProp, StyleSheet, Text, View, ViewStyle } from 'react-native';
 
 import { StatusPill } from '@/components/ui/status-pill';
-import { ClockType, Fonts, Radius, Spacing, TextPresets, getAppColors, getTonePalette } from '@/constants/theme';
+import { ClockType, Fonts, TabularType, Radius, Spacing, TextPresets, getAppColors, getTonePalette } from '@/constants/theme';
 import { useColorScheme } from '@/hooks/use-color-scheme';
 import { haptics } from '@/lib/haptics';
 
@@ -23,7 +23,7 @@ type FlowTopBarProps = {
   rightTone?: 'default' | 'primary';
   rightHaptic?: 'tap' | 'selection' | 'none';
   onLeftPress?: () => void;
-  onRightPress?: () => void;
+  onRightPress?: (event: GestureResponderEvent) => void;
   leftAccessibilityLabel?: string;
   rightAccessibilityLabel?: string;
 };
@@ -44,14 +44,15 @@ export function FlowTopBar({
   rightAccessibilityLabel,
 }: FlowTopBarProps) {
   const colors = getAppColors(useColorScheme());
+  const page = !onLeftPress;
   const leftActionLabel = leftAccessibilityLabel ?? leftLabel;
   const rightActionLabel = rightAccessibilityLabel ?? rightLabel;
   const rightIsPrimary = rightTone === 'primary';
-  const rightForeground = rightIsPrimary ? colors.primary : colors.text;
+  const rightForeground = rightIsPrimary ? colors.primaryText : colors.text;
 
   return (
     <View style={styles.topBar}>
-      <View style={styles.topBarActionSlot}>
+      {!page && <View style={styles.topBarActionSlot}>
         {(leftIcon || leftLabel) && onLeftPress ? (
           <Pressable
             accessibilityLabel={leftActionLabel}
@@ -60,26 +61,30 @@ export function FlowTopBar({
               haptics.selection();
               onLeftPress();
             }}
-            style={({ pressed }) => [styles.topBarAction, leftIcon && styles.topBarIconAction, pressed && styles.pressed]}>
-            <GlassMaterial material="control" radius={Radius.pill} />
+            style={({ pressed }) => [
+              styles.topBarAction,
+              leftIcon && styles.topBarIconAction,
+              { backgroundColor: colors.primarySurface },
+              pressed && styles.pressed,
+            ]}>
             {leftIcon ? (
-              <Ionicons color={colors.text} name={leftIcon} size={22} />
+              <Ionicons color={colors.text} name={leftIcon} size={20} />
             ) : (
               <Text style={[styles.topBarActionText, { color: colors.text }]}>{leftLabel}</Text>
             )}
           </Pressable>
         ) : null}
-      </View>
+      </View>}
 
-      <View style={styles.topBarCopy}>
-        <Text accessibilityRole="header" numberOfLines={2} style={[styles.topBarTitle, { color: colors.text }]}>
+      <View style={[styles.topBarCopy, page && styles.topBarPageCopy]}>
+        <Text accessibilityRole="header" maxFontSizeMultiplier={1.55} style={[styles.topBarTitle, page && TextPresets.titleLg, page && { textAlign: 'left' }, { color: colors.text }]}>
           {title}
         </Text>
         {(statusMessage || subtitle) ? (
           <Text
             accessibilityLiveRegion={statusMessage ? 'polite' : 'none'}
             numberOfLines={statusMessage ? 1 : undefined}
-            style={[styles.topBarSubtitle, { color: statusMessage ? colors.primary : colors.textSoft }]}>
+            style={[styles.topBarSubtitle, page && { fontSize: 16, lineHeight: 22, textAlign: 'left' }, { color: statusMessage ? colors.success : colors.textSoft }]}>
             {statusMessage ?? subtitle}
           </Text>
         ) : null}
@@ -90,19 +95,23 @@ export function FlowTopBar({
           <Pressable
             accessibilityLabel={rightActionLabel}
             accessibilityRole="button"
-            onPress={() => {
+            onPress={(event) => {
               const resolvedHaptic = rightHaptic ?? (rightIsPrimary ? 'tap' : 'selection');
               if (resolvedHaptic === 'tap') {
                 haptics.tap();
               } else if (resolvedHaptic === 'selection') {
                 haptics.selection();
               }
-              onRightPress();
+              onRightPress(event);
             }}
-            style={({ pressed }) => [styles.topBarAction, rightIcon && styles.topBarIconAction, pressed && styles.pressed]}>
-            <GlassMaterial material="control" radius={Radius.pill} tone={rightIsPrimary ? 'primary' : 'default'} />
+            style={({ pressed }) => [
+              styles.topBarAction,
+              rightIcon && styles.topBarIconAction,
+              { backgroundColor: rightIsPrimary ? colors.primary : colors.primarySurface },
+              pressed && styles.pressed,
+            ]}>
             {rightIcon ? (
-              <Ionicons color={rightForeground} name={rightIcon} size={rightIsPrimary ? 23 : 21} />
+              <Ionicons color={rightForeground} name={rightIcon} size={rightIsPrimary ? 22 : 20} />
             ) : (
               <Text style={[styles.topBarActionText, { color: rightForeground }]}>{rightLabel}</Text>
             )}
@@ -133,7 +142,7 @@ export function FlowIconBadge({
         styles.badge,
         size === 'small' && styles.badgeSmall,
         size === 'large' && styles.badgeLarge,
-        { backgroundColor: palette.backgroundColor, borderColor: palette.borderColor },
+        icon ? { borderWidth: 0 } : { backgroundColor: palette.backgroundColor, borderColor: palette.borderColor },
       ]}>
       {icon ? (
         <Ionicons color={palette.foregroundColor} name={icon} size={size === 'large' ? 31 : size === 'small' ? 17 : 23} />
@@ -189,7 +198,7 @@ export function FlowListRow({
       {!grouped && <GlassMaterial radius={Radius.md} />}
       {leading ? <View style={styles.rowLeading}>{leading}</View> : null}
       <View style={styles.rowCopy}>
-        {eyebrow ? <Text style={[styles.rowEyebrow, { color: colors.primary }]}>{eyebrow}</Text> : null}
+        {eyebrow ? <Text style={[styles.rowEyebrow, { color: colors.textSoft }]}>{eyebrow}</Text> : null}
         <Text style={[styles.rowTitle, { color: colors.text }]}>{title}</Text>
         {description ? <Text style={[styles.rowDescription, { color: colors.textSoft }]}>{description}</Text> : null}
       </View>
@@ -209,7 +218,8 @@ export function FlowListRow({
         onPress={onPress}
         style={({ pressed }) => [
           styles.listRow,
-          grouped && { borderRadius: 0, borderBottomColor: colors.line, borderBottomWidth: StyleSheet.hairlineWidth },
+          grouped && styles.groupedRow,
+          grouped && { borderTopColor: colors.line },
           pressed && styles.pressed,
           style,
         ]}>
@@ -218,11 +228,21 @@ export function FlowListRow({
     );
   }
 
-  return <View style={[styles.listRow, { borderColor: colors.border }, style]}>{content}</View>;
+  return (
+    <View
+      style={[
+        styles.listRow,
+        grouped && styles.groupedRow,
+        grouped && { borderTopColor: colors.line },
+        style,
+      ]}>
+      {content}
+    </View>
+  );
 }
 
 function FlowRowChevron({ color, isExpanded }: { color: string; isExpanded?: boolean }) {
-  return <Ionicons color={color} name={isExpanded ? 'chevron-down' : 'chevron-forward'} size={17} />;
+  return <Ionicons color={color} name={isExpanded ? 'chevron-down' : 'chevron-forward'} size={16} />;
 }
 
 export function FlowSectionLabel({ children }: { children: ReactNode }) {
@@ -235,7 +255,7 @@ export function FlowFooterButton({
   label,
   onPress,
   disabled,
-  icon = 'add',
+  icon,
 }: {
   label: string;
   onPress: () => void;
@@ -276,20 +296,21 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     flexDirection: 'row',
     justifyContent: 'space-between',
-    minHeight: 44,
+    minHeight: 48,
   },
   topBarActionSlot: {
-    alignItems: 'center',
+    alignItems: 'flex-start',
     justifyContent: 'center',
-    minWidth: 64,
+    minWidth: 60,
   },
   topBarActionSlotEnd: {
     alignItems: 'flex-end',
   },
   topBarAction: {
     borderRadius: Radius.pill,
-    paddingHorizontal: 10,
-    paddingVertical: 8,
+    justifyContent: 'center',
+    minHeight: 44,
+    paddingHorizontal: 16,
   },
   topBarIconAction: {
     alignItems: 'center',
@@ -301,9 +322,15 @@ const styles = StyleSheet.create({
   },
   topBarActionText: {
     ...TextPresets.label,
-    fontFamily: Fonts.rounded,
-    fontSize: 13,
-    lineHeight: 17,
+    fontFamily: Fonts.sans,
+    fontSize: 15,
+    lineHeight: 20,
+  },
+  // Starts at the top with or without a subtitle, so the title holds still between tabs.
+  topBarPageCopy: {
+    alignItems: 'flex-start',
+    alignSelf: 'flex-start',
+    gap: 1,
   },
   topBarCopy: {
     alignItems: 'center',
@@ -311,26 +338,25 @@ const styles = StyleSheet.create({
     gap: 1,
   },
   topBarTitle: {
-    fontFamily: Fonts.serif,
-    fontSize: 19,
-    fontWeight: '800',
-    letterSpacing: -0.35,
-    lineHeight: 23,
+    fontFamily: Fonts.sans,
+    fontSize: 17,
+    fontWeight: '600',
+    letterSpacing: -0.3,
+    lineHeight: 22,
     textAlign: 'center',
   },
   topBarSubtitle: {
     ...TextPresets.body,
-    fontSize: 12,
-    lineHeight: 16,
+    fontSize: 13,
+    lineHeight: 18,
     textAlign: 'center',
   },
   pressed: {
-    opacity: 0.78,
-    transform: [{ scale: 0.99 }],
+    opacity: 0.7,
   },
   badge: {
     alignItems: 'center',
-    borderRadius: 12,
+    borderRadius: Radius.lg,
     borderWidth: 1,
     height: 44,
     justifyContent: 'center',
@@ -342,7 +368,7 @@ const styles = StyleSheet.create({
     width: 32,
   },
   badgeLarge: {
-    borderRadius: 14,
+    borderRadius: Radius.lg,
     height: 56,
     width: 56,
   },
@@ -360,10 +386,16 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     borderRadius: Radius.md,
     flexDirection: 'row',
-    gap: 10,
-    minHeight: 56,
-    paddingHorizontal: 11,
-    paddingVertical: 9,
+    gap: Spacing.md,
+    minHeight: 60,
+    paddingHorizontal: Spacing.lg,
+    paddingVertical: Spacing.md,
+  },
+  // Rows inside a section share its surface. A hairline separates them, and they take no card of their own.
+  groupedRow: {
+    borderRadius: 0,
+    borderTopWidth: StyleSheet.hairlineWidth,
+    paddingHorizontal: 0,
   },
   rowLeading: {
     alignItems: 'center',
@@ -376,21 +408,23 @@ const styles = StyleSheet.create({
   },
   rowEyebrow: {
     ...TextPresets.eyebrow,
-    ...ClockType,
-    fontSize: 11,
-    lineHeight: 14,
+    ...TabularType,
+    fontSize: 13,
+    lineHeight: 18,
   },
   rowTitle: {
     ...TextPresets.label,
     flexShrink: 1,
-    fontSize: 14,
-    lineHeight: 18,
+    fontSize: 17,
+    fontWeight: '500',
+    letterSpacing: -0.2,
+    lineHeight: 22,
   },
   rowDescription: {
     ...TextPresets.body,
     flexShrink: 1,
-    fontSize: 12,
-    lineHeight: 16,
+    fontSize: 14,
+    lineHeight: 19,
   },
   rowTrailing: {
     alignItems: 'center',
@@ -399,29 +433,26 @@ const styles = StyleSheet.create({
     justifyContent: 'flex-end',
   },
   sectionLabel: {
-    ...TextPresets.eyebrow,
-    fontSize: 11,
-    letterSpacing: 0.5,
-    lineHeight: 14,
+    fontFamily: Fonts.sans,
+    fontSize: 15,
+    fontWeight: '600',
+    lineHeight: 20,
   },
   metricTile: {
-    borderRadius: 12,
-    borderWidth: 1,
+    borderRadius: Radius.lg,
     flex: 1,
     gap: Spacing.xs,
     minWidth: 0,
-    padding: 11,
+    padding: Spacing.lg,
   },
   metricValue: {
     ...ClockType,
-    fontSize: 27,
-    fontWeight: '800',
-    letterSpacing: -0.6,
-    lineHeight: 31,
+    fontSize: 34,
+    lineHeight: 38,
   },
   metricHelper: {
     ...TextPresets.body,
-    fontSize: 12,
-    lineHeight: 16,
+    fontSize: 13,
+    lineHeight: 18,
   },
 });

@@ -1,10 +1,11 @@
 import { Ionicons } from '@expo/vector-icons';
 import * as Clipboard from 'expo-clipboard';
-import { LinearGradient } from 'expo-linear-gradient';
 import { useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router';
 import { ReactNode, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  I18nManager,
+  AccessibilityInfo,
+  GestureResponderEvent,
+  TextInput,
   Keyboard,
   KeyboardAvoidingView,
   Modal,
@@ -19,31 +20,29 @@ import {
   ViewStyle,
 } from 'react-native';
 import Animated, {
-  Easing,
   cancelAnimation,
   interpolate,
   useAnimatedStyle,
   useSharedValue,
   withDelay,
-  withRepeat,
-  withSequence,
   withSpring,
   withTiming,
 } from 'react-native-reanimated';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { scheduleOnRN } from 'react-native-worklets';
 
+import { OutcomePreview } from '@/components/ui/outcome-preview';
+import { getInitials, CircleSeat, CircleTable, PersonDisc, SeatStatus } from '@/components/ui/circle-table';
 import { AppButton } from '@/components/ui/app-button';
 import { AppIconButton } from '@/components/ui/app-icon-button';
 import { AppInput } from '@/components/ui/app-input';
 import { AppScreen } from '@/components/ui/app-screen';
 import { EmptyState } from '@/components/ui/empty-state';
-import { FlowIconBadge, FlowPanel, FlowTopBar } from '@/components/ui/flow-primitives';
-import { GlassMaterial, GlassSurface } from '@/components/ui/glass-surface';
+import { FlowPanel, FlowTopBar } from '@/components/ui/flow-primitives';
+import { GlassMaterial } from '@/components/ui/glass-surface';
 import { LoadingBlock } from '@/components/ui/loading-block';
 import { SkeletonRefreshPill } from '@/components/ui/skeleton';
 import { StateCard } from '@/components/ui/state-card';
-import { StatusPill } from '@/components/ui/status-pill';
 import {
   checklistSpring,
   dialogExitTiming,
@@ -55,13 +54,13 @@ import {
 } from '@/constants/motion';
 import {
   AppColors,
-  ClockType,
   Fonts,
   Radius,
   Spacing,
+  TabularType,
   TextPresets,
   getAppColors,
-  withAlpha,
+  Gutter,
 } from '@/constants/theme';
 import { useColorScheme } from '@/hooks/use-color-scheme';
 import { trackAnalyticsEvent } from '@/lib/analytics';
@@ -129,22 +128,6 @@ function isSameLocalDay(timestamp: string, day = new Date()) {
   );
 }
 
-function getInitials(label: string) {
-  const cleaned = label.trim().replace(/^@+/, '');
-
-  if (!cleaned) {
-    return '•';
-  }
-
-  const parts = cleaned.split(/\s+/).filter(Boolean);
-
-  if (parts.length >= 2) {
-    return `${parts[0][0] ?? ''}${parts[1][0] ?? ''}`.toUpperCase();
-  }
-
-  return cleaned.slice(0, 2).toUpperCase();
-}
-
 function getShortFirstName(label: string) {
   const trimmed = label.trim();
   if (!trimmed || trimmed === 'You') {
@@ -194,29 +177,6 @@ function getActivityActionCopy(item: CircleActivityItem) {
   }
 
   return ' scanned ';
-}
-
-function getClearMethodBadge(item: CircleActivityItem): {
-  icon: keyof typeof Ionicons.glyphMap;
-  label: string;
-} {
-  if (item.completionMethod === 'confirm') {
-    if (item.checklistItemCount && item.checklistItemCount > 0) {
-      return {
-        icon: 'checkbox-outline',
-        label: `Checklist · ${item.checklistItemCount}`,
-      };
-    }
-    return {
-      icon: 'checkmark-done-outline',
-      label: 'Checked in',
-    };
-  }
-
-  return {
-    icon: 'scan-outline',
-    label: 'Scanned',
-  };
 }
 
 function formatActivityTime(timestamp: string) {
@@ -463,7 +423,7 @@ export default function CirclesScreen() {
   const params = useLocalSearchParams<{ from?: string; inviteCode?: string }>();
   const colorScheme = useColorScheme();
   const colors = getAppColors(colorScheme);
-  const isDark = colorScheme === 'dark';
+
   const {
     configured,
     isLoading,
@@ -644,7 +604,9 @@ export default function CirclesScreen() {
     let isMounted = true;
     setInvitePreview(undefined);
 
-    if (invite && configured) {
+    if (invite && !isInviteCode(invite.code)) {
+      setInvitePreview(null);
+    } else if (invite && configured) {
       // Without the details the invite can still be used, just without names.
       getCircleInvitePreview(invite).then(
         (preview) => {
@@ -662,6 +624,7 @@ export default function CirclesScreen() {
   }, [configured, invite]);
 
   const dismissInvite = useCallback(() => {
+    setInviteCode('');
     setInvite(null);
     void clearPendingCircleInvite().catch(() => null);
   }, []);
@@ -785,8 +748,12 @@ export default function CirclesScreen() {
     setIsCircleSheetVisible(false);
   }, []);
 
+  const sheetOpener = useRef<GestureResponderEvent['currentTarget'] | null>(null);
+  const sheetHeading = useRef<Text>(null);
+  const inviteField = useRef<TextInput>(null);
   const openCircleSheet = useCallback(
-    (initialMode?: 'create' | 'join') => {
+    (event: GestureResponderEvent, initialMode?: 'create' | 'join') => {
+      sheetOpener.current = event.currentTarget;
       setSheetError('');
       setCircleSheetMode(initialMode ?? (circles.length === 0 ? 'create' : 'join'));
       isSheetVisibleRef.current = true;
@@ -862,7 +829,7 @@ export default function CirclesScreen() {
     } catch (error) {
       haptics.error();
       void alert({
-        title: 'Unable to join',
+        title: 'Couldn’t join',
         description: getErrorMessage(error, 'The invite could not be used right now.'),
         tone: 'warning',
       });
@@ -872,10 +839,18 @@ export default function CirclesScreen() {
   };
 
   const handleJoinCircle = async () => {
-    const normalizedInviteCode = extractCircleInviteCode(inviteCode);
+    const normalizedInviteCode = extractCircleInviteCode(inviteCode).trim();
 
     if (!normalizedInviteCode) {
+      inviteField.current?.focus();
       setSheetError('Paste the invite link or code you received.');
+      haptics.warning();
+      return;
+    }
+
+    if (!isInviteCode(normalizedInviteCode)) {
+      inviteField.current?.focus();
+      setSheetError('Use the 12-character code (0–9 and A–F) or paste the full invite link.');
       haptics.warning();
       return;
     }
@@ -883,7 +858,8 @@ export default function CirclesScreen() {
     // Joining needs an account, so keep the code and show the invite with "Sign in to join".
     if (!user) {
       const nextInvite = { code: normalizedInviteCode };
-      haptics.success();
+      haptics.selection();
+      setInvitePreview(undefined);
       setInvite(nextInvite);
       void savePendingCircleInvite(nextInvite).catch(() => null);
       setInviteCode('');
@@ -932,7 +908,7 @@ export default function CirclesScreen() {
       });
     } catch (error) {
       void alert({
-        title: 'Unable to share invite',
+        title: 'Couldn’t share the invite',
         description: getErrorMessage(error, 'The invite code could not be shared.'),
         tone: 'warning',
       });
@@ -955,7 +931,7 @@ export default function CirclesScreen() {
     } catch (error) {
       haptics.error();
       void alert({
-        title: 'Unable to copy',
+        title: 'Couldn’t copy',
         description: getErrorMessage(error, 'The invite code could not be copied.'),
         tone: 'warning',
       });
@@ -984,7 +960,7 @@ export default function CirclesScreen() {
     } catch (error) {
       haptics.error();
       void alert({
-        title: 'Unable to send nudge',
+        title: 'Couldn’t send that',
         description: getErrorMessage(error, 'The nudge could not be sent right now.'),
         tone: 'warning',
       });
@@ -1010,7 +986,7 @@ export default function CirclesScreen() {
     } catch (error) {
       haptics.error();
       void alert({
-        title: 'Unable to reply',
+        title: 'Couldn’t send that',
         description: getErrorMessage(error, 'The reply could not be sent right now.'),
         tone: 'warning',
       });
@@ -1093,7 +1069,7 @@ export default function CirclesScreen() {
       setVisibleActivityLimit((currentLimit) => currentLimit + ACTIVITY_VISIBLE_STEP);
     } catch (error) {
       void alert({
-        title: 'Unable to load older activity',
+        title: 'Older activity didn’t load',
         description: getErrorMessage(error, 'Try again in a moment.'),
         tone: 'warning',
       });
@@ -1167,49 +1143,51 @@ export default function CirclesScreen() {
   );
 
   return (
-    <AppScreen hasDock contentStyle={styles.screenContent}>
+    <>
+      <AppScreen hasDock contentStyle={styles.screenContent}
+      scrollProps={{ accessibilityElementsHidden: isCircleSheetMounted,
+        importantForAccessibility: isCircleSheetMounted ? 'no-hide-descendants' : 'auto' }}>
       <FlowTopBar
-        onRightPress={showTopAddAction ? () => openCircleSheet() : undefined}
+        onRightPress={showTopAddAction ? openCircleSheet : undefined}
         rightAccessibilityLabel={showTopAddAction ? 'Create or join a circle' : undefined}
         rightIcon={showTopAddAction ? 'add' : undefined}
         rightTone="primary"
         statusMessage={statusFeedback}
-        subtitle="Small groups, real accountability."
+        subtitle={mayHaveCircles ? undefined : 'Two to four people you trust.'}
         title="Circles"
       />
 
       {!configured ? (
         <StateCard
           actionLabel="Go to Today"
-          description="Local checkpoints still work on this device. Circles are optional and are not available in this build yet."
+          description="They aren’t available in this version. Everything else works without them."
           onAction={() => router.push('/')}
-          title="Circles are optional"
+          title="No circles here yet"
         />
       ) : isLoading ? (
         <LoadingBlock
-          description="Loading your account session for circles."
+          description="Getting your circles."
           layout="list"
           title="Loading circles"
         />
       ) : !hasLoadedActivationGate ? (
         <LoadingBlock
-          description="Checking whether your first clear is ready."
+          description="Getting your circles."
           layout="compact"
           title="Loading circles"
         />
       ) : needsFirstClear ? (
         <EmptyState
           actionLabel="Create a checkpoint"
-          description="Clear one checkpoint first. Circles unlock after you prove the loop works for you."
-          eyebrow="Circles"
+          description="A circle is a small private group that sees the check-ins you choose to share. Already invited? Join with a code."
           icon="scan-outline"
           onAction={() => router.push({ pathname: '/create', params: { returnTo: '/circles' } })}
-          title="Clear one checkpoint first"
+          title="Check in once, then invite someone"
           tone="primary">
           <AppButton
             icon="ticket-outline"
             label="Join with a code"
-            onPress={() => openCircleSheet('join')}
+            onPress={(event) => openCircleSheet(event, 'join')}
             variant="secondary"
           />
         </EmptyState>
@@ -1218,25 +1196,22 @@ export default function CirclesScreen() {
           actionLabel="Sign in to join"
           onAction={() => router.push('/sync')}
           onDismiss={dismissInvite}
+          onEdit={(event) => { setInviteCode(invite.code); openCircleSheet(event, 'join'); }}
           preview={invitePreview}
         />
       ) : !user ? (
         <CircleStoryGate
           colors={colors}
-          eyebrow="How circles work"
-          isDark={isDark}
           primaryActionLabel="Sign in to start a circle"
-          primaryIcon="people-outline"
           onPrimaryAction={() => router.push('/sync')}
-          onSecondaryAction={() => openCircleSheet('join')}
+          onSecondaryAction={(event) => openCircleSheet(event, 'join')}
           secondaryActionLabel="Join with a code"
-          secondaryIcon="ticket-outline"
-          subtitle="Create a private crew for morning wake-ups or gym check-ins. Cleared proofs build shared momentum, and one tap nudges a friend who slips."
-          title="Accountability works better with 2–4 people you trust."
+          subtitle="Everyone sees the check-ins you choose to share. When someone misses one, you can send them a kind word."
+          title="A few people you trust, round the same day."
         />
       ) : isProfileLoading ? (
         <LoadingBlock
-          description="Checking your profile before loading circles."
+          description="Getting your circles."
           layout="compact"
           title="Loading circles"
         />
@@ -1247,7 +1222,7 @@ export default function CirclesScreen() {
           onAction={() => {
             void refreshProfile();
           }}
-          title="Can't reach your circle"
+          title="Can’t reach your circles"
           tone="danger"
         />
       ) : !isProfileComplete ? (
@@ -1255,8 +1230,8 @@ export default function CirclesScreen() {
           actionLabel="Complete profile"
           description={
             invite
-              ? 'Save your display name and handle, then come back here to accept your invite.'
-              : 'Save your display name and handle first so your crew recognizes your clears.'
+              ? 'Choose a display name and handle, then come back here to accept your invite.'
+              : 'Choose a display name and handle, so people know who you are.'
           }
           onAction={() => router.push('/account')}
           title="Finish your profile"
@@ -1271,6 +1246,7 @@ export default function CirclesScreen() {
                 void handleAcceptInvite();
               }}
               onDismiss={dismissInvite}
+                  onEdit={(event) => { setInviteCode(invite.code); openCircleSheet(event, 'join'); }}
               preview={invitePreview}
             />
           ) : null}
@@ -1304,14 +1280,14 @@ export default function CirclesScreen() {
               onAction={() => {
                 void loadCircles({ force: true, showRefreshing: true });
               }}
-              title="Could not refresh circles"
+              title="Circles didn’t refresh"
               tone="danger"
             />
           ) : null}
 
           {!loadError && !hasLoadedCircles && isRefreshing ? (
             <LoadingBlock
-              description="Pulling in your circles and recent activity."
+              description="Getting your circles."
               layout="list"
               title="Loading circles"
             />
@@ -1320,16 +1296,12 @@ export default function CirclesScreen() {
           {!loadError && hasLoadedCircles && circles.length === 0 && !invite ? (
             <CircleStoryGate
               colors={colors}
-              eyebrow="YOUR FIRST CIRCLE"
-              isDark={isDark}
-              onPrimaryAction={() => openCircleSheet('create')}
-              onSecondaryAction={() => openCircleSheet('join')}
+              onPrimaryAction={(event) => openCircleSheet(event, 'create')}
+              onSecondaryAction={(event) => openCircleSheet(event, 'join')}
               primaryActionLabel="Create a circle"
-              primaryIcon="add"
               secondaryActionLabel="Join with invite code"
-              secondaryIcon="ticket-outline"
-              subtitle="Start a private circle for your daily anchors, or paste an invite pass from a friend to see live clears and send timely nudges."
-              title="Accountability works better with 2–4 people you trust."
+              subtitle="Start one and invite people, or join a friend’s with their code. You choose what each checkpoint shares."
+              title="A few people you trust, round the same day."
             />
           ) : null}
 
@@ -1367,7 +1339,6 @@ export default function CirclesScreen() {
                   circleStreak={circleStreak}
                   clearedToday={pulseSummary.clearedToday}
                   colors={colors}
-                  isDark={isDark}
                   isRefreshing={isRefreshing}
                   memberCount={pulseMemberCount}
                   missedToday={pulseSummary.missedToday}
@@ -1377,7 +1348,7 @@ export default function CirclesScreen() {
                 />
               </CircleReveal>
 
-              <CircleReveal delayMs={55} style={styles.screenSection}>
+              <CircleReveal delayMs={0} style={styles.screenSection}>
                 <View style={styles.sectionHeader}>
                   <Text style={[styles.sectionTitle, { color: colors.text }]}>Recent activity</Text>
                   {isRefreshing ? (
@@ -1395,7 +1366,7 @@ export default function CirclesScreen() {
 
                 {isRefreshing && activityItems.length === 0 ? (
                   <LoadingBlock
-                    description="Checking for shared clears and misses."
+                    description="Getting the latest."
                     layout="compact"
                     title="Loading activity"
                     variant="inline"
@@ -1407,7 +1378,6 @@ export default function CirclesScreen() {
                         <CircleActivityCard
                           colors={colors}
                           hasNudged={nudgedEventIds.has(item.id)}
-                          isDark={isDark}
                           isNudging={nudgingEventId === item.id}
                           item={item}
                           key={item.id}
@@ -1424,7 +1394,7 @@ export default function CirclesScreen() {
                     {canLoadOlderActivity ? (
                       <AppButton
                         disabled={isLoadingOlderActivity}
-                        label={isLoadingOlderActivity ? 'Loading...' : 'Load older activity'}
+                        label={isLoadingOlderActivity ? 'Loading…' : 'Load older activity'}
                         onPress={() => {
                           void handleLoadOlderActivity();
                         }}
@@ -1435,26 +1405,23 @@ export default function CirclesScreen() {
                     ) : null}
                   </>
                 ) : (
-                  <FlowPanel style={styles.emptyActivityPanel} tone="muted">
-                    <View style={[styles.emptyActivityIcon, { backgroundColor: colors.primarySurface }]}>
-                      <Ionicons color={colors.primary} name="pulse-outline" size={20} />
-                    </View>
+                  <View style={[styles.emptyActivityPanel, { borderTopColor: colors.line }]}>
                     <View style={styles.emptyActivityCopy}>
                       <Text style={[styles.emptyActivityTitle, { color: colors.text }]}>
                         {activityItems.length > 0
                           ? 'Quiet in this circle'
-                          : 'Waiting on the first check-in'}
+                          : 'No check-ins yet'}
                       </Text>
                       <Text style={[styles.emptyActivityText, { color: colors.textSoft }]}>
                         {activityItems.length > 0
-                          ? 'No activity for this circle in the loaded updates yet.'
-                          : 'Shared clears and missed checkpoints will appear here as your crew runs their alarms.'}
+                          ? 'Nothing shared here recently.'
+                          : 'Check-ins people choose to share show up here.'}
                       </Text>
                     </View>
                     {canLoadOlderActivity ? (
                       <AppButton
                         disabled={isLoadingOlderActivity}
-                        label={isLoadingOlderActivity ? 'Loading...' : 'Look further back'}
+                        label={isLoadingOlderActivity ? 'Loading…' : 'Look further back'}
                         onPress={() => {
                           void handleLoadOlderActivity();
                         }}
@@ -1462,14 +1429,14 @@ export default function CirclesScreen() {
                         variant="ghost"
                       />
                     ) : null}
-                  </FlowPanel>
+                  </View>
                 )}
               </CircleReveal>
 
-              <CircleReveal delayMs={105} style={styles.screenSection}>
+              <CircleReveal delayMs={0} style={styles.screenSection}>
                 <View style={styles.sectionHeader}>
                   <Text style={[styles.sectionTitle, { color: colors.text }]}>
-                    {circles.length === 1 ? 'Invite pass' : 'Your circles'}
+                    {circles.length === 1 ? 'Your circle' : 'Your circles'}
                   </Text>
                   <View style={styles.sectionHeaderActions}>
                     {isRefreshing ? (
@@ -1488,7 +1455,6 @@ export default function CirclesScreen() {
                       circle={circle}
                       colors={colors}
                       isCopied={copiedCircleId === circle.id}
-                      isDark={isDark}
                       key={circle.id}
                       onCopy={() => {
                         void handleCopyInviteCode(circle);
@@ -1508,7 +1474,16 @@ export default function CirclesScreen() {
         </>
       )}
 
+      </AppScreen>
       <Modal
+        onShow={() => {
+          if (sheetHeading.current) AccessibilityInfo.sendAccessibilityEvent(sheetHeading.current, 'focus');
+        }}
+        onDismiss={() => {
+          const opener = sheetOpener.current;
+          sheetOpener.current = null;
+          if (opener && !isSheetVisibleRef.current) AccessibilityInfo.sendAccessibilityEvent(opener, 'focus');
+        }}
         animationType="none"
         onRequestClose={closeCircleSheet}
         statusBarTranslucent
@@ -1517,7 +1492,7 @@ export default function CirclesScreen() {
         <KeyboardAvoidingView
           behavior={Platform.OS === 'ios' ? 'padding' : undefined}
           style={styles.sheetOverlay}>
-          <Animated.View
+          <Animated.View accessibilityElementsHidden importantForAccessibility="no-hide-descendants"
             style={[
               styles.sheetBackdrop,
               { backgroundColor: colors.overlay },
@@ -1531,8 +1506,8 @@ export default function CirclesScreen() {
             />
           </Animated.View>
 
-          <Animated.View style={[styles.sheetStack, sheetContainerStyle]}>
-            <View style={[styles.sheet, { borderColor: colors.border }]}>
+          <Animated.View accessibilityViewIsModal onAccessibilityEscape={closeCircleSheet} style={[styles.sheetStack, sheetContainerStyle]}>
+            <View style={styles.sheet}>
               <GlassMaterial material="sheet" radius={Radius.xl} />
               <ScrollView
                 bounces={false}
@@ -1545,13 +1520,13 @@ export default function CirclesScreen() {
 
                 <View style={styles.sheetHeader}>
                   <View style={styles.sheetTitleWrap}>
-                    <Text style={[styles.sheetTitle, { color: colors.text }]}>
+                    <Text ref={sheetHeading} accessibilityRole="header" style={[styles.sheetTitle, { color: colors.text }]}>
                       {circleSheetMode === 'create' ? 'Start a circle' : 'Join a circle'}
                     </Text>
                     <Text style={[styles.sheetSubtitle, { color: colors.textSoft }]}>
                       {circleSheetMode === 'create'
-                        ? 'Keep it small — 2 to 4 people you actually check in with.'
-                        : 'Paste an invite pass or code from someone you trust.'}
+                        ? 'Keep it small: two to four people you trust.'
+                        : 'Paste the link or code you were sent.'}
                     </Text>
                   </View>
                   <Pressable
@@ -1563,10 +1538,10 @@ export default function CirclesScreen() {
                     }}
                     style={({ pressed }) => [
                       styles.sheetCloseButton,
+                      { backgroundColor: colors.primarySurface },
                       pressed ? styles.pressed : null,
                     ]}>
-                    <GlassMaterial material="control" radius={Radius.pill} />
-                    <Ionicons color={colors.textSoft} name="close" size={18} />
+                    <Ionicons color={colors.text} name="close" size={20} />
                   </Pressable>
                 </View>
 
@@ -1590,7 +1565,6 @@ export default function CirclesScreen() {
                             styles.sheetModeButton,
                             {
                               backgroundColor: isSelected ? colors.elevated : 'transparent',
-                              borderColor: isSelected ? colors.line : 'transparent',
                             },
                           ]}>
                           <Text
@@ -1611,7 +1585,6 @@ export default function CirclesScreen() {
                     <AppInput
                       autoCapitalize="words"
                       error={sheetError || undefined}
-                      inputStyle={styles.sheetInput}
                       label="Circle name"
                       onChangeText={(value) => {
                         setSheetError('');
@@ -1621,8 +1594,8 @@ export default function CirclesScreen() {
                       value={circleName}
                     />
                     <AppInput
-                      inputStyle={[styles.sheetInput, styles.sheetMultilineInput]}
-                      label="What keeps you showing up?"
+                      inputStyle={styles.sheetMultilineInput}
+                      label="What is it for?"
                       multiline
                       onChangeText={setCircleDescription}
                       placeholder="Optional — e.g. 6:30am desk scan before coffee"
@@ -1630,10 +1603,8 @@ export default function CirclesScreen() {
                     />
                     <AppButton
                       disabled={isSubmitting}
-                      icon="people-outline"
                       label={isSubmitting ? 'Creating…' : 'Create circle'}
                       onPress={handleCreateCircle}
-                      style={styles.sheetButton}
                     />
                   </View>
                 ) : (
@@ -1642,7 +1613,8 @@ export default function CirclesScreen() {
                       autoCapitalize="none"
                       autoCorrect={false}
                       error={sheetError || undefined}
-                      inputStyle={styles.sheetInput}
+                      ref={inviteField}
+                      accessibilityLabel={sheetError ? `Invite link or code. ${sheetError}` : undefined}
                       label="Invite link or code"
                       onChangeText={(value) => {
                         setSheetError('');
@@ -1669,10 +1641,8 @@ export default function CirclesScreen() {
                     ) : null}
                     <AppButton
                       disabled={isSubmitting}
-                      icon="enter-outline"
-                      label={isSubmitting ? 'Joining…' : user ? 'Join circle' : 'Continue'}
+                      label={isSubmitting ? 'Joining…' : user ? 'Join circle' : 'Check code'}
                       onPress={handleJoinCircle}
-                      style={styles.sheetButton}
                     />
                   </View>
                 )}
@@ -1681,8 +1651,12 @@ export default function CirclesScreen() {
           </Animated.View>
         </KeyboardAvoidingView>
       </Modal>
-    </AppScreen>
+    </>
   );
+}
+
+function isInviteCode(code: string) {
+  return /^[a-f0-9]{12}$/i.test(code.trim());
 }
 
 function CircleInviteCard({
@@ -1690,42 +1664,34 @@ function CircleInviteCard({
   disabled,
   onAction,
   onDismiss,
+  onEdit,
   preview,
 }: {
   actionLabel: string;
   disabled?: boolean;
   onAction: () => void;
   onDismiss: () => void;
+  onEdit: (event: GestureResponderEvent) => void;
   preview: CircleInvitePreview | null | undefined;
 }) {
-  if (preview === null) {
-    return (
-      <StateCard
-        actionLabel="Dismiss"
-        actionVariant="secondary"
-        description="It may have been replaced. Ask your friend to share a new one."
-        onAction={onDismiss}
-        title="This invite no longer works"
-      />
-    );
-  }
-
   return (
     <StateCard
-      description={`Members see the check-ins you choose to share and can cheer you on.${
-        preview ? ` ${formatMemberCount(preview.memberCount)} so far.` : ''
-      }`}
       eyebrow="Circle invite"
-      title={
-        !preview
-          ? 'You’re invited to a circle'
-          : preview.inviterName
-            ? `${preview.inviterName} invited you to ${preview.circleName}`
-            : `You’re invited to ${preview.circleName}`
-      }
+      title={preview === null ? 'This invite is unavailable'
+        : !preview ? 'Code not verified'
+        : preview.inviterName ? `${preview.inviterName} invited you to ${preview.circleName}`
+        : `Invitation to ${preview.circleName}`}
+      description={preview === null ? 'The code may have expired or been replaced. Check it or ask for a new link.'
+        : !preview ? 'You haven’t joined a circle. Membership starts only after the code is accepted.'
+        : `${formatMemberCount(preview.memberCount)}. Only the check-ins you choose to share are visible.`}
       tone="primary">
-      <AppButton disabled={disabled} icon="enter-outline" label={actionLabel} onPress={onAction} />
-      <AppButton disabled={disabled} label="Not now" onPress={onDismiss} size="compact" variant="ghost" />
+      {preview !== null ? (
+        <AppButton disabled={disabled}
+          label={preview ? actionLabel : actionLabel.startsWith('Sign') ? 'Sign in to verify' : 'Verify and join'}
+          onPress={onAction} />
+      ) : null}
+      <AppButton disabled={disabled} label="Edit code" onPress={onEdit} variant="secondary" />
+      <AppButton disabled={disabled} label="Cancel" onPress={onDismiss} variant="ghost" />
     </StateCard>
   );
 }
@@ -1765,58 +1731,10 @@ function CircleReveal({
   return <Animated.View style={[style, animatedStyle]}>{children}</Animated.View>;
 }
 
-function PulseBreathingDot({ color, pulse }: { color: string; pulse: boolean }) {
-  const { reduceMotion } = useMaterialPreferences();
-  const breath = useSharedValue(0);
-
-  useEffect(() => {
-    cancelAnimation(breath);
-    if (!pulse || reduceMotion) {
-      breath.set(0);
-      return;
-    }
-
-    breath.set(
-      withRepeat(
-        withSequence(
-          withTiming(1, { duration: 1050, easing: Easing.inOut(Easing.sin) }),
-          withTiming(0, { duration: 1050, easing: Easing.inOut(Easing.sin) })
-        ),
-        -1,
-        false
-      )
-    );
-    return () => cancelAnimation(breath);
-  }, [breath, pulse, reduceMotion]);
-
-  const haloStyle = useAnimatedStyle(() => {
-    if (!pulse || reduceMotion) {
-      return { opacity: 0, transform: [{ scale: 1 }] };
-    }
-
-    const p = breath.get();
-    return {
-      opacity: interpolate(p, [0, 1], [0.22, 0.62]),
-      transform: [{ scale: interpolate(p, [0, 1], [1, 2.15]) }],
-    };
-  });
-
-  return (
-    <View style={styles.pulseDotStage}>
-      <Animated.View
-        pointerEvents="none"
-        style={[styles.pulseDotHalo, { backgroundColor: color }, haloStyle]}
-      />
-      <View style={[styles.pulseDotCore, { backgroundColor: color }]} />
-    </View>
-  );
-}
-
 function CirclePulseHero({
   circleStreak,
   clearedToday,
   colors,
-  isDark,
   isRefreshing,
   memberCount,
   missedToday,
@@ -1827,7 +1745,6 @@ function CirclePulseHero({
   circleStreak: number;
   clearedToday: number;
   colors: AppColors;
-  isDark: boolean;
   isRefreshing: boolean;
   memberCount: number;
   missedToday: number;
@@ -1835,468 +1752,65 @@ function CirclePulseHero({
   participants: CircleParticipant[];
   title: string;
 }) {
-  const { reduceMotion } = useMaterialPreferences();
-  const totalToday = clearedToday + missedToday;
-  const clearRatio = totalToday > 0 ? clearedToday / totalToday : 0;
-  const targetScale = totalToday > 0 ? Math.max(0.06, Math.min(1, clearRatio)) : 0.04;
-  const fill = useSharedValue(reduceMotion ? targetScale : 0.04);
-
-  useEffect(() => {
-    cancelAnimation(fill);
-    if (reduceMotion) {
-      fill.set(targetScale);
-      return;
-    }
-
-    fill.set(
-      withDelay(80, withTiming(targetScale, { duration: 540, easing: Easing.out(Easing.cubic) }))
-    );
-    return () => cancelAnimation(fill);
-  }, [fill, reduceMotion, targetScale]);
-
-  const barStyle = useAnimatedStyle(() => ({
-    transform: [{ scaleX: Math.max(0.04, Math.min(1, fill.get())) }],
-  }));
-
-  const isAllClear = clearedToday > 0 && missedToday === 0;
-  const hasNudgeable = nudgeableToday > 0;
-
-  const washColors: readonly [string, string, string] = hasNudgeable
-    ? [
-        withAlpha(colors.danger, isDark ? '24' : '18'),
-        withAlpha(colors.primary, isDark ? '14' : '0E'),
-        'rgba(0, 0, 0, 0)',
-      ]
-    : isAllClear
-      ? [
-          withAlpha(colors.success, isDark ? '24' : '16'),
-          withAlpha(colors.glow, isDark ? '14' : '14'),
-          'rgba(0, 0, 0, 0)',
-        ]
-      : [
-          withAlpha(colors.glow, isDark ? '24' : '30'),
-          withAlpha(colors.primary, isDark ? '12' : '0B'),
-          'rgba(0, 0, 0, 0)',
-        ];
-
-  const pillToneColor = hasNudgeable
-    ? colors.danger
-    : isAllClear
-      ? colors.success
-      : totalToday > 0
-        ? colors.primary
-        : colors.textSoft;
-
-  const pillSurfaceColor = hasNudgeable
-    ? colors.dangerSurface
-    : isAllClear
-      ? colors.successSurface
-      : totalToday > 0
-        ? colors.primarySurface
-        : colors.panelMuted;
-
-  const pillLabel = hasNudgeable
-    ? `${nudgeableToday} to nudge`
-    : isAllClear
-      ? 'All clear'
-      : totalToday > 0
-        ? `${Math.round(clearRatio * 100)}% clear`
-        : formatMemberCount(memberCount);
-
-  const momentumGradient: readonly [string, string] = isAllClear
-    ? [colors.success, colors.success]
-    : clearedToday > 0
-      ? [colors.success, colors.primary]
+  const detail =
+    nudgeableToday > 0
+      ? `${missedToday} missed, ${nudgeableToday} to nudge`
       : missedToday > 0
-        ? [colors.danger, colors.primaryStrong]
-        : [withAlpha(colors.primary, '66'), withAlpha(colors.primary, '44')];
-
-  const trackColor =
-    missedToday > 0 ? withAlpha(colors.danger, isDark ? '34' : '24') : colors.line;
+        ? `${missedToday} missed`
+        : clearedToday > 0
+          ? 'None missed'
+          : formatMemberCount(memberCount);
 
   return (
-    <FlowPanel
-      style={[
-        styles.pulseCard,
-        hasNudgeable && {
-          borderColor: withAlpha(colors.danger, '52'),
-        },
-      ]}
-      tone="primary">
-      <LinearGradient
-        colors={washColors}
-        end={{ x: 0.92, y: 1 }}
-        pointerEvents="none"
-        start={{ x: 0.08, y: 0 }}
-        style={StyleSheet.absoluteFillObject}
-      />
-
-      <View style={styles.pulseHeader}>
-        <View style={styles.pulseTitleWrap}>
-          <Text style={[styles.pulseEyebrow, { color: pillToneColor }]}>
-            {totalToday > 0 ? 'CIRCLE PULSE' : 'GROUP ENERGY'}
-          </Text>
-          <Text numberOfLines={2} style={[styles.pulseTitle, { color: colors.text }]}>
-            {title}
-          </Text>
-          {circleStreak >= 2 ? <CircleStreakBadge colors={colors} streak={circleStreak} /> : null}
-        </View>
-
-        {isRefreshing && totalToday === 0 ? (
-          <SkeletonRefreshPill width={64} />
-        ) : (
-          <View style={[styles.pulseStatusPill, { backgroundColor: pillSurfaceColor }]}>
-            <PulseBreathingDot color={pillToneColor} pulse={hasNudgeable || totalToday > 0} />
-            <Text style={[styles.pulseStatusText, { color: pillToneColor }]}>{pillLabel}</Text>
-          </View>
-        )}
-      </View>
-
-      <View style={styles.pulseMetricsRow}>
-        <Text style={styles.pulseSummaryLine}>
-          <Text
-            style={[
-              styles.pulseMetricNumber,
-              { color: clearedToday > 0 ? colors.success : colors.text },
-            ]}>
-            {clearedToday}
-          </Text>
-          <Text style={[styles.pulseMetricLabel, { color: colors.textSoft }]}> cleared</Text>
-          <Text style={[styles.pulseMetricDot, { color: colors.muted }]}> · </Text>
-          <Text
-            style={[
-              styles.pulseMetricNumber,
-              { color: missedToday > 0 ? colors.danger : colors.textSoft },
-            ]}>
-            {missedToday}
-          </Text>
-          <Text style={[styles.pulseMetricLabel, { color: colors.textSoft }]}> missed today</Text>
+    <View style={styles.hero}>
+      <View>
+        <Text accessibilityRole="header" numberOfLines={2} style={[styles.heroTitle, { color: colors.text }]}>
+          {title}
         </Text>
-
-        {totalToday > 0 ? (
-          <Text style={[styles.pulseRateReadout, { color: pillToneColor }]}>
-            {Math.round(clearRatio * 100)}%
+        {circleStreak >= 2 ? (
+          <Text style={[styles.heroStreak, { color: colors.textSoft }]}>
+            {circleStreak} days running with none missed
           </Text>
         ) : null}
       </View>
-
-      <View
-        accessibilityElementsHidden
-        importantForAccessibility="no-hide-descendants"
-        style={[styles.pulseTrack, { backgroundColor: trackColor }]}>
-        <Animated.View
-          style={[
-            styles.pulseFill,
-            { transformOrigin: I18nManager.isRTL ? 'right center' : 'left center' },
-            barStyle,
-          ]}>
-          <LinearGradient
-            colors={momentumGradient}
-            end={{ x: 1, y: 0.5 }}
-            start={{ x: 0, y: 0.5 }}
-            style={StyleSheet.absoluteFillObject}
-          />
-        </Animated.View>
-      </View>
-
-      {participants.length > 0 ? (
-        <View style={styles.presenceSection}>
-          <ScrollView
-            contentContainerStyle={styles.presenceRow}
-            horizontal
-            showsHorizontalScrollIndicator={false}>
-            {participants.slice(0, 8).map((participant) => (
-              <PresenceChip colors={colors} key={participant.key} participant={participant} />
-            ))}
-          </ScrollView>
-        </View>
-      ) : (
-        <View style={[styles.quietPresenceHint, { backgroundColor: withAlpha(colors.panelMuted, 'B8') }]}>
-          <Ionicons color={colors.primary} name="sparkles-outline" size={14} />
-          <Text style={[styles.quietPresenceText, { color: colors.textSoft }]}>
-            Quiet so far — presence rings light up as checkpoints run today.
-          </Text>
-        </View>
-      )}
-    </FlowPanel>
-  );
-}
-
-function PresenceChip({
-  colors,
-  participant,
-}: {
-  colors: AppColors;
-  participant: CircleParticipant;
-}) {
-  const isCleared = participant.status === 'cleared';
-  const isNudgeable = participant.status === 'nudgeable';
-  const isNudged = participant.status === 'nudged';
-  const isMissed = participant.status === 'missed';
-
-  const ringColor = isCleared
-    ? colors.success
-    : isNudgeable || isMissed
-      ? colors.danger
-      : isNudged
-        ? colors.warning
-        : colors.borderStrong;
-
-  const coreBg = isCleared
-    ? colors.successSurface
-    : isNudgeable || isMissed
-      ? colors.dangerSurface
-      : isNudged
-        ? colors.warningSurface
-        : colors.panelMuted;
-
-  const chipBg = isNudgeable
-    ? withAlpha(colors.dangerSurface, 'E8')
-    : isNudged
-      ? withAlpha(colors.warningSurface, 'D8')
-      : isCleared
-        ? withAlpha(colors.successSurface, 'C8')
-        : withAlpha(colors.elevated, 'D8');
-
-  const chipBorder = isNudgeable
-    ? withAlpha(colors.danger, '45')
-    : isNudged
-      ? withAlpha(colors.warning, '42')
-      : isCleared
-        ? withAlpha(colors.success, '38')
-        : colors.line;
-
-  const statusText = isNudgeable
-    ? 'Nudge'
-    : isNudged
-      ? 'Nudged'
-      : isMissed
-        ? 'Missed'
-        : isCleared
-          ? 'Cleared'
-          : 'Quiet';
-
-  const accessibilityLabel = `${participant.displayName}, ${
-    isNudgeable
-      ? 'missed today and ready for a nudge'
-      : isNudged
-        ? 'missed today and nudged'
-        : isMissed
-          ? 'missed today'
-          : isCleared
-            ? 'cleared today'
-            : 'no checkpoints yet today'
-  }`;
-
-  const hasStatusAccent = isCleared || isNudgeable || isNudged || isMissed;
-
-  return (
-    <View
-      accessible
-      accessibilityLabel={accessibilityLabel}
-      style={[styles.presenceChip, { backgroundColor: chipBg, borderColor: chipBorder }]}>
-      <View style={[styles.presenceRing, { borderColor: ringColor, backgroundColor: coreBg }]}>
-        <Text
-          style={[
-            styles.presenceInitials,
-            { color: hasStatusAccent ? ringColor : colors.text },
-          ]}>
-          {participant.initials}
+      <CircleTable clearedToday={clearedToday} detail={detail} memberCount={memberCount} seats={participants} />
+      {participants.length === 0 && !isRefreshing ? (
+        <Text style={[styles.heroHint, { color: colors.textSoft }]}>
+          Check-ins from your circle will appear here.
         </Text>
-        {hasStatusAccent ? (
-          <View
-            style={[
-              styles.presenceMiniBadge,
-              {
-                backgroundColor: ringColor,
-                borderColor: colors.card,
-              },
-            ]}>
-            <Ionicons
-              color={
-                isCleared
-                  ? colors.successText
-                  : isNudged
-                    ? colors.warningText
-                    : colors.dangerText
-              }
-              name={isCleared || isNudged ? 'checkmark' : 'alert'}
-              size={8}
-            />
-          </View>
-        ) : null}
-      </View>
-
-      <View style={styles.presenceCopy}>
-        <Text numberOfLines={1} style={[styles.presenceName, { color: colors.text }]}>
-          {participant.shortName}
-        </Text>
-        <Text
-          numberOfLines={1}
-          style={[
-            styles.presenceStatus,
-            { color: hasStatusAccent ? ringColor : colors.textSoft },
-          ]}>
-          {statusText}
-        </Text>
-      </View>
+      ) : null}
     </View>
   );
 }
 
 function NudgePillButton({
-  colors,
   hasNudged,
   isNudging,
   onPress,
   person,
 }: {
-  colors: AppColors;
   hasNudged: boolean;
   isNudging: boolean;
   onPress: () => void;
   person: string;
 }) {
-  const { reduceMotion } = useMaterialPreferences();
-  const pressScale = useSharedValue(1);
-  const rippleProgress = useSharedValue(0);
-  const settledPop = useSharedValue(1);
-  const wasNudgedRef = useRef(hasNudged);
-
-  useEffect(() => {
-    return () => {
-      cancelAnimation(pressScale);
-      cancelAnimation(rippleProgress);
-      cancelAnimation(settledPop);
-    };
-  }, [pressScale, rippleProgress, settledPop]);
-
-  useEffect(() => {
-    if (hasNudged && !wasNudgedRef.current) {
-      wasNudgedRef.current = true;
-      if (!reduceMotion) {
-        settledPop.set(0.88);
-        settledPop.set(withSpring(1, checklistSpring));
-      }
-    } else if (!hasNudged) {
-      wasNudgedRef.current = false;
-    }
-  }, [hasNudged, reduceMotion, settledPop]);
-
-  const handlePress = () => {
-    if (hasNudged || isNudging) {
-      return;
-    }
-
-    if (!reduceMotion) {
-      cancelAnimation(rippleProgress);
-      rippleProgress.set(0);
-      rippleProgress.set(
-        withTiming(1, { duration: 560, easing: Easing.out(Easing.cubic) })
-      );
-    }
-    onPress();
-  };
-
-  const buttonAnimatedStyle = useAnimatedStyle(() => ({
-    transform: [{ scale: pressScale.get() * settledPop.get() }],
-  }));
-
-  const rippleRingStyle = useAnimatedStyle(() => {
-    const p = rippleProgress.get();
-    if (reduceMotion || p <= 0 || p >= 1) {
-      return { opacity: 0, transform: [{ scale: 1 }] };
-    }
-    return {
-      opacity: interpolate(p, [0, 0.2, 1], [0, 0.65, 0]),
-      transform: [{ scale: interpolate(p, [0, 1], [0.98, 1.42]) }],
-    };
-  });
-
   const isDisabled = hasNudged || isNudging;
 
   return (
-    <View style={styles.nudgeButtonStage}>
-      {!reduceMotion ? (
-        <Animated.View
-          pointerEvents="none"
-          style={[
-            styles.nudgeRippleRing,
-            { borderColor: colors.primary },
-            rippleRingStyle,
-          ]}
-        />
-      ) : null}
-
-      <AnimatedPressable
-        accessibilityLabel={
-          hasNudged
-            ? `Nudged ${person}`
-            : isNudging
-              ? `Sending nudge to ${person}`
-              : `Choose a nudge for ${person}`
-        }
-        accessibilityRole="button"
-        accessibilityState={{ disabled: isDisabled }}
-        disabled={isDisabled}
-        onPress={handlePress}
-        onPressIn={() => {
-          if (!reduceMotion && !isDisabled) {
-            pressScale.set(withTiming(0.94, pressInTiming));
-          }
-        }}
-        onPressOut={() => {
-          if (!reduceMotion) {
-            pressScale.set(withSpring(1, dockSpring));
-          }
-        }}
-        style={[
-          styles.nudgePill,
-          hasNudged
-            ? {
-                backgroundColor: colors.successSurface,
-                borderColor: withAlpha(colors.success, '4D'),
-              }
-            : {
-                backgroundColor: colors.primary,
-                borderColor: colors.primaryStrong,
-              },
-          isNudging && styles.nudgePillSending,
-          buttonAnimatedStyle,
-        ]}>
-        <Ionicons
-          color={hasNudged ? colors.success : colors.primaryText}
-          name={hasNudged ? 'checkmark' : isNudging ? 'radio-outline' : 'paper-plane'}
-          size={14}
-        />
-        <Text
-          style={[
-            styles.nudgePillLabel,
-            { color: hasNudged ? colors.success : colors.primaryText },
-          ]}>
-          {hasNudged ? 'Nudged' : isNudging ? 'Sending…' : 'Nudge'}
-        </Text>
-      </AnimatedPressable>
-    </View>
-  );
-}
-
-function CircleStreakBadge({ colors, streak }: { colors: AppColors; streak: number }) {
-  return (
-    <View
-      accessibilityLabel={`${streak}-day circle streak`}
-      style={[
-        styles.circleStreakBadge,
-        {
-          backgroundColor: withAlpha(colors.glow, '33'),
-          borderColor: withAlpha(colors.primary, '38'),
-        },
-      ]}>
-      <Ionicons color={colors.primary} name="flame" size={12} />
-      <Text style={[styles.circleStreakLabel, { color: colors.primaryStrong }]}>
-        {streak}-day circle streak
-      </Text>
-    </View>
+    <AppButton
+      accessibilityLabel={
+        hasNudged
+          ? `Nudged ${person}`
+          : isNudging
+            ? `Sending nudge to ${person}`
+            : `Choose a nudge for ${person}`
+      }
+      disabled={isDisabled}
+      label={hasNudged ? 'Nudged' : isNudging ? 'Sending…' : 'Nudge'}
+      onPress={onPress}
+      size="compact"
+      variant={hasNudged ? 'secondary' : 'primary'}
+    />
   );
 }
 
@@ -2336,7 +1850,7 @@ function CheerPill({
   const handlePress = () => {
     if (!reduceMotion) {
       cancelAnimation(pop);
-      pop.set(cheered ? 0.92 : 1.16);
+      pop.set(cheered ? 0.96 : 1.06);
       pop.set(withSpring(1, checklistSpring));
     }
     onPress();
@@ -2371,12 +1885,12 @@ function CheerPill({
       style={[
         styles.cheerPill,
         cheered
-          ? { backgroundColor: colors.primary, borderColor: colors.primaryStrong }
-          : { backgroundColor: withAlpha(colors.glow, '24'), borderColor: withAlpha(colors.primary, '30') },
+          ? { backgroundColor: colors.primary }
+          : { backgroundColor: colors.card },
         animatedStyle,
       ]}>
       <Text style={styles.cheerEmoji}>{reaction.emoji}</Text>
-      <Text style={[styles.cheerLabel, { color: cheered ? colors.primaryText : colors.primary }]}>
+      <Text style={[styles.cheerLabel, { color: cheered ? colors.primaryText : colors.text }]}>
         {label}
       </Text>
     </AnimatedPressable>
@@ -2386,7 +1900,6 @@ function CheerPill({
 function CircleActivityCard({
   colors,
   hasNudged,
-  isDark,
   isNudging,
   isReplying,
   item,
@@ -2397,7 +1910,6 @@ function CircleActivityCard({
 }: {
   colors: AppColors;
   hasNudged: boolean;
-  isDark: boolean;
   isNudging: boolean;
   isReplying: boolean;
   item: CircleActivityItem;
@@ -2411,74 +1923,21 @@ function CircleActivityCard({
     (type) => item.canCheer || item.reactions.byType[type] > 0
   );
   const isMissed = item.outcome === 'missed';
-  const isActionableMiss = isMissed && item.canSendNudge && !hasNudged;
-  const clearMethod = !isMissed ? getClearMethodBadge(item) : null;
+  const status: SeatStatus = !isMissed
+    ? 'cleared'
+    : hasNudged
+      ? 'nudged'
+      : item.canSendNudge
+        ? 'nudgeable'
+        : 'missed';
 
   return (
-    <GlassSurface
-      style={[
-        styles.activityCard,
-        isMissed && {
-          borderColor: isActionableMiss
-            ? withAlpha(colors.danger, '55')
-            : withAlpha(colors.warning, '38'),
-        },
-      ]}
-      tone={isActionableMiss ? 'danger' : isMissed ? 'warning' : 'default'}>
-      {isMissed ? (
-        <>
-          <LinearGradient
-            colors={
-              isActionableMiss
-                ? [
-                    withAlpha(colors.danger, isDark ? '22' : '14'),
-                    withAlpha(colors.primary, isDark ? '10' : '08'),
-                    'rgba(0, 0, 0, 0)',
-                  ]
-                : [
-                    withAlpha(colors.warning, isDark ? '16' : '0F'),
-                    'rgba(0, 0, 0, 0)',
-                    'rgba(0, 0, 0, 0)',
-                  ]
-            }
-            end={{ x: 1, y: 1 }}
-            pointerEvents="none"
-            start={{ x: 0, y: 0 }}
-            style={StyleSheet.absoluteFillObject}
-          />
-          <View
-            pointerEvents="none"
-            style={[
-              styles.missedAccentBar,
-              {
-                backgroundColor: isActionableMiss
-                  ? colors.danger
-                  : hasNudged
-                    ? colors.success
-                    : withAlpha(colors.warning, '99'),
-              },
-            ]}
-          />
-        </>
-      ) : (
-        <LinearGradient
-          colors={[
-            withAlpha(colors.success, isDark ? '12' : '0A'),
-            'rgba(0, 0, 0, 0)',
-          ]}
-          end={{ x: 0.9, y: 1 }}
-          pointerEvents="none"
-          start={{ x: 0, y: 0 }}
-          style={StyleSheet.absoluteFillObject}
-        />
-      )}
-
-      <View style={[styles.activityItem, isMissed && styles.activityItemWithAccent]}>
-        <FlowIconBadge
-          icon={isMissed ? 'alert' : 'checkmark'}
-          size="small"
-          tone={isMissed ? 'danger' : 'success'}
-        />
+    <View style={[styles.activityRow, { borderTopColor: colors.line }]}>
+      <View
+        accessibilityElementsHidden
+        importantForAccessibility="no-hide-descendants">
+        <PersonDisc initials={getInitials(item.person)} size={44} status={status} />
+      </View>
 
         <View style={styles.activityCopy}>
           <View style={styles.activityTopLine}>
@@ -2486,7 +1945,7 @@ function CircleActivityCard({
               <Text
                 style={[
                   styles.activityPerson,
-                  { color: isMissed ? colors.danger : colors.primary },
+                  { color: colors.text },
                 ]}>
                 {item.person}
               </Text>
@@ -2499,41 +1958,11 @@ function CircleActivityCard({
             </Text>
           </View>
 
-          <View style={styles.activityMetaRow}>
-            {clearMethod ? (
-              <View
-                style={[
-                  styles.methodPill,
-                  {
-                    backgroundColor: colors.successSurface,
-                    borderColor: withAlpha(colors.success, '38'),
-                  },
-                ]}>
-                <Ionicons color={colors.success} name={clearMethod.icon} size={11} />
-                <Text style={[styles.methodPillLabel, { color: colors.success }]}>
-                  {clearMethod.label}
-                </Text>
-              </View>
-            ) : (
-              <View
-                style={[
-                  styles.methodPill,
-                  {
-                    backgroundColor: colors.dangerSurface,
-                    borderColor: withAlpha(colors.danger, '38'),
-                  },
-                ]}>
-                <Ionicons color={colors.danger} name="time-outline" size={11} />
-                <Text style={[styles.methodPillLabel, { color: colors.danger }]}>No check-in</Text>
-              </View>
-            )}
-
-            <Text style={[styles.activityMeta, { color: colors.textSoft }]}>
-              {formatActivityTime(item.resolvedAt)}
-              {showCircleName ? ` · ${item.circleName}` : ''}
-              {item.isPending ? ' · Syncing' : ''}
-            </Text>
-          </View>
+          <Text style={[styles.activityMeta, { color: colors.textSoft }]}>
+            {formatActivityTime(item.resolvedAt)}
+            {showCircleName ? ` · ${item.circleName}` : ''}
+            {item.isPending ? ' · Syncing' : ''}
+          </Text>
 
           {!isMissed && visibleReactions.length > 0 ? (
             <View style={styles.reactionRow}>
@@ -2599,7 +2028,6 @@ function CircleActivityCard({
           ) : item.canSendNudge ? (
             <View style={styles.nudgeRow}>
               <NudgePillButton
-                colors={colors}
                 hasNudged={hasNudged}
                 isNudging={isNudging}
                 onPress={() => setIsChoosingNudge(true)}
@@ -2616,9 +2044,8 @@ function CircleActivityCard({
               ) : null}
             </View>
           ) : null}
-        </View>
       </View>
-    </GlassSurface>
+    </View>
   );
 }
 
@@ -2641,7 +2068,7 @@ function CopyCodePill({
     if (isCopied && !prevCopiedRef.current) {
       prevCopiedRef.current = true;
       if (!reduceMotion) {
-        morphScale.set(0.86);
+        morphScale.set(0.95);
         morphScale.set(withSpring(1, checklistSpring));
       }
     } else if (!isCopied) {
@@ -2657,10 +2084,6 @@ function CopyCodePill({
     <Animated.View
       style={[
         styles.copyPill,
-        {
-          backgroundColor: isCopied ? colors.successSurface : colors.elevated,
-          borderColor: isCopied ? withAlpha(colors.success, '55') : colors.line,
-        },
         animStyle,
       ]}>
       <Ionicons
@@ -2673,7 +2096,7 @@ function CopyCodePill({
           styles.copyPillLabel,
           { color: isCopied ? colors.success : colors.text },
         ]}>
-        {isCopied ? 'Copied ✓' : 'Copy'}
+        {isCopied ? 'Copied' : 'Copy'}
       </Text>
     </Animated.View>
   );
@@ -2683,7 +2106,6 @@ function CircleInvitePass({
   circle,
   colors,
   isCopied,
-  isDark,
   onCopy,
   onManage,
   onShare,
@@ -2691,7 +2113,6 @@ function CircleInvitePass({
   circle: SocialCircleSummary;
   colors: AppColors;
   isCopied: boolean;
-  isDark: boolean;
   onCopy: () => void;
   onManage: () => void;
   onShare: () => void;
@@ -2705,30 +2126,8 @@ function CircleInvitePass({
 
   return (
     <FlowPanel style={styles.invitePassCard}>
-      <LinearGradient
-        colors={[
-          withAlpha(colors.glow, isDark ? '18' : '22'),
-          'rgba(0, 0, 0, 0)',
-        ]}
-        end={{ x: 0.9, y: 0.9 }}
-        pointerEvents="none"
-        start={{ x: 0.1, y: 0 }}
-        style={StyleSheet.absoluteFillObject}
-      />
 
       <View style={styles.circleHeader}>
-        <View
-          style={[
-            styles.circleAvatar,
-            {
-              backgroundColor: colors.primarySurface,
-              borderColor: withAlpha(colors.primary, '38'),
-            },
-          ]}>
-          <Text style={[styles.circleAvatarMonogram, { color: colors.primary }]}>
-            {getInitials(circle.name)}
-          </Text>
-        </View>
         <View style={styles.circleCopy}>
           <Text numberOfLines={1} style={[styles.circleTitle, { color: colors.text }]}>
             {circle.name}
@@ -2739,10 +2138,12 @@ function CircleInvitePass({
             {circle.description ? ` · ${circle.description}` : ''}
           </Text>
         </View>
-        <StatusPill label={circle.myRole === 'owner' ? 'Owner' : 'Member'} tone="default" />
+        <Text style={[styles.circleDescription, { color: colors.textSoft }]}>
+          {circle.myRole === 'owner' ? 'Owner' : 'Member'}
+        </Text>
       </View>
 
-      {/* Ticket perforation seam */}
+      {/* The perforation: the code below is the part you hand over. */}
       <View
         accessibilityElementsHidden
         importantForAccessibility="no-hide-descendants"
@@ -2750,14 +2151,14 @@ function CircleInvitePass({
         <View
           style={[
             styles.ticketNotchLeft,
-            { backgroundColor: colors.canvas, borderColor: colors.border },
+            { backgroundColor: colors.canvas },
           ]}
         />
-        <View style={[styles.ticketDashedLine, { borderColor: colors.border }]} />
+        <View style={[styles.ticketDashedLine, { borderColor: colors.track }]} />
         <View
           style={[
             styles.ticketNotchRight,
-            { backgroundColor: colors.canvas, borderColor: colors.border },
+            { backgroundColor: colors.canvas },
           ]}
         />
       </View>
@@ -2783,35 +2184,26 @@ function CircleInvitePass({
         }}
         style={[
           styles.inviteCodeStrip,
-          {
-            backgroundColor: isCopied
-              ? withAlpha(colors.successSurface, '85')
-              : colors.panelMuted,
-            borderColor: isCopied ? withAlpha(colors.success, '55') : colors.line,
-          },
           codePressStyle,
         ]}>
         <View style={styles.inviteCodeCopy}>
-          <Text style={[styles.inviteCodeEyebrow, { color: colors.textSoft }]}>INVITE PASS</Text>
+          <Text style={[styles.inviteCodeEyebrow, { color: colors.textSoft }]}>Invite code</Text>
           <Text
             numberOfLines={1}
             selectable
             style={[styles.inviteCodeValue, { color: colors.text }]}>
-            {circle.inviteCode.toUpperCase()}
+            {circle.inviteCode.toUpperCase().replace(/(.{4})(?=.)/g, '$1 ')}
           </Text>
         </View>
         <CopyCodePill colors={colors} isCopied={isCopied} />
       </AnimatedPressable>
 
       <AppButton
-        icon="share-outline"
         label="Share invite"
         onPress={onShare}
         size="compact"
-        style={styles.shareInviteButton}
       />
       <AppButton
-        icon="people-outline"
         label="Members and settings"
         onPress={onManage}
         size="compact"
@@ -2823,119 +2215,59 @@ function CircleInvitePass({
 
 function CircleStoryGate({
   colors,
-  eyebrow,
-  isDark,
   onPrimaryAction,
   onSecondaryAction,
   primaryActionLabel,
-  primaryIcon,
   secondaryActionLabel,
-  secondaryIcon,
   subtitle,
   title,
 }: {
   colors: AppColors;
-  eyebrow: string;
-  isDark: boolean;
-  onPrimaryAction: () => void;
-  onSecondaryAction?: () => void;
+  onPrimaryAction: (event: GestureResponderEvent) => void;
+  onSecondaryAction?: (event: GestureResponderEvent) => void;
   primaryActionLabel: string;
-  primaryIcon: keyof typeof Ionicons.glyphMap;
   secondaryActionLabel?: string;
-  secondaryIcon?: keyof typeof Ionicons.glyphMap;
   subtitle: string;
   title: string;
 }) {
-  const samplePresence: {
-    initials: string;
-    name: string;
-    state: 'cleared' | 'nudge';
-  }[] = [
-    { initials: 'MK', name: 'Maya', state: 'cleared' },
-    { initials: 'JL', name: 'Jordan', state: 'cleared' },
-    { initials: 'SR', name: 'Sam', state: 'nudge' },
+  const [preview, setPreview] = useState<'private' | 'miss' | null>(null);
+  const samplePresence: CircleSeat[] = [
+    { displayName: 'Maya', initials: 'MK', key: 'maya', shortName: 'Maya', status: 'cleared' },
+    { displayName: 'Jordan', initials: 'JL', key: 'jordan', shortName: 'Jordan', status: 'cleared' },
+    { displayName: 'Sam', initials: 'SR', key: 'sam', shortName: 'Sam', status: 'nudgeable' },
   ];
 
   return (
     <CircleReveal delayMs={0}>
-      <FlowPanel style={styles.storyCard} tone="primary">
-        <LinearGradient
-          colors={[
-            withAlpha(colors.glow, isDark ? '28' : '32'),
-            withAlpha(colors.primary, isDark ? '12' : '0B'),
-            'rgba(0, 0, 0, 0)',
-          ]}
-          end={{ x: 0.9, y: 1 }}
-          pointerEvents="none"
-          start={{ x: 0.1, y: 0 }}
-          style={StyleSheet.absoluteFillObject}
-        />
-
-        <Text style={[styles.storyEyebrow, { color: colors.primary }]}>{eyebrow}</Text>
-        <Text style={[styles.storyTitle, { color: colors.text }]}>{title}</Text>
-        <Text style={[styles.storySubtitle, { color: colors.textSoft }]}>{subtitle}</Text>
-
-        {/* Illustrative miniature Circle Pulse preview */}
-        <View
-          accessibilityElementsHidden
-          importantForAccessibility="no-hide-descendants"
-          style={[
-            styles.storyPreviewBox,
-            {
-              backgroundColor: withAlpha(colors.elevated, isDark ? 'C8' : 'E8'),
-              borderColor: colors.line,
-            },
-          ]}>
-          <View style={styles.storyPreviewHeader}>
-            <Text style={[styles.storyPreviewKicker, { color: colors.textSoft }]}>
-              MORNING CREW · 2 CLEARED · 1 TO NUDGE
-            </Text>
-          </View>
-          <View style={styles.storyPreviewRings}>
-            {samplePresence.map((person) => {
-              const isCleared = person.state === 'cleared';
-              const accent = isCleared ? colors.success : colors.danger;
-              const surface = isCleared ? colors.successSurface : colors.dangerSurface;
-
-              return (
-                <View
-                  key={person.initials}
-                  style={[
-                    styles.storyMiniChip,
-                    {
-                      backgroundColor: surface,
-                      borderColor: withAlpha(accent, '42'),
-                    },
-                  ]}>
-                  <View style={[styles.storyMiniRing, { borderColor: accent }]}>
-                    <Text style={[styles.storyMiniInitials, { color: accent }]}>
-                      {person.initials}
-                    </Text>
-                  </View>
-                  <Text style={[styles.storyMiniName, { color: colors.text }]}>{person.name}</Text>
-                  <Ionicons
-                    color={accent}
-                    name={isCleared ? 'checkmark-circle' : 'paper-plane'}
-                    size={12}
-                  />
-                </View>
-              );
-            })}
-          </View>
+      <View style={styles.storyCard}>
+        <View accessibilityElementsHidden importantForAccessibility="no-hide-descendants">
+          <CircleTable clearedToday={2} detail="For example" maxSize={300} memberCount={3} seats={samplePresence} />
+        </View>
+        <View style={styles.storyCopy}>
+          <Text style={[styles.storyTitle, { color: colors.text }]}>{title}</Text>
+          <Text style={[styles.storySubtitle, { color: colors.textSoft }]}>{subtitle}</Text>
         </View>
 
+        {preview && (
+          <OutcomePreview colors={colors} example names={samplePresence.map(person => person.displayName)} misses={preview === 'miss'} clears={false} />
+        )}
         <View style={styles.storyActions}>
-          <AppButton icon={primaryIcon} label={primaryActionLabel} onPress={onPrimaryAction} />
+          <AppButton label={primaryActionLabel} onPress={onPrimaryAction} />
           {secondaryActionLabel && onSecondaryAction ? (
             <AppButton
-              icon={secondaryIcon}
               label={secondaryActionLabel}
               onPress={onSecondaryAction}
               variant="secondary"
             />
           ) : null}
+          <AppButton
+            label={!preview ? 'See what they’d see' : preview === 'private' ? 'See a missed one' : 'Close example'}
+            onPress={() => setPreview(!preview ? 'private' : preview === 'private' ? 'miss' : null)}
+            size="compact"
+            variant="ghost"
+          />
         </View>
-      </FlowPanel>
+      </View>
     </CircleReveal>
   );
 }
@@ -2959,51 +2291,44 @@ function ActivityFilterChip({
         haptics.selection();
         onPress();
       }}
-      style={({ pressed }) => [
-        styles.activityFilterChip,
-        {
-          backgroundColor: selected ? colors.text : colors.panelMuted,
-          borderColor: selected ? colors.text : colors.line,
-        },
-        pressed && styles.pressed,
-      ]}>
+      style={({ pressed }) => [styles.activityFilter, pressed && styles.pressed]}>
       <Text
         numberOfLines={1}
         style={[
           styles.activityFilterLabel,
-          { color: selected ? colors.elevated : colors.textSoft },
+          { color: selected ? colors.text : colors.textSoft, fontWeight: selected ? '600' : '500' },
         ]}>
         {label}
       </Text>
+      <View style={[styles.activityFilterIndex, { backgroundColor: selected ? colors.accent : 'transparent' }]} />
     </Pressable>
   );
 }
 
 const styles = StyleSheet.create({
   screenContent: {
-    gap: Spacing.lg,
+    gap: Spacing.xl,
     paddingBottom: Spacing.xl,
-    paddingHorizontal: Spacing.lg,
+    paddingHorizontal: Gutter,
     paddingTop: Spacing.xs,
   },
   pressed: {
-    opacity: 0.78,
-    transform: [{ scale: 0.99 }],
+    opacity: 0.6,
   },
   screenSection: {
     gap: Spacing.md,
   },
   sectionHeader: {
-    alignItems: 'center',
+    alignItems: 'baseline',
     flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: Spacing.sm,
     justifyContent: 'space-between',
-    paddingHorizontal: Spacing.xs,
   },
   sectionTitle: {
-    fontFamily: Fonts.rounded,
-    fontSize: 16,
-    fontWeight: '800',
-    lineHeight: 21,
+    ...TextPresets.title,
+    fontSize: 20,
+    lineHeight: 26,
   },
   sectionHeaderActions: {
     alignItems: 'center',
@@ -3011,232 +2336,52 @@ const styles = StyleSheet.create({
     gap: Spacing.xs,
   },
   sectionCount: {
-    ...TextPresets.body,
-    ...ClockType,
-    fontSize: 12,
-    lineHeight: 16,
+    ...TabularType,
+    fontSize: 15,
+    lineHeight: 20,
   },
   activityFilters: {
-    gap: Spacing.sm,
-    paddingHorizontal: Spacing.xs,
-  },
-  activityFilterChip: {
-    alignItems: 'center',
-    borderRadius: Radius.pill,
-    borderWidth: 1,
-    justifyContent: 'center',
-    minHeight: 34,
-    paddingHorizontal: Spacing.md,
+    gap: Spacing.xl,
   },
   activityFilterLabel: {
     ...TextPresets.label,
-    fontSize: 12,
-    lineHeight: 16,
-    maxWidth: 150,
+    fontSize: 16,
+    letterSpacing: -0.2,
+    lineHeight: 22,
+    maxWidth: 180,
   },
-  // Circle Pulse Hero Strip
-  pulseCard: {
-    borderRadius: Radius.xl,
-    gap: Spacing.md,
-    overflow: 'hidden',
-    padding: Spacing.xl,
-  },
-  pulseHeader: {
-    alignItems: 'flex-start',
-    flexDirection: 'row',
-    gap: Spacing.md,
-    justifyContent: 'space-between',
-  },
-  pulseTitleWrap: {
-    flex: 1,
-    gap: 3,
-    minWidth: 0,
-  },
-  pulseEyebrow: {
-    ...TextPresets.eyebrow,
-    fontSize: 11,
-    lineHeight: 14,
-  },
-  pulseTitle: {
-    fontFamily: Fonts.serif,
-    fontSize: 24,
-    fontWeight: '800',
-    letterSpacing: -0.45,
-    lineHeight: 29,
-  },
-  pulseStatusPill: {
-    alignItems: 'center',
-    borderRadius: Radius.pill,
-    flexDirection: 'row',
-    gap: 6,
-    paddingHorizontal: 10,
-    paddingVertical: 6,
-  },
-  pulseStatusText: {
-    ...TextPresets.eyebrow,
-    ...ClockType,
-    fontSize: 11,
-    lineHeight: 14,
-  },
-  pulseDotStage: {
-    alignItems: 'center',
-    height: 8,
+  activityFilter: {
     justifyContent: 'center',
-    width: 8,
+    minHeight: 44,
   },
-  pulseDotHalo: {
-    borderRadius: Radius.pill,
-    height: 6,
-    position: 'absolute',
-    width: 6,
-  },
-  pulseDotCore: {
-    borderRadius: Radius.pill,
-    height: 6,
-    width: 6,
-  },
-  pulseMetricsRow: {
-    alignItems: 'baseline',
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    gap: Spacing.sm,
-  },
-  pulseSummaryLine: {
-    flex: 1,
-  },
-  pulseMetricNumber: {
-    ...ClockType,
-    fontSize: 20,
-    fontWeight: '800',
-    letterSpacing: -0.4,
-    lineHeight: 24,
-  },
-  pulseMetricLabel: {
-    ...TextPresets.body,
-    fontSize: 13,
-    fontWeight: '600',
-    lineHeight: 18,
-  },
-  pulseMetricDot: {
-    ...TextPresets.body,
-    fontSize: 13,
-    fontWeight: '700',
-  },
-  pulseRateReadout: {
-    ...ClockType,
-    fontSize: 14,
-    fontWeight: '800',
-    lineHeight: 18,
-  },
-  pulseTrack: {
-    borderRadius: Radius.pill,
-    height: 7,
-    overflow: 'hidden',
-    width: '100%',
-  },
-  pulseFill: {
-    borderRadius: Radius.pill,
-    height: '100%',
-    overflow: 'hidden',
-    width: '100%',
-  },
-  presenceSection: {
-    marginHorizontal: -Spacing.xs,
-  },
-  presenceRow: {
-    gap: Spacing.sm,
-    paddingHorizontal: Spacing.xs,
-  },
-  presenceChip: {
-    alignItems: 'center',
-    borderRadius: Radius.pill,
-    borderWidth: 1,
-    flexDirection: 'row',
-    gap: Spacing.sm,
-    paddingLeft: 5,
-    paddingRight: 12,
-    paddingVertical: 5,
-  },
-  presenceRing: {
-    alignItems: 'center',
-    borderRadius: Radius.pill,
-    borderWidth: 2,
-    height: 32,
-    justifyContent: 'center',
-    position: 'relative',
-    width: 32,
-  },
-  presenceInitials: {
-    fontFamily: Fonts.rounded,
-    fontSize: 11,
-    fontWeight: '800',
-    letterSpacing: 0.3,
-  },
-  presenceMiniBadge: {
-    alignItems: 'center',
-    borderRadius: Radius.pill,
-    borderWidth: 1.5,
-    bottom: -3,
-    height: 14,
-    justifyContent: 'center',
-    position: 'absolute',
-    right: -3,
-    width: 14,
-  },
-  presenceCopy: {
-    gap: 1,
-    maxWidth: 88,
-  },
-  presenceName: {
-    ...TextPresets.label,
-    fontSize: 12,
-    fontWeight: '700',
-    lineHeight: 15,
-  },
-  presenceStatus: {
-    ...TextPresets.eyebrow,
-    fontSize: 9,
-    letterSpacing: 0.45,
-    lineHeight: 12,
-  },
-  quietPresenceHint: {
-    alignItems: 'center',
-    borderRadius: Radius.md,
-    flexDirection: 'row',
-    gap: Spacing.sm,
-    paddingHorizontal: Spacing.md,
-    paddingVertical: 10,
-  },
-  quietPresenceText: {
-    ...TextPresets.body,
-    flex: 1,
-    fontSize: 12,
-    lineHeight: 17,
-  },
-  // Activity Feed Cards
-  activityStack: {
-    gap: Spacing.sm,
-  },
-  activityCard: {
-    borderRadius: Radius.lg,
-    overflow: 'hidden',
-    paddingHorizontal: Spacing.md,
-    paddingVertical: Spacing.md,
-  },
-  missedAccentBar: {
-    bottom: 0,
+  activityFilterIndex: {
+    borderRadius: 1,
+    bottom: 2,
+    height: 3,
     left: 0,
     position: 'absolute',
-    top: 0,
-    width: 4,
+    width: 14,
   },
-  activityItem: {
-    alignItems: 'flex-start',
-    flexDirection: 'row',
-    gap: Spacing.md,
+  hero: {
+    gap: Spacing.lg,
   },
-  activityItemWithAccent: {
-    paddingLeft: 4,
+  heroTitle: {
+    ...TextPresets.title,
+    fontSize: 20,
+    lineHeight: 26,
+  },
+  heroStreak: {
+    ...TabularType,
+    fontSize: 15,
+    lineHeight: 21,
+  },
+  heroHint: {
+    ...TextPresets.body,
+    fontSize: 15,
+    textAlign: 'center',
+  },
+  activityStack: {
+    gap: 0,
   },
   activityCopy: {
     flex: 1,
@@ -3248,90 +2393,56 @@ const styles = StyleSheet.create({
     alignItems: 'flex-start',
   },
   activityTitle: {
-    ...TextPresets.label,
-    fontSize: 14,
-    lineHeight: 19,
+    ...TextPresets.body,
+    fontSize: 17,
+    letterSpacing: -0.2,
+    lineHeight: 23,
+  },
+  activityRow: {
+    alignItems: 'flex-start',
+    borderTopWidth: StyleSheet.hairlineWidth,
+    flexDirection: 'row',
+    gap: Spacing.md,
+    paddingVertical: Spacing.lg,
   },
   activityPerson: {
-    fontWeight: '800',
+    fontWeight: '600',
   },
   activityAction: {
-    fontWeight: '500',
+    fontWeight: '400',
   },
   activityCheckpoint: {
-    fontWeight: '800',
-  },
-  activityMetaRow: {
-    alignItems: 'center',
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    gap: Spacing.sm,
-  },
-  methodPill: {
-    alignItems: 'center',
-    borderRadius: Radius.pill,
-    borderWidth: 1,
-    flexDirection: 'row',
-    gap: 4,
-    paddingHorizontal: 8,
-    paddingVertical: 3,
-  },
-  methodPillLabel: {
-    ...TextPresets.eyebrow,
-    ...ClockType,
-    fontSize: 10,
-    letterSpacing: 0.35,
-    lineHeight: 13,
+    fontWeight: '500',
   },
   activityMeta: {
-    ...TextPresets.body,
-    ...ClockType,
-    fontSize: 12,
-    lineHeight: 16,
-  },
-  circleStreakBadge: {
-    alignItems: 'center',
-    alignSelf: 'flex-start',
-    borderRadius: Radius.pill,
-    borderWidth: 1,
-    flexDirection: 'row',
-    gap: 4,
-    marginTop: 4,
-    paddingHorizontal: 9,
-    paddingVertical: 3,
-  },
-  circleStreakLabel: {
-    ...TextPresets.label,
-    fontSize: 11,
-    fontWeight: '800',
-    lineHeight: 14,
+    ...TabularType,
+    fontSize: 15,
+    lineHeight: 20,
   },
   cheerPill: {
     alignItems: 'center',
-    borderRadius: Radius.pill,
-    borderWidth: 1,
+    borderCurve: 'continuous',
+    borderRadius: Radius.sm,
     flexDirection: 'row',
-    gap: 4,
-    minHeight: 26,
-    paddingHorizontal: 9,
-    paddingVertical: 3,
+    gap: 6,
+    minHeight: 36,
+    paddingHorizontal: 11,
   },
   cheerEmoji: {
-    fontSize: 12,
-    lineHeight: 15,
+    fontSize: 15,
+    lineHeight: 20,
   },
   cheerLabel: {
-    ...TextPresets.label,
-    fontSize: 11,
-    fontVariant: ['tabular-nums'],
-    fontWeight: '800',
-    lineHeight: 14,
+    ...TabularType,
+    fontSize: 14,
+    fontWeight: '500',
+    lineHeight: 19,
   },
   reactionRow: {
     flexDirection: 'row',
     flexWrap: 'wrap',
-    gap: Spacing.xs,
-    marginTop: 2,
+    gap: Spacing.sm,
+    marginTop: Spacing.xs,
   },
   nudgeChoices: {
     gap: Spacing.xs,
@@ -3340,109 +2451,52 @@ const styles = StyleSheet.create({
   nudgeRow: {
     alignItems: 'center',
     flexDirection: 'row',
-    gap: Spacing.sm,
-    marginTop: 2,
-  },
-  nudgeButtonStage: {
-    alignItems: 'center',
-    justifyContent: 'center',
-    position: 'relative',
-  },
-  nudgeRippleRing: {
-    borderRadius: Radius.pill,
-    borderWidth: 2,
-    bottom: -2,
-    left: -2,
-    position: 'absolute',
-    right: -2,
-    top: -2,
-  },
-  nudgePill: {
-    alignItems: 'center',
-    borderRadius: Radius.pill,
-    borderWidth: 1,
-    flexDirection: 'row',
-    gap: 6,
-    minHeight: 34,
-    paddingHorizontal: 14,
-    paddingVertical: 7,
-  },
-  nudgePillSending: {
-    opacity: 0.8,
-  },
-  nudgePillLabel: {
-    ...TextPresets.label,
-    fontSize: 12,
-    fontWeight: '800',
-    lineHeight: 16,
+    gap: Spacing.md,
+    marginTop: Spacing.xs,
   },
   nudgeHelperText: {
     ...TextPresets.body,
-    fontSize: 12,
-    lineHeight: 16,
+    flexShrink: 1,
+    fontSize: 15,
+    lineHeight: 20,
   },
   loadOlderButton: {
     alignSelf: 'center',
     minWidth: 190,
   },
   emptyActivityPanel: {
-    alignItems: 'center',
-    borderRadius: Radius.lg,
-    flexDirection: 'row',
-    gap: Spacing.md,
-    padding: Spacing.lg,
-  },
-  emptyActivityIcon: {
-    alignItems: 'center',
-    borderRadius: Radius.md,
-    height: 40,
-    justifyContent: 'center',
-    width: 40,
+    borderTopWidth: StyleSheet.hairlineWidth,
+    gap: Spacing.sm,
+    paddingTop: Spacing.lg,
   },
   emptyActivityCopy: {
-    flex: 1,
     gap: 2,
   },
   emptyActivityTitle: {
     ...TextPresets.label,
-    fontSize: 14,
-    fontWeight: '700',
-    lineHeight: 19,
+    fontSize: 17,
+    lineHeight: 22,
   },
   emptyActivityText: {
     ...TextPresets.body,
-    fontSize: 12,
-    lineHeight: 17,
+    fontSize: 15,
+    lineHeight: 21,
   },
-  // Tactile Invite Pass Card
   circleCards: {
     gap: Spacing.md,
   },
   invitePassCard: {
-    borderRadius: Radius.xl,
+    borderCurve: 'continuous',
+    borderRadius: Radius.lg,
     gap: Spacing.md,
     overflow: 'hidden',
-    padding: Spacing.lg,
+    padding: Gutter,
   },
   circleHeader: {
-    alignItems: 'center',
+    alignItems: 'baseline',
     flexDirection: 'row',
     gap: Spacing.md,
     justifyContent: 'space-between',
-  },
-  circleAvatar: {
-    alignItems: 'center',
-    borderRadius: Radius.md,
-    borderWidth: 1,
-    height: 44,
-    justifyContent: 'center',
-    width: 44,
-  },
-  circleAvatarMonogram: {
-    fontFamily: Fonts.rounded,
-    fontSize: 15,
-    fontWeight: '800',
-    letterSpacing: 0.4,
   },
   circleCopy: {
     flex: 1,
@@ -3450,30 +2504,26 @@ const styles = StyleSheet.create({
     minWidth: 0,
   },
   circleTitle: {
-    fontFamily: Fonts.rounded,
-    fontSize: 16,
-    fontWeight: '800',
-    lineHeight: 21,
+    ...TextPresets.title,
+    fontSize: 20,
+    lineHeight: 26,
   },
   circleDescription: {
-    ...TextPresets.body,
-    ...ClockType,
-    fontSize: 12,
-    lineHeight: 16,
+    ...TabularType,
+    fontSize: 15,
+    lineHeight: 20,
   },
   ticketSeam: {
     alignItems: 'center',
     flexDirection: 'row',
-    height: 16,
-    marginHorizontal: -Spacing.lg,
-    position: 'relative',
+    height: 18,
+    marginHorizontal: -Gutter,
   },
   ticketNotchLeft: {
-    borderRadius: Radius.pill,
-    borderWidth: 1,
-    height: 16,
-    marginLeft: -8,
-    width: 16,
+    borderRadius: 9,
+    height: 18,
+    marginLeft: -9,
+    width: 18,
   },
   ticketDashedLine: {
     borderStyle: 'dashed',
@@ -3482,21 +2532,18 @@ const styles = StyleSheet.create({
     marginHorizontal: Spacing.xs,
   },
   ticketNotchRight: {
-    borderRadius: Radius.pill,
-    borderWidth: 1,
-    height: 16,
-    marginRight: -8,
-    width: 16,
+    borderRadius: 9,
+    height: 18,
+    marginRight: -9,
+    width: 18,
   },
   inviteCodeStrip: {
     alignItems: 'center',
-    borderRadius: Radius.md,
-    borderWidth: 1,
     flexDirection: 'row',
+    flexWrap: 'wrap',
     gap: Spacing.md,
     justifyContent: 'space-between',
-    paddingHorizontal: Spacing.md,
-    paddingVertical: 12,
+    minHeight: 52,
   },
   inviteCodeCopy: {
     flex: 1,
@@ -3505,120 +2552,47 @@ const styles = StyleSheet.create({
   },
   inviteCodeEyebrow: {
     ...TextPresets.eyebrow,
-    fontSize: 10,
-    letterSpacing: 0.8,
-    lineHeight: 13,
+    fontSize: 14,
+    lineHeight: 19,
   },
   inviteCodeValue: {
     fontFamily: Fonts.mono,
-    fontSize: 17,
+    fontSize: 20,
     fontVariant: ['tabular-nums'],
-    fontWeight: '700',
-    letterSpacing: 1.8,
-    lineHeight: 22,
+    fontWeight: '500',
+    lineHeight: 27,
   },
   copyPill: {
     alignItems: 'center',
-    borderRadius: Radius.pill,
-    borderWidth: 1,
     flexDirection: 'row',
-    gap: 5,
-    minHeight: 34,
-    paddingHorizontal: 12,
-    paddingVertical: 6,
+    gap: 6,
+    minHeight: 44,
   },
   copyPillLabel: {
     ...TextPresets.label,
-    fontSize: 12,
-    fontWeight: '700',
-    lineHeight: 16,
+    fontSize: 15,
+    lineHeight: 20,
   },
-  shareInviteButton: {
-    borderRadius: Radius.md,
-    minHeight: 46,
-  },
-  // Story-Driven Signed-Out / Empty-Circle Gate
   storyCard: {
-    borderRadius: Radius.xl,
-    gap: Spacing.md,
-    overflow: 'hidden',
-    padding: Spacing.xl,
+    gap: Spacing.sm,
   },
-  storyEyebrow: {
-    ...TextPresets.eyebrow,
-    fontSize: 11,
-    lineHeight: 14,
+  storyCopy: {
+    gap: Spacing.sm,
   },
   storyTitle: {
-    fontFamily: Fonts.serif,
+    ...TextPresets.titleLg,
     fontSize: 28,
-    fontWeight: '800',
-    letterSpacing: -0.6,
     lineHeight: 34,
   },
   storySubtitle: {
     ...TextPresets.body,
-    fontSize: 14,
-    lineHeight: 21,
-  },
-  storyPreviewBox: {
-    borderRadius: Radius.lg,
-    borderWidth: 1,
-    gap: Spacing.sm,
-    marginVertical: Spacing.xs,
-    padding: Spacing.md,
-  },
-  storyPreviewHeader: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-  },
-  storyPreviewKicker: {
-    ...TextPresets.eyebrow,
-    ...ClockType,
-    fontSize: 10,
-    letterSpacing: 0.55,
-    lineHeight: 13,
-  },
-  storyPreviewRings: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    gap: Spacing.sm,
-  },
-  storyMiniChip: {
-    alignItems: 'center',
-    borderRadius: Radius.pill,
-    borderWidth: 1,
-    flexDirection: 'row',
-    gap: 6,
-    paddingLeft: 4,
-    paddingRight: 9,
-    paddingVertical: 4,
-  },
-  storyMiniRing: {
-    alignItems: 'center',
-    borderRadius: Radius.pill,
-    borderWidth: 1.5,
-    height: 22,
-    justifyContent: 'center',
-    width: 22,
-  },
-  storyMiniInitials: {
-    fontFamily: Fonts.rounded,
-    fontSize: 9,
-    fontWeight: '800',
-  },
-  storyMiniName: {
-    ...TextPresets.label,
-    fontSize: 12,
-    fontWeight: '700',
-    lineHeight: 15,
+    fontSize: 17,
+    lineHeight: 24,
   },
   storyActions: {
     gap: Spacing.sm,
-    marginTop: Spacing.xs,
+    marginTop: Spacing.lg,
   },
-  // Reanimated 4 Create / Join Sheet
   sheetOverlay: {
     flex: 1,
     justifyContent: 'flex-end',
@@ -3633,8 +2607,8 @@ const styles = StyleSheet.create({
     width: '100%',
   },
   sheet: {
+    borderCurve: 'continuous',
     borderRadius: Radius.xl,
-    borderWidth: 1,
     flexShrink: 1,
     marginBottom: Spacing.sm,
     marginHorizontal: Spacing.sm,
@@ -3664,23 +2638,23 @@ const styles = StyleSheet.create({
     minWidth: 0,
   },
   sheetTitle: {
-    fontFamily: Fonts.serif,
+    fontFamily: Fonts.sans,
     fontSize: 22,
-    fontWeight: '800',
+    fontWeight: '600',
     letterSpacing: -0.35,
     lineHeight: 27,
   },
   sheetSubtitle: {
     ...TextPresets.body,
-    fontSize: 13,
-    lineHeight: 18,
+    fontSize: 15,
+    lineHeight: 21,
   },
   sheetCloseButton: {
     alignItems: 'center',
     borderRadius: Radius.pill,
-    height: 36,
+    height: 44,
     justifyContent: 'center',
-    width: 36,
+    width: 44,
   },
   sheetModePicker: {
     borderRadius: Radius.md,
@@ -3691,16 +2665,14 @@ const styles = StyleSheet.create({
   sheetModeButton: {
     alignItems: 'center',
     borderRadius: Radius.sm,
-    borderWidth: 1,
     flex: 1,
     justifyContent: 'center',
-    minHeight: 38,
+    minHeight: 44,
   },
   sheetModeLabel: {
     ...TextPresets.label,
-    fontSize: 13,
-    fontWeight: '700',
-    lineHeight: 17,
+    fontSize: 15,
+    lineHeight: 20,
   },
   sheetForm: {
     gap: Spacing.md,
@@ -3713,21 +2685,10 @@ const styles = StyleSheet.create({
   },
   pasteHint: {
     ...TextPresets.body,
-    fontSize: 12,
-    lineHeight: 16,
-  },
-  sheetInput: {
-    borderRadius: Radius.sm,
     fontSize: 14,
-    minHeight: 46,
-    paddingHorizontal: Spacing.md,
-    paddingVertical: 12,
+    lineHeight: 19,
   },
   sheetMultilineInput: {
     minHeight: 82,
-  },
-  sheetButton: {
-    borderRadius: Radius.md,
-    minHeight: 48,
   },
 });

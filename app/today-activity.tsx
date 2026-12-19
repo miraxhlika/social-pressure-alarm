@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { StyleSheet, Text, View } from 'react-native';
+import { Pressable, StyleSheet, Text, View } from 'react-native';
 import { useFocusEffect, useRouter } from 'expo-router';
 import Animated, {
   cancelAnimation,
@@ -8,22 +8,19 @@ import Animated, {
   withTiming,
 } from 'react-native-reanimated';
 
+import { AppButton } from '@/components/ui/app-button';
 import { AppScreen } from '@/components/ui/app-screen';
-import { EmptyState } from '@/components/ui/empty-state';
-import {
-  FlowIconBadge,
-  FlowListRow,
-  FlowPanel,
-  FlowSectionLabel,
-  FlowTopBar,
-} from '@/components/ui/flow-primitives';
-import { GlassSurface } from '@/components/ui/glass-surface';
+import { ClockText } from '@/components/ui/clock-text';
+import { DayDial } from '@/components/ui/day-dial';
+import { FlowTopBar } from '@/components/ui/flow-primitives';
 import { LoadingBlock } from '@/components/ui/loading-block';
+import { Plot } from '@/components/ui/plot';
 import { homeRevealTiming } from '@/constants/motion';
-import { ClockType, Fonts, Radius, Spacing, TextPresets, getAppColors } from '@/constants/theme';
+import { Spacing, TabularType, TextPresets, getAppColors, Gutter } from '@/constants/theme';
 import { useColorScheme } from '@/hooks/use-color-scheme';
 import {
   getFailureOccurrenceTimestamp,
+  hasRetried,
   getSuccessOccurrenceTimestamp,
   wasClearedEarly,
 } from '@/lib/alarm-history';
@@ -40,9 +37,9 @@ type TodayActivityEvent = {
   description: string;
   occurredAt: string;
   statusLabel: string;
-  statusTone: 'success' | 'danger' | 'warning';
   title: string;
   type: 'cleared' | 'missed';
+  retried?: boolean;
 };
 
 function isSameLocalDay(timestamp: string, day = new Date()) {
@@ -69,11 +66,10 @@ function getTodayActivityEvents(store: AlarmStore): TodayActivityEvent[] {
       alarmId: entry.alarmId,
       description: wasClearedEarly(entry)
         ? `${getCompletionMethodLabel(entry.completionMethod)}, ahead of time`
-        : `${getCompletionMethodLabel(entry.completionMethod)} in ${entry.timeToScanSeconds}s`,
+        : `${getCompletionMethodLabel(entry.completionMethod)} in ${entry.timeToScanSeconds} s`,
       id: `clear-${entry.alarmId}-${entry.confirmedAt}`,
       occurredAt: getSuccessOccurrenceTimestamp(entry),
       statusLabel: 'Cleared',
-      statusTone: 'success',
       title: entry.label,
       type: 'cleared',
     }));
@@ -85,9 +81,9 @@ function getTodayActivityEvents(store: AlarmStore): TodayActivityEvent[] {
       id: `miss-${entry.alarmId}-${entry.failedAt}`,
       occurredAt: getFailureOccurrenceTimestamp(entry),
       statusLabel: entry.gracedAt ? 'Forgiven' : 'Missed',
-      statusTone: entry.gracedAt ? 'warning' : 'danger',
       title: entry.label,
       type: 'missed',
+      retried: hasRetried(entry),
     }));
 
   return [...clears, ...misses].sort(
@@ -188,57 +184,48 @@ export default function TodayActivityScreen() {
         leftAccessibilityLabel="Go back"
         leftIcon="chevron-back"
         onLeftPress={goBack}
-        title="Today's Activity"
+        title="Today’s activity"
       />
 
-      <GlassSurface tone="primary" style={styles.summaryStrip}>
-        <FlowIconBadge icon="calendar-outline" size="small" tone="primary" />
-        <View style={styles.summaryCopy}>
-          <Text style={[styles.summaryStripTitle, { color: colors.text }]}>
-            {clears} cleared · {misses} missed today
-          </Text>
-        </View>
+      <View style={styles.summary}>
+        <Text accessibilityRole="header" style={[styles.summaryTitle, { color: colors.text }]}>
+          {events.length === 0 ? 'Nothing yet today' : misses === 0 ? `${clears} cleared` : `${clears} cleared, ${misses} missed`}
+        </Text>
         <Text style={[styles.summaryDate, { color: colors.textSoft }]}>{todayLabel}</Text>
-      </GlassSurface>
+      </View>
 
       {events.length === 0 ? (
-        <EmptyState
-          actionLabel="Back to today"
-          description="Clears and misses from today will appear here as checkpoints resolve."
-          onAction={() => router.replace('/')}
-          title="No outcomes yet today"
-          tone="primary"
-        />
+        <View style={styles.empty}>
+          <DayDial size={196} />
+          <Text style={[styles.emptyText, { color: colors.textSoft }]}>
+            Clears and misses land here as today’s checkpoints finish.
+          </Text>
+          <AppButton label="Back to today" onPress={() => router.replace('/')} variant="secondary" />
+        </View>
       ) : (
         <Animated.View style={listEntranceStyle}>
-          <FlowPanel style={styles.eventsPanel}>
-            <FlowSectionLabel>TODAY&apos;S OUTCOMES</FlowSectionLabel>
-            {events.map((event) => (
-              <FlowListRow
-                grouped
-                description={event.description}
-                eyebrow={formatEventTime(event.occurredAt)}
-                key={event.id}
-                leading={
-                  <FlowIconBadge
-                    icon={event.type === 'cleared' ? 'checkmark' : 'close'}
-                    size="small"
-                    tone={event.type === 'cleared' ? 'success' : 'danger'}
-                  />
-                }
-                onPress={() => {
-                  haptics.selection();
-                  router.push(
-                    event.type === 'missed' ? `/missed?alarmId=${event.alarmId}` : `/checkpoint/${event.alarmId}`
-                  );
-                }}
-                statusLabel={event.statusLabel}
-                statusTone={event.statusTone}
-                style={styles.inlineFlowRow}
-                title={event.title}
-              />
-            ))}
-          </FlowPanel>
+          {events.map((event) => (
+            <Pressable
+              accessibilityLabel={`${event.title}. ${event.statusLabel} at ${formatEventTime(event.occurredAt)}. ${event.description}`}
+              accessibilityRole="button"
+              key={event.id}
+              onPress={() => {
+                haptics.selection();
+                router.push(
+                  event.type === 'missed' && !event.retried ? `/missed?alarmId=${event.alarmId}` : `/checkpoint/${event.alarmId}`
+                );
+              }}
+              style={({ pressed }) => [styles.event, { borderTopColor: colors.line }, pressed && styles.pressed]}>
+              <Plot size={20} status={event.type} />
+              <View style={styles.eventCopy}>
+                <Text style={[styles.eventTitle, { color: colors.text }]}>{event.title}</Text>
+                <Text style={[styles.eventDescription, { color: colors.textSoft }]}>{event.description}</Text>
+              </View>
+              <ClockText color={colors.text} maxFontSizeMultiplier={1.4} size={26}>
+                {formatEventTime(event.occurredAt)}
+              </ClockText>
+            </Pressable>
+          ))}
         </Animated.View>
       )}
     </AppScreen>
@@ -247,44 +234,63 @@ export default function TodayActivityScreen() {
 
 const styles = StyleSheet.create({
   screenContent: {
-    gap: 10,
-    paddingBottom: 36,
-    paddingHorizontal: Spacing.lg,
-    paddingTop: 2,
+    gap: Spacing.xl,
+    paddingBottom: Spacing.xxl,
+    paddingHorizontal: Gutter,
+    paddingTop: Spacing.xs,
   },
-  summaryStrip: {
-    alignItems: 'center',
-    borderRadius: Radius.md,
-    flexDirection: 'row',
-    gap: Spacing.sm,
-    paddingHorizontal: Spacing.md,
-    paddingVertical: 11,
+  summary: {
+    gap: 2,
   },
-  summaryCopy: {
-    flex: 1,
-    minWidth: 0,
-  },
-  summaryStripTitle: {
-    ...TextPresets.label,
-    ...ClockType,
-    fontFamily: Fonts.rounded,
-    fontSize: 13,
-    fontWeight: '800',
-    lineHeight: 18,
+  summaryTitle: {
+    ...TextPresets.title,
+    ...TabularType,
+    fontSize: 26,
+    lineHeight: 32,
   },
   summaryDate: {
+    ...TabularType,
+    fontSize: 16,
+    lineHeight: 22,
+  },
+  empty: {
+    alignItems: 'center',
+    gap: Spacing.xl,
+    paddingTop: Spacing.xl,
+  },
+  emptyText: {
     ...TextPresets.body,
-    ...ClockType,
-    fontSize: 12,
-    lineHeight: 16,
+    fontSize: 17,
+    lineHeight: 24,
+    maxWidth: 300,
+    textAlign: 'center',
   },
-  eventsPanel: {
-    gap: 8,
+  event: {
+    alignItems: 'center',
+    borderTopWidth: StyleSheet.hairlineWidth,
+    flexDirection: 'row',
+    gap: Spacing.lg,
+    minHeight: 72,
+    paddingVertical: Spacing.md,
   },
-  inlineFlowRow: {
-    backgroundColor: 'transparent',
-    borderColor: 'transparent',
-    borderRadius: 0,
-    paddingHorizontal: 2,
+  eventCopy: {
+    flex: 1,
+    gap: 1,
+    minWidth: 0,
+  },
+  eventTitle: {
+    ...TextPresets.label,
+    fontSize: 17,
+    fontWeight: '500',
+    letterSpacing: -0.2,
+    lineHeight: 23,
+  },
+  eventDescription: {
+    ...TabularType,
+    fontSize: 15,
+    lineHeight: 20,
+  },
+  pressed: {
+    opacity: 0.6,
   },
 });

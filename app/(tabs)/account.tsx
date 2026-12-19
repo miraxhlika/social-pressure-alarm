@@ -4,7 +4,7 @@ import { Ionicons } from '@expo/vector-icons';
 import { useCameraPermissions } from 'expo-camera';
 import type { User } from '@supabase/supabase-js';
 import { useRouter } from 'expo-router';
-import { AppState, I18nManager, Linking, Platform, Pressable, Share, StyleSheet, Switch, Text, View } from 'react-native';
+import { AccessibilityInfo, AppState, I18nManager, Linking, Platform, Pressable, Share, StyleSheet, Switch, Text, View, useWindowDimensions } from 'react-native';
 import Animated, { useAnimatedStyle, useSharedValue, withTiming } from 'react-native-reanimated';
 
 import { AppButton } from '@/components/ui/app-button';
@@ -12,12 +12,13 @@ import { AppCard } from '@/components/ui/app-card';
 import { AppInput } from '@/components/ui/app-input';
 import { AppScreen } from '@/components/ui/app-screen';
 import { FlowTopBar } from '@/components/ui/flow-primitives';
+import { getNotificationSoundOption } from '@/lib/notification-sounds';
 import { SoundscapePicker } from '@/components/soundscape-picker';
 import { LoadingBlock } from '@/components/ui/loading-block';
 import { StateCard } from '@/components/ui/state-card';
 import { StatusPill } from '@/components/ui/status-pill';
 import { disclosureCloseTiming, disclosureOpenTiming } from '@/constants/motion';
-import { Fonts, Radius, Spacing, TextPresets, Type, getAppColors } from '@/constants/theme';
+import { Fonts, Radius, Spacing, TextPresets, getAppColors, Gutter } from '@/constants/theme';
 import { useColorScheme } from '@/hooks/use-color-scheme';
 import { readAlarmStore, readLocalAlarmStore, resetAlarmStore } from '@/lib/alarms';
 import { clearDayOffRecords } from '@/lib/day-off';
@@ -447,7 +448,7 @@ export default function AccountScreen() {
     setActiveSettingsPanel('notifications');
 
     try {
-      if (notificationPermissionState === 'denied') {
+      if (notificationPermissionState === 'denied' || notificationPermissionState === 'provisional') {
         await Linking.openSettings();
         return;
       }
@@ -618,10 +619,8 @@ export default function AccountScreen() {
       void registerSignedInDevicePushToken().catch(() => null);
       setNotificationPermissionState(await getNotificationPermissionState());
       haptics.success();
-      setReminderFeedback({
-        tone: 'success',
-        message: 'Reminder preferences saved.',
-      });
+      setReminderFeedback(null);
+      AccessibilityInfo.announceForAccessibility('Reminder preferences saved.');
     } catch (error) {
       haptics.error();
       setReminderFeedback({
@@ -636,14 +635,12 @@ export default function AccountScreen() {
   return (
     <AppScreen hasDock contentStyle={styles.flowContent} keyboardAware>
       <FlowTopBar
-        subtitle="Private by default."
         title="Settings"
       />
 
-      <SettingsSectionLabel>ACCOUNT</SettingsSectionLabel>
+      <SettingsSectionLabel>Account</SettingsSectionLabel>
       <GlassSurface style={styles.settingsList}>
         <SettingsRow
-          icon={user ? 'person-circle-outline' : 'person-outline'}
           isExpanded={user ? activeSettingsPanel === 'account' : undefined}
           subtitle={user ? signedInAccountLabel : 'Optional · backup, sync, and circles'}
           title={user ? 'Signed in' : 'Sync & account'}
@@ -676,21 +673,18 @@ export default function AccountScreen() {
                   onAction={() => {
                     void refreshProfile();
                   }}
-                  title="Could not load your profile"
+                  title="Your profile didn’t load"
                   tone="danger"
                 />
               ) : (
                 <>
                   <AccountSettingsGroup
-                    description="Choose how people recognize you in shared circles."
-                    icon="person-outline"
-                    title="Public profile">
+                    description="How people in your circles see you."
+                    title="Profile">
                     <AppInput
                       autoCapitalize="words"
                       containerStyle={styles.profileField}
                       error={hasAttemptedProfileSubmit ? profileErrors.displayName : undefined}
-                      helper="Shown to people in your circles."
-                      inputStyle={styles.profileInput}
                       label="Display name"
                       onChangeText={(value) => {
                         setDisplayName(value);
@@ -705,7 +699,6 @@ export default function AccountScreen() {
                       containerStyle={styles.profileField}
                       error={hasAttemptedProfileSubmit ? profileErrors.handle : undefined}
                       helper={hasAttemptedProfileSubmit && profileErrors.handle ? undefined : handleHelper}
-                      inputStyle={styles.profileInput}
                       label="Handle"
                       onChangeText={(value) => {
                         setHandle(normalizeHandle(value));
@@ -717,12 +710,11 @@ export default function AccountScreen() {
                   </AccountSettingsGroup>
 
                   <AccountSettingsGroup
-                    description="Control which circle activity reaches this device."
-                    icon="notifications-outline"
+                    description="What you hear about on this device."
                     title="Circle alerts">
                     <PreferenceSwitch
                       label="Circle activity"
-                      description="Invites, shared progress, and circle updates."
+                      description="Invites, check-ins and messages."
                       value={allowCircleNotifications}
                       onValueChange={(value) => {
                         setAllowCircleNotifications(value);
@@ -731,7 +723,7 @@ export default function AccountScreen() {
                     />
                     <PreferenceSwitch
                       label="Missed checkpoints"
-                      description="Alerts when a member shares a missed checkpoint."
+                      description="When someone in a circle misses one they share."
                       value={allowMissedAlarmAlerts}
                       onValueChange={(value) => {
                         setAllowMissedAlarmAlerts(value);
@@ -745,9 +737,8 @@ export default function AccountScreen() {
                   ) : null}
                   <AppButton
                     disabled={isProfileSubmitting || isProfileLoading}
-                    label={isProfileSubmitting || isProfileLoading ? 'Saving...' : 'Save changes'}
+                    label={isProfileSubmitting || isProfileLoading ? 'Saving…' : 'Save changes'}
                     onPress={handleSaveProfile}
-                    variant="tonal"
                   />
                   <Pressable
                     accessibilityLabel={isSigningOut ? 'Signing out' : 'Sign out'}
@@ -756,24 +747,14 @@ export default function AccountScreen() {
                     onPress={handleSignOut}
                     style={({ pressed }) => [
                       styles.signOutAction,
-                      {
-                        backgroundColor: colors.dangerSurface,
-                        borderColor: colors.danger,
-                        opacity: isSigningOut ? 0.5 : pressed ? 0.82 : 1,
-                      },
+                      { borderTopColor: colors.line, opacity: isSigningOut ? 0.5 : pressed ? 0.6 : 1 },
                     ]}>
-                    <View style={[styles.signOutIcon, { backgroundColor: colors.elevated }]}>
-                      <Ionicons color={colors.danger} name="log-out-outline" size={18} />
-                    </View>
-                    <View style={styles.signOutCopy}>
-                      <Text style={[styles.signOutTitle, { color: colors.danger }]}>
-                        {isSigningOut ? 'Signing out…' : 'Sign out'}
-                      </Text>
-                      <Text style={[styles.signOutDescription, { color: colors.textSoft }]}>
-                        Disconnect sync and circles on this device.
-                      </Text>
-                    </View>
-                    <Ionicons color={colors.danger} name="chevron-forward" size={17} />
+                    <Text style={[styles.signOutTitle, { color: colors.danger }]}>
+                      {isSigningOut ? 'Signing out…' : 'Sign out'}
+                    </Text>
+                    <Text style={[styles.signOutDescription, { color: colors.textSoft }]}>
+                      Sync and circles stop on this device.
+                    </Text>
                   </Pressable>
                 </>
               )}
@@ -782,14 +763,14 @@ export default function AccountScreen() {
         ) : null}
       </GlassSurface>
 
-      <SettingsSectionLabel>APP PERMISSIONS</SettingsSectionLabel>
+      <SettingsSectionLabel>App permissions</SettingsSectionLabel>
       <GlassSurface style={styles.settingsList}>
         <SettingsRow
-          icon="notifications-outline"
           isExpanded={activeSettingsPanel === 'notifications'}
+          hidesSubtitle
           subtitle="Alarm alerts and reminders"
           title="Notifications"
-          value={notificationPermissionLabel}
+          value={exactAlarmAccessState === 'inexact' ? 'Check timing' : notificationPermissionLabel}
           onPress={() => {
             if (activeSettingsPanel === 'notifications') {
               setActiveSettingsPanel(null);
@@ -807,17 +788,24 @@ export default function AccountScreen() {
                 title="Notifications"
                 description={
                   notificationPermissionState === 'granted' || notificationPermissionState === 'provisional'
-                    ? exactAlarmAccessState === 'inexact'
-                      ? 'Notifications are enabled, but Android may delay checkpoint reminders until exact alarm access is allowed.'
-                      : 'Reminders are registered with the device and continue while the app is closed.'
-                    : 'Enable alerts so checkpoint reminders can open the app on time.'
+                    ? notificationPermissionState === 'provisional'
+                      ? 'Notifications arrive quietly. Allow alerts in device settings for sound.'
+                      : 'Alerts are allowed. Tap a reminder to check in.'
+                    : 'Without notifications, checkpoints can’t remind you.'
                 }
               />
               {notificationPermissionState !== 'granted' ? (
                 <AppButton
-                  label={notificationPermissionState === 'denied' ? 'Open device settings' : 'Enable notifications'}
+                  label={notificationPermissionState === 'undetermined' ? 'Turn on notifications' : 'Open Settings'}
                   onPress={handleRequestNotificationAccess}
                   variant="secondary"
+                />
+              ) : null}
+              {Platform.OS === 'android' && exactAlarmAccessState !== 'unsupported' ? (
+                <SettingsPanelHeader
+                  title="Exact timing"
+                  action={<StatusPill label={exactAlarmAccessState === 'inexact' ? 'Off' : 'Allowed'} tone={exactAlarmAccessState === 'inexact' ? 'warning' : 'success'} />}
+                  description={exactAlarmAccessState === 'inexact' ? 'Reminders may arrive late.' : 'Android allows precise reminder timing.'}
                 />
               ) : null}
               {Platform.OS === 'android' && exactAlarmAccessState === 'inexact' ? (
@@ -834,9 +822,9 @@ export default function AccountScreen() {
                   description={
                     liveActivityAvailability === 'disabled-by-system'
                       ? 'Turned off in iOS Settings. Allow Live Activities for Checkpoint Alarm to see the countdown.'
-                      : 'Show the live grace countdown on the Lock Screen and in the Dynamic Island.'
+                      : 'Shows the countdown on the Lock Screen and in the Dynamic Island.'
                   }
-                  label="Live Activities (Lock Screen)"
+                  label="Live Activities"
                   onValueChange={(value) => {
                     void handleToggleLiveActivities(value);
                   }}
@@ -850,8 +838,8 @@ export default function AccountScreen() {
           </View>
         ) : null}
         <SettingsRow
-          icon="camera-outline"
           isExpanded={activeSettingsPanel === 'camera'}
+          hidesSubtitle
           subtitle="Scan QR and barcode proof"
           title="Camera"
           value={cameraPermissionLabel}
@@ -872,13 +860,13 @@ export default function AccountScreen() {
                 title="Camera"
                 description={
                   cameraPermission?.granted
-                    ? 'Ready to scan proof codes.'
-                    : 'Enable camera to scan QR and barcode proof codes.'
+                    ? 'Ready to scan.'
+                    : 'Needed only for checkpoints you finish by scanning a code.'
                 }
               />
               {!cameraPermission?.granted ? (
                 <AppButton
-                  label={cameraPermission?.canAskAgain === false ? 'Open device settings' : 'Enable camera'}
+                  label={cameraPermission?.canAskAgain === false ? 'Open Settings' : 'Allow camera'}
                   onPress={handleRequestCameraAccess}
                   variant="secondary"
                 />
@@ -891,26 +879,25 @@ export default function AccountScreen() {
         ) : null}
       </GlassSurface>
 
-      <SettingsSectionLabel>PREFERENCES</SettingsSectionLabel>
+      <SettingsSectionLabel>Preferences</SettingsSectionLabel>
       <GlassSurface style={styles.settingsList}>
         <SettingsRow
-          icon="time-outline"
           isExpanded={activeSettingsPanel === 'reminders'}
-          subtitle="Soundscape, nudges, weekly review"
-          title="Reminder behavior"
+          subtitle={`${getNotificationSoundOption(savedReminderPreferences.soundId ?? 'default').label} · Last call and weekly review`}
+          title="Reminders"
           onPress={() => setActiveSettingsPanel(activeSettingsPanel === 'reminders' ? null : 'reminders')}
         />
         {activeSettingsPanel === 'reminders' ? (
           <View style={styles.settingsDetailSlot}>
             <AppCard tone="transparent" variant="inline" style={styles.settingsDetailCard}>
               {isReminderPreferencesLoading ? (
-                <Text style={[styles.helperCaption, { color: colors.muted }]}>Loading reminder preferences…</Text>
+                <Text style={[styles.helperCaption, { color: colors.muted }]}>Loading your reminders…</Text>
               ) : (
                 <>
                   <PreferenceSwitch
                     isFirst
-                    label="Urgency reminder"
-                    description="One follow-up during a live checkpoint."
+                    label="Last call"
+                    description="A second reminder before the window closes."
                     value={reminderPreferences.urgencyRemindersEnabled}
                     onValueChange={(value) => {
                       setReminderPreferences((current) => ({ ...current, urgencyRemindersEnabled: value }));
@@ -928,7 +915,7 @@ export default function AccountScreen() {
                   />
                   <PreferenceSwitch
                     label="Weekly review"
-                    description="A Sunday prompt to reflect and adjust."
+                    description="How the week went, on Sunday."
                     value={reminderPreferences.weeklyReviewRemindersEnabled}
                     onValueChange={(value) => {
                       setReminderPreferences((current) => ({ ...current, weeklyReviewRemindersEnabled: value }));
@@ -937,9 +924,9 @@ export default function AccountScreen() {
                   />
                   <View style={styles.soundscapeSection}>
                     <View style={styles.preferenceCopy}>
-                      <Text style={[styles.preferenceLabel, { color: colors.text }]}>Soundscape</Text>
+                      <Text style={[styles.preferenceLabel, { color: colors.text }]}>Sound</Text>
                       <Text style={[styles.preferenceDescription, { color: colors.textSoft }]}>
-                        The tone your checkpoints ring with. Tap to preview.
+                        For every checkpoint that doesn’t have its own.
                       </Text>
                     </View>
                     <SoundscapePicker
@@ -958,7 +945,7 @@ export default function AccountScreen() {
                     disabled={isReminderPreferencesSubmitting || !hasUnsavedReminderChanges}
                     label={
                       isReminderPreferencesSubmitting
-                        ? 'Saving...'
+                        ? 'Saving…'
                         : hasUnsavedReminderChanges
                           ? 'Save changes'
                           : 'Saved'
@@ -973,10 +960,10 @@ export default function AccountScreen() {
         ) : null}
       </GlassSurface>
 
-      <SettingsSectionLabel>YOUR DATA</SettingsSectionLabel>
+      <SettingsSectionLabel>Your data</SettingsSectionLabel>
       <GlassSurface style={styles.settingsList}>
         <SettingsRow
-          icon="download-outline"
+          hidesSubtitle
           subtitle="Save or transfer your data"
           title="Export data"
           value={isExportingData ? 'Working' : undefined}
@@ -984,7 +971,6 @@ export default function AccountScreen() {
         />
         <SettingsRow
           destructive
-          icon="trash-outline"
           subtitle="Permanently delete your data"
           title="Delete data"
           value={isDeletingData ? 'Working' : undefined}
@@ -995,12 +981,9 @@ export default function AccountScreen() {
       {dataFeedback && dataFeedbackColors ? (
         <FeedbackMessage colors={dataFeedbackColors} message={dataFeedback.message} />
       ) : null}
-      <GlassSurface style={styles.localFooter}>
-        <Ionicons color={colors.primary} name="lock-closed-outline" size={18} />
-        <Text style={[styles.helperCaption, styles.localFooterText, { color: colors.textSoft }]}>
-          Stays on this device unless you turn on sync.
-        </Text>
-      </GlassSurface>
+      <Text style={[styles.localFooter, { color: colors.textSoft }]}>
+        Stays on this device unless you turn on sync.
+      </Text>
     </AppScreen>
   );
 }
@@ -1035,7 +1018,7 @@ function SettingsPanelHeader({
 
 function SettingsRow({
   destructive = false,
-  icon,
+  hidesSubtitle = false,
   isExpanded,
   onPress,
   subtitle,
@@ -1043,7 +1026,8 @@ function SettingsRow({
   value,
 }: {
   destructive?: boolean;
-  icon: keyof typeof Ionicons.glyphMap;
+  /** Keeps the explanation for screen readers when the title says enough on its own. */
+  hidesSubtitle?: boolean;
   isExpanded?: boolean;
   onPress: () => void;
   subtitle: string;
@@ -1051,6 +1035,12 @@ function SettingsRow({
   value?: string;
 }) {
   const colors = getAppColors(useColorScheme());
+  const isStacked = useWindowDimensions().fontScale >= 1.4;
+  const valueText = value ? (
+    <Text style={[styles.settingsValue, isStacked && styles.settingsValueStacked, { color: colors.textSoft }]}>
+      {value}
+    </Text>
+  ) : null;
   return (
     <Pressable
       accessibilityRole="button"
@@ -1062,24 +1052,21 @@ function SettingsRow({
       }}
       style={({ pressed }) => [
         styles.settingsRow,
-        {
-          backgroundColor: 'transparent',
-          borderColor: colors.line,
-        },
+        { borderTopColor: colors.line },
         pressed ? styles.rowPressed : null,
       ]}>
-      <View style={[styles.settingsIcon, { backgroundColor: destructive ? colors.dangerSurface : colors.primarySurface }]}>
-        <Ionicons color={destructive ? colors.danger : colors.primary} name={icon} size={19} />
-      </View>
       <View style={styles.settingsCopy}>
         <Text style={[styles.settingsTitle, { color: destructive ? colors.danger : colors.text }]}>{title}</Text>
-        <Text style={[styles.settingsSubtitle, { color: colors.textSoft }]}>{subtitle}</Text>
+        {hidesSubtitle ? null : (
+          <Text style={[styles.settingsSubtitle, { color: colors.textSoft }]}>{subtitle}</Text>
+        )}
+        {isStacked ? valueText : null}
       </View>
-      {value ? <Text style={[styles.settingsValue, { color: colors.muted }]}>{value}</Text> : null}
+      {isStacked ? null : valueText}
       {typeof isExpanded === 'boolean' ? (
-        <SettingsDisclosureChevron color={colors.muted} expanded={isExpanded} size={19} />
+        <SettingsDisclosureChevron color={colors.muted} expanded={isExpanded} size={17} />
       ) : (
-        <Ionicons color={colors.muted} name="chevron-forward" size={19} />
+        <Ionicons color={colors.muted} name="chevron-forward" size={17} />
       )}
     </Pressable>
   );
@@ -1118,22 +1105,17 @@ function SettingsDisclosureChevron({
 function AccountSettingsGroup({
   children,
   description,
-  icon,
   title,
 }: {
   children: ReactNode;
   description: string;
-  icon: keyof typeof Ionicons.glyphMap;
   title: string;
 }) {
   const colors = getAppColors(useColorScheme());
 
   return (
-    <View style={[styles.accountSettingsGroup, { backgroundColor: colors.panelMuted, borderColor: colors.line }]}>
+    <View style={styles.accountSettingsGroup}>
       <View style={styles.accountSettingsGroupHeader}>
-        <View style={[styles.accountSettingsGroupIcon, { backgroundColor: colors.primarySurface }]}>
-          <Ionicons color={colors.primary} name={icon} size={18} />
-        </View>
         <View style={styles.accountSettingsGroupCopy}>
           <Text style={[styles.accountSettingsGroupTitle, { color: colors.text }]}>{title}</Text>
           <Text style={[styles.accountSettingsGroupDescription, { color: colors.textSoft }]}>{description}</Text>
@@ -1179,7 +1161,7 @@ function PreferenceSwitch({
           onValueChange(nextValue);
         }}
         style={styles.preferenceSwitch}
-        trackColor={{ false: colors.border, true: colors.primary }}
+        trackColor={{ false: colors.track, true: colors.switchOn }}
         value={value}
       />
     </View>
@@ -1201,10 +1183,7 @@ function FeedbackMessage({
     <View
       style={[
         styles.feedbackCard,
-        {
-          backgroundColor: colors.backgroundColor,
-          borderColor: colors.borderColor,
-        },
+        { backgroundColor: colors.backgroundColor },
       ]}>
       <Text style={[TextPresets.body, { color: colors.textColor }]}>{message}</Text>
     </View>
@@ -1214,88 +1193,45 @@ function FeedbackMessage({
 const styles = StyleSheet.create({
   flowContent: {
     gap: Spacing.sm,
-    paddingHorizontal: Spacing.lg,
+    paddingHorizontal: Gutter,
     paddingBottom: Spacing.lg,
     paddingTop: Spacing.xs,
   },
   sectionLabel: {
-    ...TextPresets.eyebrow,
-    fontSize: 11,
-    letterSpacing: 0.55,
-    lineHeight: 15,
-    marginTop: Spacing.md,
-    paddingHorizontal: Spacing.xs,
-  },
-  syncCard: {
-    gap: Spacing.md,
-  },
-  syncBenefits: {
-    gap: Spacing.sm,
-  },
-  miniRow: {
-    alignItems: 'center',
-    flexDirection: 'row',
-    gap: Spacing.md,
-    minHeight: 36,
-  },
-  miniIcon: {
-    alignItems: 'center',
-    borderRadius: Radius.pill,
-    height: 32,
-    justifyContent: 'center',
-    width: 32,
-  },
-  miniText: {
-    ...TextPresets.body,
-    flex: 1,
-    fontSize: 14,
+    fontFamily: Fonts.sans,
+    fontSize: 15,
+    fontWeight: '500',
     lineHeight: 20,
-  },
-  privacyNotice: {
-    alignItems: 'center',
-    borderRadius: Radius.md,
-    borderWidth: 1,
-    flexDirection: 'row',
-    gap: Spacing.md,
-    padding: Spacing.md,
-  },
-  privacyNoticeCopy: {
-    flex: 1,
-    gap: 2,
+    marginTop: Spacing.lg,
+    paddingHorizontal: Spacing.lg,
   },
   settingsList: {
-    borderRadius: Radius.md,
-    borderWidth: 1,
+    borderCurve: 'continuous',
+    borderRadius: Radius.lg,
     overflow: 'hidden',
   },
+  settingsValueStacked: {
+    maxWidth: undefined,
+    textAlign: 'left',
+  },
   settingsDetailSlot: {
-    backgroundColor: 'transparent',
-    paddingHorizontal: Spacing.xs,
-    paddingVertical: Spacing.xs,
+    paddingBottom: Spacing.lg,
+    paddingHorizontal: Spacing.lg,
   },
   settingsDetailCard: {
     backgroundColor: 'transparent',
     borderColor: 'transparent',
+    borderWidth: 0,
     gap: Spacing.lg,
-    paddingHorizontal: Spacing.sm,
+    padding: 0,
   },
   accountSettingsGroup: {
-    borderRadius: Radius.md,
-    borderWidth: 1,
     gap: Spacing.lg,
-    padding: Spacing.md,
   },
   accountSettingsGroupHeader: {
     alignItems: 'center',
     flexDirection: 'row',
     gap: Spacing.md,
-  },
-  accountSettingsGroupIcon: {
-    alignItems: 'center',
-    borderRadius: Radius.sm,
-    height: 38,
-    justifyContent: 'center',
-    width: 38,
   },
   accountSettingsGroupCopy: {
     flex: 1,
@@ -1304,14 +1240,13 @@ const styles = StyleSheet.create({
   },
   accountSettingsGroupTitle: {
     ...TextPresets.label,
-    fontSize: 14,
-    fontWeight: '800',
-    lineHeight: 19,
+    fontSize: 17,
+    lineHeight: 22,
   },
   accountSettingsGroupDescription: {
     ...TextPresets.body,
-    fontSize: 12,
-    lineHeight: 17,
+    fontSize: 14,
+    lineHeight: 19,
   },
   accountSettingsGroupBody: {
     gap: Spacing.md,
@@ -1319,43 +1254,23 @@ const styles = StyleSheet.create({
   profileField: {
     gap: 6,
   },
-  profileInput: {
-    borderRadius: Radius.md,
-    minHeight: 50,
-    paddingHorizontal: Spacing.md,
-    paddingVertical: 12,
-  },
   signOutAction: {
-    alignItems: 'center',
-    borderRadius: Radius.md,
-    borderWidth: 1,
-    flexDirection: 'row',
-    gap: Spacing.md,
-    minHeight: 66,
-    padding: Spacing.md,
-  },
-  signOutIcon: {
-    alignItems: 'center',
-    borderRadius: Radius.sm,
-    height: 38,
-    justifyContent: 'center',
-    width: 38,
-  },
-  signOutCopy: {
-    flex: 1,
+    borderTopWidth: StyleSheet.hairlineWidth,
     gap: 1,
-    minWidth: 0,
+    justifyContent: 'center',
+    minHeight: 60,
+    paddingTop: Spacing.lg,
   },
   signOutTitle: {
     ...TextPresets.label,
-    fontSize: 13,
-    fontWeight: '800',
-    lineHeight: 17,
+    fontSize: 17,
+    fontWeight: '500',
+    lineHeight: 22,
   },
   signOutDescription: {
     ...TextPresets.body,
-    fontSize: 12,
-    lineHeight: 17,
+    fontSize: 14,
+    lineHeight: 19,
   },
   settingsPanelHeader: {
     alignItems: 'flex-start',
@@ -1370,35 +1285,30 @@ const styles = StyleSheet.create({
   },
   settingsPanelTitle: {
     ...TextPresets.label,
-    fontSize: 16,
-    lineHeight: 21,
+    fontSize: 17,
+    lineHeight: 23,
   },
   settingsPanelDescription: {
     ...TextPresets.body,
-    fontSize: 13,
-    lineHeight: 18,
+    fontSize: 15,
+    lineHeight: 20,
   },
   settingsPanelAction: {
     alignSelf: 'flex-start',
   },
   settingsRow: {
     alignItems: 'center',
-    borderBottomWidth: 1,
+    // Pulled under the group's edge, so the first row shows no line.
+    borderTopWidth: StyleSheet.hairlineWidth,
     flexDirection: 'row',
     gap: Spacing.md,
-    minHeight: 64,
-    paddingHorizontal: Spacing.md,
-    paddingVertical: Spacing.sm,
+    marginHorizontal: Spacing.lg,
+    marginTop: -StyleSheet.hairlineWidth,
+    minHeight: 56,
+    paddingVertical: Spacing.md,
   },
   rowPressed: {
     opacity: 0.88,
-  },
-  settingsIcon: {
-    alignItems: 'center',
-    borderRadius: Radius.sm,
-    height: 34,
-    justifyContent: 'center',
-    width: 34,
   },
   settingsCopy: {
     flex: 1,
@@ -1406,132 +1316,48 @@ const styles = StyleSheet.create({
     minWidth: 0,
   },
   settingsTitle: {
-    ...TextPresets.label,
+    fontFamily: Fonts.sans,
+    fontSize: 17,
+    letterSpacing: -0.2,
+    lineHeight: 23,
   },
   settingsSubtitle: {
     ...TextPresets.body,
-    fontSize: 13,
-    lineHeight: 18,
+    fontSize: 15,
+    lineHeight: 20,
   },
   settingsValue: {
-    ...TextPresets.label,
+    ...TextPresets.body,
     flexShrink: 1,
-    fontSize: 12,
-    lineHeight: 16,
-    maxWidth: 86,
+    fontSize: 17,
+    lineHeight: 23,
+    maxWidth: 140,
     textAlign: 'right',
   },
   localFooter: {
-    alignItems: 'center',
-    alignSelf: 'center',
-    borderRadius: Radius.md,
-    flexDirection: 'row',
-    gap: Spacing.sm,
-    marginTop: Spacing.md,
-    maxWidth: 360,
-    paddingHorizontal: Spacing.md,
-    paddingVertical: Spacing.sm,
-    width: '100%',
-  },
-  localFooterText: {
-    flex: 1,
-    flexShrink: 1,
-    minWidth: 0,
-  },
-  safeArea: {
-    flex: 1,
-  },
-  content: {
-    gap: Spacing.xl,
-    padding: Spacing.xl,
-    paddingBottom: 100,
-  },
-  authIntro: {
-    marginBottom: Spacing.md,
-  },
-  modeGrid: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    gap: Spacing.sm,
-  },
-  modeRow: {
-    flexBasis: 220,
-    flexGrow: 1,
-  },
-  modeCard: {
-    borderRadius: Radius.lg,
-    borderWidth: 1,
-    flexBasis: 180,
-    flexGrow: 1,
-    gap: Spacing.sm,
-    minHeight: 108,
-    padding: Spacing.lg,
-  },
-  modeTitle: {
-    fontFamily: Fonts.rounded,
-    fontSize: 18,
-    fontWeight: '700',
-    lineHeight: 22,
+    ...TextPresets.body,
+    fontSize: 14,
+    lineHeight: 19,
+    marginTop: Spacing.sm,
+    paddingHorizontal: Spacing.lg,
   },
   helperCaption: {
     ...TextPresets.body,
-    fontSize: 14,
+    fontSize: 15,
     lineHeight: 20,
   },
   feedbackCard: {
+    borderCurve: 'continuous',
     borderRadius: Radius.md,
-    borderWidth: 1,
-    paddingHorizontal: Spacing.md,
-    paddingVertical: Spacing.sm,
-  },
-  accountStrip: {
-    alignItems: 'flex-start',
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    gap: Spacing.md,
-    justifyContent: 'space-between',
-  },
-  accountAction: {
-    alignSelf: 'flex-start',
-  },
-  accountCopy: {
-    gap: Spacing.xs,
-    maxWidth: 420,
-  },
-  accountTitle: {
-    fontFamily: Fonts.rounded,
-    fontSize: Type.title,
-    fontWeight: '700',
-    lineHeight: 30,
-  },
-  accountMeta: {
-    ...TextPresets.label,
-    fontSize: 16,
-    lineHeight: 22,
-  },
-  summaryPillRow: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    gap: Spacing.sm,
-  },
-  summaryPill: {
-    borderRadius: Radius.pill,
-    borderWidth: 1,
-    paddingHorizontal: Spacing.md,
-    paddingVertical: Spacing.sm,
-  },
-  summaryPillLabel: {
-    ...TextPresets.label,
-    fontSize: 13,
-    lineHeight: 18,
+    padding: Spacing.md,
   },
   preferenceRow: {
     alignItems: 'center',
-    borderTopWidth: 1,
+    borderTopWidth: StyleSheet.hairlineWidth,
     flexDirection: 'row',
     gap: Spacing.md,
     minHeight: 62,
-    paddingTop: Spacing.md,
+    paddingTop: Spacing.lg,
   },
   preferenceRowFirst: {
     borderTopWidth: 0,
@@ -1542,22 +1368,21 @@ const styles = StyleSheet.create({
     gap: 2,
   },
   preferenceLabel: {
-    ...TextPresets.label,
-    fontSize: 13,
-    fontWeight: '700',
-    lineHeight: 17,
+    fontFamily: Fonts.sans,
+    fontSize: 17,
+    letterSpacing: -0.2,
+    lineHeight: 23,
   },
   preferenceDescription: {
     ...TextPresets.body,
-    fontSize: 12,
-    lineHeight: 17,
+    fontSize: 15,
+    lineHeight: 20,
   },
   soundscapeSection: {
     gap: Spacing.sm,
     paddingTop: Spacing.xs,
   },
   preferenceSwitch: {
-    marginRight: -3,
-    transform: [{ scale: 0.9 }],
+    marginRight: 0,
   },
 });

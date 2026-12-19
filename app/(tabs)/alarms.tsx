@@ -4,36 +4,29 @@ import { AccessibilityInfo, Pressable, ScrollView, StyleSheet, Text, View } from
 import Animated, { FadeIn, FadeOut, LinearTransition } from 'react-native-reanimated';
 
 import { AlarmCard } from '@/components/alarm-card';
-import { AppCard } from '@/components/ui/app-card';
 import { AppScreen } from '@/components/ui/app-screen';
 import { EmptyState } from '@/components/ui/empty-state';
 import { FlowTopBar } from '@/components/ui/flow-primitives';
-import { GlassMaterial } from '@/components/ui/glass-surface';
 import { LoadingBlock } from '@/components/ui/loading-block';
 import { settleTiming } from '@/constants/motion';
-import {
-  ClockType,
-  Fonts,
-  Radius,
-  Spacing,
-  TextPresets,
-  getAppColors,
-  withAlpha,
-} from '@/constants/theme';
+import { Gutter, Spacing, TabularType, getAppColors } from '@/constants/theme';
 import { useColorScheme } from '@/hooks/use-color-scheme';
 import { useSavedCheckpoint } from '@/hooks/use-saved-checkpoint';
 import { trackAnalyticsEvent } from '@/lib/analytics';
 import {
   ALARM_RUNTIME_CACHE_MAX_AGE_MS,
+  createNextAlarmDateForSchedule,
   deleteAlarm,
-  formatAlarmRuntimeTime,
+  formatScheduledFor,
   getAlarmPhase,
   hydrateAlarmRuntimeForCurrentUser,
   rescheduleAlarm,
 } from '@/lib/alarms';
+import { endDayOff, skipNextRun } from '@/lib/day-off';
+import { getDayOff, planSkipNextRun } from '@/lib/day-off-plan';
+import { getRepeatRule } from '@/lib/alarm-schedule';
 import { getPrimaryAlarm } from '@/lib/dashboard';
 import { haptics } from '@/lib/haptics';
-import { getProgressSummary, ProgressSummary } from '@/lib/progress';
 import { SOCIAL_CIRCLES_CACHE_MAX_AGE_MS, listMySocialCircles } from '@/lib/social/circles';
 import { isCheckpointShared } from '@/lib/social/settings';
 import { useAppDialog } from '@/providers/app-dialog-provider';
@@ -44,8 +37,8 @@ type CheckpointFilter = 'all' | 'active' | 'shared' | 'attention';
 
 type AlarmScreenState = {
   alarms: Alarm[];
+  daysOff: Set<string>;
   circleNamesById: Record<string, string>;
-  progressSummary: ProgressSummary | null;
 };
 
 const FILTER_MIN_CHECKPOINTS = 3;
@@ -72,17 +65,21 @@ function matchesCheckpointFilter(alarm: Alarm, filter: CheckpointFilter) {
   return phase === 'ringing' || phase === 'missed' || phase === 'unscheduled';
 }
 
-function getEmptyFilterDescription(filter: CheckpointFilter) {
-  switch (filter) {
-    case 'active':
-      return 'None of your saved checkpoints are actively scheduled right now.';
-    case 'shared':
-      return 'None of your checkpoints are shared with a circle yet.';
-    case 'attention':
-      return 'Nothing is ringing, missed, or waiting to be scheduled right now.';
-    default:
-      return 'Try switching back to all checkpoints.';
-  }
+/** "today at 13:35", "tomorrow at 06:30", then the date. */
+function formatNextRun(scheduledFor: string) {
+  const due = new Date(scheduledFor);
+  const tomorrow = new Date();
+  tomorrow.setDate(tomorrow.getDate() + 1);
+  const day =
+    due.toDateString() === new Date().toDateString()
+      ? 'today'
+      : due.toDateString() === tomorrow.toDateString()
+        ? 'tomorrow'
+        : null;
+
+  return day
+    ? `${day} at ${due.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}`
+    : formatScheduledFor(scheduledFor);
 }
 
 export default function AlarmsScreen() {
@@ -99,8 +96,8 @@ export default function AlarmsScreen() {
   const [isScreenReaderEnabled, setIsScreenReaderEnabled] = useState(false);
   const [state, setState] = useState<AlarmScreenState>({
     alarms: [],
+    daysOff: new Set(),
     circleNamesById: {},
-    progressSummary: null,
   });
   const savedCheckpoint = useSavedCheckpoint(state.alarms);
 
@@ -143,8 +140,8 @@ export default function AlarmsScreen() {
         setLoadError('');
         setState({
           alarms: store.alarms,
+          daysOff: new Set(store.alarms.filter(alarm => getDayOff(alarm, store)).map(alarm => alarm.id)),
           circleNamesById: Object.fromEntries(circles.map((circle) => [circle.id, circle.name])),
-          progressSummary: getProgressSummary(store),
         });
       }
     } catch (error) {
@@ -240,10 +237,13 @@ export default function AlarmsScreen() {
 
   const handleRescheduleAlarm = useCallback(async (alarm: Alarm) => {
     setOpenSwipeAlarmId(null);
-    const scheduleWindow = alarm.repeatSchedule === 'once' ? 'next available time' : 'next repeat window';
+    const next = createNextAlarmDateForSchedule(alarm.hour, alarm.minute, getRepeatRule(alarm));
+    const scheduleWindow = next.toLocaleString([], {
+      weekday: 'short', day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit',
+    });
     const shouldReschedule = await confirm({
       confirmLabel: 'Reschedule',
-      description: `${alarm.label} will keep its current setup and be scheduled for its ${scheduleWindow}.`,
+      description: `${alarm.label} will keep its current setup and be scheduled for ${scheduleWindow}.`,
       icon: 'calendar-outline',
       title: 'Schedule another attempt?',
     });
@@ -253,7 +253,7 @@ export default function AlarmsScreen() {
     }
 
     try {
-      await rescheduleAlarm(alarm);
+      await rescheduleAlarm(alarm, { scheduledFor: next.toISOString() });
       if (alarm.lastOutcome === 'missed') {
         await trackAnalyticsEvent('miss_recovery_action', {
           checkpointId: alarm.id,
@@ -268,9 +268,29 @@ export default function AlarmsScreen() {
       await alert({
         description: error instanceof Error ? error.message : 'The reminder could not be scheduled right now.',
         icon: 'cloud-offline-outline',
-        title: 'Unable to reschedule',
+        title: 'Couldn’t reschedule',
         tone: 'warning',
       });
+    }
+  }, [alert, confirm, loadData]);
+
+  const handleNextRun = useCallback(async (alarm: Alarm, enabled: boolean) => {
+    const plan = planSkipNextRun(alarm);
+    if (!enabled && !plan) return;
+    const approved = await confirm({
+      title: enabled ? 'End this break?' : 'Skip the next run?',
+      description: enabled
+        ? `${alarm.label} will return to its regular schedule.`
+        : `${alarm.label} will resume ${plan?.resumesAt.toLocaleString()}. This uses your weekly skip for this checkpoint.`,
+      confirmLabel: enabled ? 'Resume' : 'Skip next run',
+      icon: enabled ? 'play-outline' : 'pause-outline',
+    });
+    if (!approved) return;
+    try {
+      await (enabled ? endDayOff(alarm.id) : skipNextRun(alarm.id));
+      await loadData();
+    } catch (error) {
+      await alert({ title: 'Could not change the next run', description: error instanceof Error ? error.message : 'Try again.' });
     }
   }, [alert, confirm, loadData]);
 
@@ -284,8 +304,6 @@ export default function AlarmsScreen() {
     router.push(`/checkpoint/${alarm.id}`);
   }, [router]);
 
-  const showFilterRibbon = state.alarms.length >= FILTER_MIN_CHECKPOINTS;
-  const effectiveFilter: CheckpointFilter = showFilterRibbon ? activeFilter : 'all';
 
   const filterCounts = useMemo(() => {
     let active = 0;
@@ -313,18 +331,31 @@ export default function AlarmsScreen() {
     };
   }, [state.alarms]);
 
+  // A filter is offered only when it narrows the list: one that matches nothing, or everything, is noise.
   const filterOptions = useMemo(
-    () => [
-      { id: 'all' as const, label: 'All', count: filterCounts.all },
-      { id: 'active' as const, label: 'Active', count: filterCounts.active },
-      { id: 'shared' as const, label: 'Shared', count: filterCounts.shared },
-      { id: 'attention' as const, label: 'Needs attention', count: filterCounts.attention },
-    ],
+    () =>
+      [
+        { id: 'all' as const, label: 'All', count: filterCounts.all },
+        { id: 'active' as const, label: 'Active', count: filterCounts.active },
+        { id: 'shared' as const, label: 'Shared', count: filterCounts.shared },
+        { id: 'attention' as const, label: 'Needs attention', count: filterCounts.attention },
+      ].filter((option) => option.id === 'all' || (option.count > 0 && option.count < filterCounts.all)),
     [filterCounts]
   );
+  const showFilterRibbon = state.alarms.length >= FILTER_MIN_CHECKPOINTS && filterOptions.length > 1;
+  const effectiveFilter: CheckpointFilter =
+    showFilterRibbon && filterOptions.some((option) => option.id === activeFilter) ? activeFilter : 'all';
 
   const filteredAlarms = useMemo(
-    () => state.alarms.filter((alarm) => matchesCheckpointFilter(alarm, effectiveFilter)),
+    () =>
+      state.alarms
+        .filter((alarm) => matchesCheckpointFilter(alarm, effectiveFilter))
+        // Anything open right now leads. The rest reads in the order of the day.
+        .sort(
+          (a, b) =>
+            Number(getAlarmPhase(b) === 'ringing') - Number(getAlarmPhase(a) === 'ringing') ||
+            a.hour * 60 + a.minute - (b.hour * 60 + b.minute)
+        ),
     [effectiveFilter, state.alarms]
   );
 
@@ -334,21 +365,15 @@ export default function AlarmsScreen() {
     setActiveFilter(nextFilter);
   }, []);
 
-  const handleShowAllFilter = useCallback(() => {
-    haptics.selection();
-    setOpenSwipeAlarmId(null);
-    setActiveFilter('all');
-  }, []);
-
-  const primaryAlarm = useMemo(() => getPrimaryAlarm(state.alarms), [state.alarms]);
-  const weeklyCompletionRate = state.progressSummary?.weeklyStats.attempts
-    ? `${state.progressSummary.weeklyStats.completionRate}%`
-    : '—';
-  const weeklyCompletionHelper = state.progressSummary?.weeklyStats.attempts
-    ? state.progressSummary.weeklyStats.averageTimeToClearSeconds === null
-      ? `${state.progressSummary.weeklyStats.successes}/${state.progressSummary.weeklyStats.attempts} cleared`
-      : `Avg clear ${state.progressSummary.weeklyStats.averageTimeToClearSeconds}s`
-    : 'No attempts yet';
+  const nextAlarm = useMemo(
+    () => getPrimaryAlarm(state.alarms.filter((alarm) => getAlarmPhase(alarm) === 'scheduled')),
+    [state.alarms]
+  );
+  const subtitle = isLoading || loadError || state.alarms.length === 0
+    ? undefined
+    : nextAlarm?.scheduledFor
+      ? `Next ${formatNextRun(nextAlarm.scheduledFor)}`
+      : 'Nothing scheduled';
 
   const showTopCreateAction = !isLoading && !loadError && state.alarms.length > 0;
   const swipeDisabled = reduceMotion || isScreenReaderEnabled;
@@ -366,7 +391,7 @@ export default function AlarmsScreen() {
         rightAccessibilityLabel={showTopCreateAction ? 'Create checkpoint' : undefined}
         rightIcon={showTopCreateAction ? 'add' : undefined}
         rightTone="primary"
-        subtitle={`${state.alarms.length} saved`}
+        subtitle={subtitle}
         statusMessage={savedCheckpoint ? `Saved · ${savedCheckpoint.label}` : undefined}
         title="Checkpoints"
       />
@@ -382,43 +407,22 @@ export default function AlarmsScreen() {
         <EmptyState
           actionLabel="Try again"
           description={loadError}
+          fill
           icon="alert-circle-outline"
           onAction={() => void loadData()}
-          style={styles.emptyCard}
-          title="Checkpoints could not be loaded"
-          tone="danger"
+          title="Couldn’t load your checkpoints"
         />
       ) : state.alarms.length === 0 ? (
         <EmptyState
           actionLabel="Create checkpoint"
-          description="Set up a checkpoint once, then reuse it whenever that routine needs accountability."
-          icon="albums-outline"
+          description="Add something you want to do at a set time. You get a reminder, then a few minutes to check in."
+          fill
+          icon="time-outline"
           onAction={handleCreateAlarmPress}
-          style={styles.emptyCard}
-          title="No saved checkpoints"
+          title="No checkpoints yet"
         />
       ) : (
         <>
-          <AppCard tone="muted" style={styles.overviewCard}>
-            <View style={styles.overviewItem}>
-              <Text style={[styles.overviewLabel, { color: colors.textSoft }]}>THIS WEEK</Text>
-              <Text style={[styles.overviewValue, { color: colors.primary }]}>{weeklyCompletionRate}</Text>
-              <Text numberOfLines={1} style={[styles.overviewHelper, { color: colors.textSoft }]}>
-                {weeklyCompletionHelper}
-              </Text>
-            </View>
-            <View style={[styles.overviewDivider, { backgroundColor: colors.line }]} />
-            <View style={styles.overviewItem}>
-              <Text style={[styles.overviewLabel, { color: colors.textSoft }]}>NEXT UP</Text>
-              <Text style={[styles.overviewValue, { color: colors.text }]}>
-                {primaryAlarm ? formatAlarmRuntimeTime(primaryAlarm) : '—'}
-              </Text>
-              <Text numberOfLines={1} style={[styles.overviewHelper, { color: colors.textSoft }]}>
-                {primaryAlarm ? primaryAlarm.label : 'Nothing scheduled'}
-              </Text>
-            </View>
-          </AppCard>
-
           {showFilterRibbon ? (
             <ScrollView
               accessibilityRole="tablist"
@@ -428,8 +432,6 @@ export default function AlarmsScreen() {
               style={styles.filterRibbon}>
               {filterOptions.map((option) => {
                 const isSelected = effectiveFilter === option.id;
-                const highlightAttention = option.id === 'attention' && option.count > 0 && !isSelected;
-
                 return (
                   <Pressable
                     accessibilityLabel={`${option.label}, ${option.count}`}
@@ -437,92 +439,34 @@ export default function AlarmsScreen() {
                     accessibilityState={{ selected: isSelected }}
                     key={option.id}
                     onPress={() => handleSelectFilter(option.id)}
-                    style={({ pressed }) => [
-                      styles.filterPill,
-                      isSelected && {
-                        backgroundColor: colors.primary,
-                        borderColor: colors.primaryStrong,
-                      },
-                      pressed && styles.filterPillPressed,
-                    ]}>
-                    {!isSelected ? (
-                      <GlassMaterial
-                        material="control"
-                        radius={Radius.pill}
-                        tone={highlightAttention ? 'warning' : 'default'}
-                      />
-                    ) : null}
+                    style={({ pressed }) => [styles.filter, pressed && styles.filterPressed]}>
                     <Text
+                      maxFontSizeMultiplier={1.6}
                       style={[
                         styles.filterLabel,
-                        {
-                          color: isSelected
-                            ? colors.primaryText
-                            : highlightAttention
-                              ? colors.warning
-                              : colors.text,
-                        },
+                        { color: isSelected ? colors.text : colors.textSoft, fontWeight: isSelected ? '600' : '500' },
                       ]}>
                       {option.label}
+                      {option.count > 0 ? (
+                        <Text
+                          style={{
+                            color: option.id === 'attention' ? colors.warning : colors.muted,
+                            fontWeight: '500',
+                          }}>
+                          {`  ${option.count}`}
+                        </Text>
+                      ) : null}
                     </Text>
                     <View
-                      style={[
-                        styles.filterCountBadge,
-                        {
-                          backgroundColor: isSelected
-                            ? withAlpha(colors.primaryText, '24')
-                            : highlightAttention
-                              ? withAlpha(colors.warning, '22')
-                              : colors.panelMuted,
-                        },
-                      ]}>
-                      <Text
-                        style={[
-                          styles.filterCountText,
-                          {
-                            color: isSelected
-                              ? colors.primaryText
-                              : highlightAttention
-                                ? colors.warning
-                                : colors.textSoft,
-                          },
-                        ]}>
-                        {option.count}
-                      </Text>
-                    </View>
+                      style={[styles.filterIndex, { backgroundColor: isSelected ? colors.accent : 'transparent' }]}
+                    />
                   </Pressable>
                 );
               })}
             </ScrollView>
           ) : null}
 
-          <View style={styles.listHeader}>
-            <Text style={[styles.listTitle, { color: colors.text }]}>
-              {effectiveFilter === 'all'
-                ? 'Saved checkpoints'
-                : filterOptions.find((item) => item.id === effectiveFilter)?.label ?? 'Saved checkpoints'}
-            </Text>
-            <Text style={[styles.listCount, { backgroundColor: colors.panelMuted, color: colors.textSoft }]}>
-              {filteredAlarms.length}
-            </Text>
-          </View>
-
-          {filteredAlarms.length === 0 ? (
-            <Animated.View
-              entering={reduceMotion ? undefined : listItemEnter}
-              exiting={reduceMotion ? undefined : listItemExit}>
-              <EmptyState
-                actionLabel="Show all"
-                description={getEmptyFilterDescription(effectiveFilter)}
-                icon={effectiveFilter === 'attention' ? 'checkmark-done-circle-outline' : 'funnel-outline'}
-                onAction={handleShowAllFilter}
-                style={styles.emptyFilterCard}
-                title="No checkpoints in this view"
-                tone={effectiveFilter === 'attention' ? 'success' : 'muted'}
-              />
-            </Animated.View>
-          ) : (
-            <View style={styles.alarmList}>
+            <View style={showFilterRibbon ? styles.alarmListUnderFilters : undefined}>
               {filteredAlarms.map((alarm) => (
                 <Animated.View
                   entering={reduceMotion ? undefined : listItemEnter}
@@ -538,6 +482,8 @@ export default function AlarmsScreen() {
                     }
                     isSwipeOpen={openSwipeAlarmId === alarm.id}
                     justSaved={savedCheckpoint?.id === alarm.id}
+                    onNextRun={handleNextRun}
+                    isOnBreak={state.daysOff.has(alarm.id)}
                     onDelete={handleDeleteAlarm}
                     onDetails={handleOpenDetails}
                     onEdit={handleEditAlarm}
@@ -550,7 +496,6 @@ export default function AlarmsScreen() {
                 </Animated.View>
               ))}
             </View>
-          )}
         </>
       )}
     </AppScreen>
@@ -561,120 +506,42 @@ const styles = StyleSheet.create({
   screenContent: {
     gap: Spacing.lg,
     paddingBottom: Spacing.lg,
-    paddingHorizontal: Spacing.lg,
+    paddingHorizontal: Gutter,
     paddingTop: Spacing.xs,
   },
   loadingBlock: {
     minHeight: 180,
   },
-  emptyCard: {
-    minHeight: 192,
-  },
-  emptyFilterCard: {
-    minHeight: 168,
-  },
-  overviewCard: {
-    alignItems: 'stretch',
-    borderRadius: Radius.md,
-    flexDirection: 'row',
-    gap: Spacing.lg,
-    padding: Spacing.lg,
-  },
-  overviewItem: {
-    flex: 1,
-    gap: 3,
-    minWidth: 0,
-  },
-  overviewDivider: {
-    width: 1,
-  },
-  overviewLabel: {
-    ...TextPresets.eyebrow,
-    fontSize: 10,
-    lineHeight: 14,
-  },
-  overviewValue: {
-    ...ClockType,
-    fontSize: 24,
-    fontWeight: '800',
-    letterSpacing: -0.5,
-    lineHeight: 29,
-  },
-  overviewHelper: {
-    ...TextPresets.body,
-    fontSize: 11,
-    lineHeight: 15,
-  },
   filterRibbon: {
-    marginHorizontal: -Spacing.lg,
+    flexGrow: 0,
+    marginHorizontal: -Gutter,
   },
   filterRibbonContent: {
-    alignItems: 'center',
-    gap: Spacing.sm,
-    paddingHorizontal: Spacing.lg,
-    paddingVertical: 2,
+    gap: Spacing.xl,
+    paddingHorizontal: Gutter,
   },
-  filterPill: {
-    alignItems: 'center',
-    borderColor: 'transparent',
-    borderRadius: Radius.pill,
-    borderWidth: 1,
-    flexDirection: 'row',
-    gap: 6,
-    minHeight: 38,
-    paddingLeft: 14,
-    paddingRight: 9,
-    paddingVertical: 6,
+  filter: {
+    justifyContent: 'center',
+    minHeight: 44,
   },
-  filterPillPressed: {
-    opacity: 0.84,
-    transform: [{ scale: 0.97 }],
+  filterPressed: {
+    opacity: 0.6,
   },
   filterLabel: {
-    ...TextPresets.label,
-    fontSize: 13,
-    lineHeight: 17,
-  },
-  filterCountBadge: {
-    alignItems: 'center',
-    borderRadius: Radius.pill,
-    justifyContent: 'center',
-    minWidth: 22,
-    paddingHorizontal: 6,
-    paddingVertical: 2,
-  },
-  filterCountText: {
-    ...ClockType,
-    fontSize: 11,
-    fontWeight: '700',
-    lineHeight: 14,
-    textAlign: 'center',
-  },
-  listHeader: {
-    alignItems: 'center',
-    flexDirection: 'row',
-    gap: Spacing.sm,
-    justifyContent: 'space-between',
-    paddingHorizontal: Spacing.xs,
-  },
-  listTitle: {
-    ...TextPresets.label,
-    fontSize: 15,
-    lineHeight: 20,
-  },
-  listCount: {
-    ...ClockType,
-    borderRadius: Radius.pill,
-    fontFamily: Fonts.rounded,
-    fontSize: 11,
-    fontWeight: '700',
+    ...TabularType,
+    fontSize: 16,
+    letterSpacing: -0.2,
     lineHeight: 22,
-    minWidth: 22,
-    overflow: 'hidden',
-    paddingHorizontal: 7,
-    textAlign: 'center',
   },
-  alarmList: {
-    gap: Spacing.md,
+  filterIndex: {
+    borderRadius: 1,
+    bottom: 2,
+    height: 3,
+    left: 0,
+    position: 'absolute',
+    width: 14,
+  },
+  alarmListUnderFilters: {
+    marginTop: -Spacing.lg,
   },
 });

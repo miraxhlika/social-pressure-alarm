@@ -15,6 +15,7 @@ import {
   StyleSheet,
   Text,
   View,
+  useWindowDimensions,
 } from 'react-native';
 import { Gesture, GestureDetector } from 'react-native-gesture-handler';
 import Animated, {
@@ -23,7 +24,6 @@ import Animated, {
   interpolate,
   useAnimatedStyle,
   useSharedValue,
-  withRepeat,
   withSequence,
   withSpring,
   withTiming,
@@ -38,7 +38,10 @@ import {
 } from '@/components/proof-code-camera';
 import { AppButton } from '@/components/ui/app-button';
 import { AppCard } from '@/components/ui/app-card';
-import { GlassBackdrop, GlassMaterial, GlassSurface } from '@/components/ui/glass-surface';
+import { GlassMaterial, GlassSurface } from '@/components/ui/glass-surface';
+import { RollingClock } from '@/components/ui/clock-text';
+import { CountdownDial } from '@/components/ui/countdown-dial';
+import { Plot } from '@/components/ui/plot';
 import { LoadingBlock } from '@/components/ui/loading-block';
 import {
   HOLD_TO_CONFIRM_DURATION_MS,
@@ -49,11 +52,13 @@ import {
 import {
   AppColors,
   ClockType,
+  TabularType,
   Fonts,
+  Gutter,
   Radius,
   Spacing,
   TextPresets,
-  getAppColors,
+  Colors, getAppColors,
   withAlpha,
 } from '@/constants/theme';
 import { useColorScheme } from '@/hooks/use-color-scheme';
@@ -93,22 +98,12 @@ type CountdownTone = 'primary' | 'warning' | 'danger';
 
 const SCAN_DEDUPE_WINDOW_MS = 3000;
 const PRACTICE_TO_FIRST_REMINDER_BUFFER_MS = 15 * 60 * 1000;
-const TIMER_RING_SIZE = 252;
-const TIMER_RING_SEGMENT_COUNT = 72;
-const TIMER_RING_SEGMENT_RADIUS = 122;
-// The clock and the buttons have to stay on screen together, so the text around them can only grow so far.
 const TIMER_MAX_FONT_SCALE = 1.15;
 const TITLE_MAX_FONT_SCALE = 1.2;
 const HEADER_MAX_FONT_SCALE = 1.3;
 const ACTION_MAX_FONT_SCALE = 1.5;
 const LOCK_ON_TRANSITION_MS = 360;
 const LOCK_ON_REDUCED_TRANSITION_MS = 120;
-
-const HALO_CADENCE_MS: Record<CountdownTone, number> = {
-  primary: 2200,
-  warning: 1350,
-  danger: 740,
-};
 
 function waitMs(durationMs: number) {
   return new Promise<void>((resolve) => {
@@ -181,6 +176,11 @@ function getCountdownTone(
   return 'primary';
 }
 
+function formatMinutesLeft(seconds: number) {
+  const minutes = Math.floor(seconds / 60);
+  return minutes > 0 ? `${minutes} min` : `${seconds} s`;
+}
+
 function getToneAccent(tone: CountdownTone, colors: AppColors) {
   if (tone === 'danger') {
     return colors.danger;
@@ -190,7 +190,7 @@ function getToneAccent(tone: CountdownTone, colors: AppColors) {
     return colors.warning;
   }
 
-  return colors.primary;
+  return colors.accent;
 }
 
 function formatRemainingClock(seconds: number | null, fallbackSeconds: number) {
@@ -201,261 +201,49 @@ function formatRemainingClock(seconds: number | null, fallbackSeconds: number) {
   return `${minutes.toString().padStart(2, '0')}:${remainderSeconds.toString().padStart(2, '0')}`;
 }
 
-function CircularTimerRing({
-  activeColor,
-  progress,
-  trackColor,
-}: {
-  activeColor: string;
-  progress: number;
-  trackColor: string;
-}) {
-  const activeSegmentCount = Math.ceil(TIMER_RING_SEGMENT_COUNT * progress);
-  const center = TIMER_RING_SIZE / 2;
-
-  return (
-    <View style={styles.circularTimerRing}>
-      {Array.from({ length: TIMER_RING_SEGMENT_COUNT }).map((_, index) => {
-        const angle = -90 + (index * 360) / TIMER_RING_SEGMENT_COUNT;
-        const radians = (angle * Math.PI) / 180;
-
-        return (
-          <View
-            key={index}
-            style={[
-              styles.timerRingSegment,
-              {
-                backgroundColor: index < activeSegmentCount ? activeColor : trackColor,
-                left: center + Math.cos(radians) * TIMER_RING_SEGMENT_RADIUS - 1,
-                top: center + Math.sin(radians) * TIMER_RING_SEGMENT_RADIUS - 4,
-                transform: [{ rotate: `${angle + 90}deg` }],
-              },
-            ]}
-          />
-        );
-      })}
-    </View>
-  );
-}
-
-function AmbientTimerHalo({
-  active,
-  colors,
-  reduceMotion,
-  tone,
-}: {
-  active: boolean;
-  colors: AppColors;
-  reduceMotion: boolean;
-  tone: CountdownTone;
-}) {
-  const breath = useSharedValue(0);
-  const wave = useSharedValue(0);
-
-  const haloAccent = getToneAccent(tone, colors);
-  const outerTint =
-    tone === 'danger'
-      ? withAlpha(colors.danger, '28')
-      : tone === 'warning'
-        ? withAlpha(colors.warning, '24')
-        : withAlpha(colors.glow, '26');
-  const innerGradient: readonly [string, string] =
-    tone === 'danger'
-      ? [withAlpha(colors.danger, '38'), withAlpha(colors.primaryStrong, '14')]
-      : tone === 'warning'
-        ? [withAlpha(colors.warning, '32'), withAlpha(colors.glow, '12')]
-        : [withAlpha(colors.primary, '24'), withAlpha(colors.glow, '10')];
-
-  const staticOpacity = tone === 'danger' ? 0.85 : tone === 'warning' ? 0.68 : 0.52;
-
+/** Continues Today's dial: the new one starts where that one was and settles into its own place. */
+function DialEntrance({ origin, children }: { origin?: string; children: React.ReactNode }) {
+  const stage = useRef<View>(null);
+  const start = useSharedValue({ x: 0, y: 0, scale: 1 });
+  const progress = useSharedValue(origin ? 0 : 1);
+  const entrance = useAnimatedStyle(() => {
+    const p = progress.get();
+    const from = start.get();
+    return {
+      transform: [
+        { translateX: from.x * (1 - p) },
+        { translateY: from.y * (1 - p) },
+        { scale: from.scale + (1 - from.scale) * p },
+      ],
+    };
+  });
   useEffect(() => {
-    cancelAnimation(breath);
-    cancelAnimation(wave);
-
-    if (!active || reduceMotion) {
-      breath.set(0.35);
-      wave.set(0);
+    const [centreX, centreY, dialWidth] = (origin ?? '').split(',').map(Number);
+    if (!origin || ![centreX, centreY, dialWidth].every(Number.isFinite) || !stage.current) {
+      progress.set(1);
       return;
     }
-
-    const halfCycle = HALO_CADENCE_MS[tone];
-    breath.set(
-      withRepeat(
-        withSequence(
-          withTiming(1, { duration: halfCycle, easing: Easing.inOut(Easing.sin) }),
-          withTiming(0, { duration: halfCycle, easing: Easing.inOut(Easing.sin) })
-        ),
-        -1,
-        false
-      )
-    );
-
-    if (tone === 'danger') {
-      wave.set(0);
-      wave.set(
-        withRepeat(
-          withSequence(
-            withTiming(1, { duration: 1200, easing: Easing.out(Easing.cubic) }),
-            withTiming(0, { duration: 0 })
-          ),
-          -1,
-          false
-        )
-      );
-    } else {
-      wave.set(0);
-    }
-
-    return () => {
-      cancelAnimation(breath);
-      cancelAnimation(wave);
-    };
-  }, [active, breath, reduceMotion, tone, wave]);
-
-  const outerHaloStyle = useAnimatedStyle(() => {
-    if (reduceMotion) {
-      return {
-        opacity: staticOpacity,
-        transform: [{ scale: 1 }],
-      };
-    }
-
-    const progress = breath.get();
-    const maxScale = tone === 'danger' ? 1.1 : tone === 'warning' ? 1.07 : 1.045;
-    const minOpacity = tone === 'danger' ? 0.45 : tone === 'warning' ? 0.36 : 0.26;
-    const maxOpacity = tone === 'danger' ? 0.92 : tone === 'warning' ? 0.72 : 0.54;
-
-    return {
-      opacity: interpolate(progress, [0, 1], [minOpacity, maxOpacity]),
-      transform: [{ scale: interpolate(progress, [0, 1], [0.95, maxScale]) }],
-    };
-  });
-
-  const innerHaloStyle = useAnimatedStyle(() => {
-    if (reduceMotion) {
-      return {
-        opacity: staticOpacity,
-        transform: [{ scale: 1 }],
-      };
-    }
-
-    const progress = breath.get();
-    const maxScale = tone === 'danger' ? 1.06 : tone === 'warning' ? 1.045 : 1.03;
-
-    return {
-      opacity: interpolate(progress, [0, 1], [0.45, 0.95]),
-      transform: [{ scale: interpolate(progress, [0, 1], [0.97, maxScale]) }],
-    };
-  });
-
-  const criticalWaveStyle = useAnimatedStyle(() => {
-    const progress = wave.get();
-    return {
-      opacity:
-        !reduceMotion && active && tone === 'danger'
-          ? interpolate(progress, [0, 0.22, 1], [0, 0.48, 0])
-          : 0,
-      transform: [{ scale: interpolate(progress, [0, 1], [0.96, 1.18]) }],
-    };
-  });
+    stage.current.measureInWindow((x, y, width, height) => {
+      if (!width) {
+        progress.set(1);
+        return;
+      }
+      start.set({ x: centreX - x - width / 2, y: centreY - y - height / 2, scale: dialWidth / width });
+      progress.set(withTiming(1, { duration: 520, easing: Easing.bezier(0.3, 0, 0.1, 1) }));
+    });
+  }, [origin, progress, start]);
 
   return (
-    <View pointerEvents="none" style={styles.ambientHaloStage}>
-      <Animated.View
-        style={[
-          styles.ambientHaloOuter,
-          { backgroundColor: outerTint },
-          outerHaloStyle,
-        ]}
-      />
-      <Animated.View style={[styles.ambientHaloInner, innerHaloStyle]}>
-        <LinearGradient
-          colors={innerGradient}
-          end={{ x: 0.85, y: 0.9 }}
-          start={{ x: 0.15, y: 0.1 }}
-          style={StyleSheet.absoluteFillObject}
-        />
-      </Animated.View>
-      <Animated.View
-        style={[
-          styles.timerBurstRing,
-          { borderColor: haloAccent },
-          criticalWaveStyle,
-        ]}
-      />
+    <View ref={stage} collapsable={false}>
+      <Animated.View style={entrance}>{children}</Animated.View>
     </View>
   );
 }
 
-function CountdownUrgencyBar({
-  colors,
-  progress,
-  reduceMotion,
-  tone,
-}: {
-  colors: AppColors;
-  progress: number;
-  reduceMotion: boolean;
-  tone: CountdownTone;
-}) {
-  const animatedProgress = useSharedValue(progress);
-
-  useEffect(() => {
-    const clamped = Math.max(0.02, Math.min(1, progress));
-    if (reduceMotion) {
-      animatedProgress.set(clamped);
-    } else {
-      animatedProgress.set(
-        withTiming(clamped, { duration: 420, easing: Easing.out(Easing.cubic) })
-      );
-    }
-  }, [animatedProgress, progress, reduceMotion]);
-
-  const fillGradient: readonly [string, string] =
-    tone === 'danger'
-      ? [colors.danger, colors.primaryStrong]
-      : tone === 'warning'
-        ? [colors.warning, colors.primary]
-        : [colors.primary, colors.primaryStrong];
-
-  const barStyle = useAnimatedStyle(() => ({
-    transform: [{ scaleX: Math.max(0.02, Math.min(1, animatedProgress.get())) }],
-  }));
-
-  return (
-    <View
-      accessibilityElementsHidden
-      importantForAccessibility="no-hide-descendants"
-      style={[
-        styles.urgencyBarTrack,
-        {
-          backgroundColor: withAlpha(
-            tone === 'danger'
-              ? colors.danger
-              : tone === 'warning'
-                ? colors.warning
-                : colors.primary,
-            '20'
-          ),
-        },
-      ]}>
-      <Animated.View
-        style={[
-          styles.urgencyBarFill,
-          {
-            transformOrigin: I18nManager.isRTL ? 'right center' : 'left center',
-          },
-          barStyle,
-        ]}>
-        <LinearGradient
-          colors={fillGradient}
-          end={{ x: 1, y: 0.5 }}
-          start={{ x: 0, y: 0.5 }}
-          style={StyleSheet.absoluteFillObject}
-        />
-      </Animated.View>
-    </View>
-  );
+function formatClockTime(timestamp: number, showSeconds = false) {
+  return new Date(timestamp).toLocaleTimeString([], {
+    hour: 'numeric', minute: '2-digit', second: showSeconds ? '2-digit' : undefined,
+  });
 }
 
 function ChecklistItemRow({
@@ -519,41 +307,25 @@ function ChecklistItemRow({
     transform: [{ scale: rowScale.get() }],
   }));
 
-  const tintOverlayStyle = useAnimatedStyle(() => ({
-    opacity: checkedTint.get(),
-  }));
-
   const iconAnimatedStyle = useAnimatedStyle(() => ({
     transform: [{ scale: iconScale.get() }],
   }));
 
   const labelAnimatedStyle = useAnimatedStyle(() => ({
-    opacity: interpolate(checkedTint.get(), [0, 1], [1, 0.68]),
+    opacity: interpolate(checkedTint.get(), [0, 1], [1, 0.86]),
   }));
 
   return (
     <Animated.View style={[styles.checklistRowShell, rowAnimatedStyle]}>
-      <Animated.View
-        pointerEvents="none"
-        style={[
-          styles.checklistRowTint,
-          { backgroundColor: withAlpha(colors.success, '16') },
-          tintOverlayStyle,
-        ]}
-      />
       <Pressable
         accessibilityLabel={item.label}
         accessibilityRole="checkbox"
         accessibilityState={{ checked: isChecked, disabled }}
         disabled={disabled}
         onPress={() => onToggle(item.id)}
-        style={({ pressed }) => [styles.checklistRow, pressed && styles.pressed]}>
+        style={({ pressed }) => [styles.checklistRow, { borderTopColor: colors.line }, pressed && styles.pressed]}>
         <Animated.View style={iconAnimatedStyle}>
-          <Ionicons
-            color={isChecked ? colors.success : colors.textSoft}
-            name={isChecked ? 'checkmark-circle' : 'ellipse-outline'}
-            size={24}
-          />
+          <Plot size={20} status={isChecked ? 'cleared' : 'upcoming'} />
         </Animated.View>
         <Animated.Text
           style={[
@@ -571,7 +343,7 @@ function ChecklistItemRow({
 
 function HoldToConfirmButton({
   actionForeground,
-  actionGradient,
+  actionColor,
   busy,
   disabled,
   isInstantAccessibleMode,
@@ -582,7 +354,7 @@ function HoldToConfirmButton({
   resetKey,
 }: {
   actionForeground: string;
-  actionGradient: readonly [string, string];
+  actionColor: string;
   busy: boolean;
   disabled: boolean;
   isInstantAccessibleMode: boolean;
@@ -595,6 +367,7 @@ function HoldToConfirmButton({
   const holdProgress = useSharedValue(0);
   const pressScale = useSharedValue(1);
   const completedSV = useSharedValue(0);
+  const isPressedSV = useSharedValue(0);
   const tickTimersRef = useRef<ReturnType<typeof setTimeout>[]>([]);
 
   const clearTickTimers = useCallback(() => {
@@ -686,53 +459,61 @@ function HoldToConfirmButton({
     [disabled, onConfirm]
   );
 
-  const holdGesture = useMemo(
-    () =>
-      Gesture.LongPress()
-        .enabled(!disabled && !isInstantAccessibleMode)
-        .minDuration(HOLD_TO_CONFIRM_DURATION_MS)
-        .maxDistance(28)
-        .shouldCancelWhenOutside(true)
-        .onBegin(() => {
-          completedSV.set(0);
-          pressScale.set(withTiming(0.974, pressInTiming));
-          holdProgress.set(0);
-          holdProgress.set(
-            withTiming(1, {
-              duration: HOLD_TO_CONFIRM_DURATION_MS,
-              easing: Easing.out(Easing.quad),
-            })
-          );
-          scheduleOnRN(handleHoldBegin);
-        })
-        .onStart(() => {
-          completedSV.set(1);
-          pressScale.set(
-            withSequence(withSpring(1.024, checklistSpring), withSpring(1, dockSpring))
-          );
-          scheduleOnRN(handleHoldLockIn);
-        })
-        .onFinalize(() => {
-          const didComplete = completedSV.get() === 1;
-          if (!didComplete) {
-            holdProgress.set(
-              withTiming(0, { duration: 150, easing: Easing.out(Easing.quad) })
-            );
-            pressScale.set(withSpring(1, dockSpring));
-          }
-          scheduleOnRN(handleHoldFinalize, didComplete);
-        }),
-    [
-      completedSV,
-      disabled,
-      handleHoldBegin,
-      handleHoldFinalize,
-      handleHoldLockIn,
-      holdProgress,
-      isInstantAccessibleMode,
-      pressScale,
-    ]
-  );
+  const holdGesture = useMemo(() => {
+    // Runs once per press, however many of the callbacks below report that it ended.
+    const release = () => {
+      'worklet';
+      if (isPressedSV.get() === 0) return;
+      isPressedSV.set(0);
+      const didComplete = completedSV.get() === 1;
+      if (!didComplete) {
+        holdProgress.set(withTiming(0, { duration: 150, easing: Easing.out(Easing.quad) }));
+        pressScale.set(withSpring(1, dockSpring));
+      }
+      scheduleOnRN(handleHoldFinalize, didComplete);
+    };
+
+    return Gesture.LongPress()
+      .enabled(!disabled && !isInstantAccessibleMode)
+      .minDuration(HOLD_TO_CONFIRM_DURATION_MS)
+      .maxDistance(28)
+      .shouldCancelWhenOutside(true)
+      .onBegin(() => {
+        isPressedSV.set(1);
+        completedSV.set(0);
+        pressScale.set(withTiming(0.974, pressInTiming));
+        holdProgress.set(0);
+        holdProgress.set(
+          withTiming(1, {
+            duration: HOLD_TO_CONFIRM_DURATION_MS,
+            easing: Easing.out(Easing.quad),
+          })
+        );
+        scheduleOnRN(handleHoldBegin);
+      })
+      .onStart(() => {
+        completedSV.set(1);
+        pressScale.set(
+          withSequence(withSpring(1.024, checklistSpring), withSpring(1, dockSpring))
+        );
+        scheduleOnRN(handleHoldLockIn);
+      })
+      // On iOS 26 a press that ends early never reaches onFinalize, which left the button filled and
+      // asking to keep holding. The finger lifting is reported either way.
+      .onTouchesUp(release)
+      .onTouchesCancelled(release)
+      .onFinalize(release);
+  }, [
+    completedSV,
+    disabled,
+    handleHoldBegin,
+    handleHoldFinalize,
+    handleHoldLockIn,
+    holdProgress,
+    isInstantAccessibleMode,
+    isPressedSV,
+    pressScale,
+  ]);
 
   const containerAnimatedStyle = useAnimatedStyle(() => ({
     transform: [{ scale: pressScale.get() }],
@@ -759,14 +540,10 @@ function HoldToConfirmButton({
         }}
         style={({ pressed }) => [
           styles.activePrimaryButton,
-          styles.holdPillButton,
-          { opacity: disabled ? 0.55 : 1 },
+          { opacity: busy ? 0.6 : 1 },
           pressed && styles.pressed,
         ]}>
-        <LinearGradient colors={actionGradient} style={StyleSheet.absoluteFillObject} />
-        <View style={styles.scanButtonIcon}>
-          <Ionicons color={actionForeground} name="checkmark-circle-outline" size={22} />
-        </View>
+        <View style={[StyleSheet.absoluteFill, { backgroundColor: actionColor }]} />
         <Text maxFontSizeMultiplier={ACTION_MAX_FONT_SCALE} style={[styles.activePrimaryButtonText, { color: actionForeground }]}>{label}</Text>
       </Pressable>
     );
@@ -786,11 +563,10 @@ function HoldToConfirmButton({
         onAccessibilityAction={handleAccessibilityAction}
         style={[
           styles.activePrimaryButton,
-          styles.holdPillButton,
-          { opacity: disabled ? 0.55 : 1 },
+          { opacity: busy ? 0.6 : 1 },
           containerAnimatedStyle,
         ]}>
-        <LinearGradient colors={actionGradient} style={StyleSheet.absoluteFillObject} />
+        <View style={[StyleSheet.absoluteFill, { backgroundColor: actionColor }]} />
         <Animated.View
           pointerEvents="none"
           style={[
@@ -804,9 +580,6 @@ function HoldToConfirmButton({
             fillAnimatedStyle,
           ]}
         />
-        <View style={styles.scanButtonIcon}>
-          <Ionicons color={actionForeground} name="checkmark-circle-outline" size={22} />
-        </View>
         <Text maxFontSizeMultiplier={ACTION_MAX_FONT_SCALE} style={[styles.activePrimaryButtonText, { color: actionForeground }]}>{label}</Text>
       </Animated.View>
     </GestureDetector>
@@ -820,16 +593,15 @@ function isNotYetDue(alarm: Alarm, now = Date.now()) {
 export default function RingingScreen() {
   const router = useRouter();
   const { alert } = useAppDialog();
-  const params = useLocalSearchParams<{ alarmId?: string; autoOpenScanner?: string }>();
+  const params = useLocalSearchParams<{ alarmId?: string; autoOpenScanner?: string; dial?: string }>();
   const colorScheme = useColorScheme();
   const colors = getAppColors(colorScheme);
   const { reduceMotion } = useMaterialPreferences();
   const isDark = colorScheme === 'dark';
+  const { height: windowHeight, width: windowWidth } = useWindowDimensions();
   const urgentBackground = colors.canvas;
   const urgentText = colors.text;
   const urgentTextSoft = colors.textSoft;
-  const actionForeground = colors.primaryText;
-  const actionGradient = [colors.primary, colors.primaryStrong] as const;
 
   const [alarm, setAlarm] = useState<Alarm | null>(null);
   const [isLoadingAlarm, setIsLoadingAlarm] = useState(true);
@@ -1123,6 +895,10 @@ export default function RingingScreen() {
         let practiceDeferredUntil: string | undefined;
 
         if (!resolvedAlarm) {
+          if (alarm.isPracticeRun) {
+            router.replace({ pathname: '/success', params: { alarmId: alarm.id, mode: 'practice_expired' } });
+            return;
+          }
           router.replace({
             pathname: '/missed',
             params: {
@@ -1138,14 +914,14 @@ export default function RingingScreen() {
         const successEntry = store.successHistory.find(
           (entry) => entry.alarmId === alarm.id && entry.confirmedAt === confirmedAt
         );
-        if (successEntry) {
+        if (successEntry || alarm.isPracticeRun) {
           setCompletionStatus('confirmed');
           if (!options?.skipSuccessHaptic) {
             haptics.success();
           }
         }
-        const isFirstClear = store.successHistory.length === 1;
-        await trackAnalyticsEvent('checkpoint_cleared', {
+
+        if (!alarm.isPracticeRun) await trackAnalyticsEvent('checkpoint_cleared', {
           checkpointId: alarm.id,
           useCaseType: alarm.useCaseType,
           repeatSchedule: alarm.repeatSchedule,
@@ -1155,7 +931,7 @@ export default function RingingScreen() {
           timeToClearSeconds: successEntry?.timeToScanSeconds,
         });
 
-        if (isFirstClear) {
+        if (alarm.isPracticeRun) {
           await trackAnalyticsEvent('demo_checkpoint_cleared', {
             checkpointId: alarm.id,
             useCaseType: alarm.useCaseType,
@@ -1201,13 +977,15 @@ export default function RingingScreen() {
           params: {
             alarmId: alarm.id,
             label: alarm.label,
+            fromDial: checklistItems.length ? 'compact' : 'full',
             confirmedAt,
+            mode: alarm.isPracticeRun ? 'practice' : 'confirmed',
             ...(practiceDeferredUntil ? { practiceDeferredUntil } : {}),
           },
         });
       } catch (error) {
         if (accepted) {
-          router.replace({ pathname: '/success', params: { alarmId: alarm.id, confirmedAt } });
+          router.replace({ pathname: '/success', params: { alarmId: alarm.id, confirmedAt, mode: alarm.isPracticeRun ? 'practice' : 'confirmed' } });
           return;
         }
         setCompletionStatus('idle');
@@ -1223,7 +1001,7 @@ export default function RingingScreen() {
         await alert({
           description: errorMessage,
           icon: 'alert-circle-outline',
-          title: 'Unable to confirm checkpoint',
+          title: 'Couldn’t confirm checkpoint',
           tone: 'danger',
         });
       } finally {
@@ -1252,6 +1030,10 @@ export default function RingingScreen() {
   const isEarly = opensInSeconds !== null;
   // Before the run opens there is nothing to put off: its own reminder is still to come.
   const snoozeMinutes = isEarly ? 0 : getAvailableSnoozeMinutes(remainingSeconds);
+
+  const snoozeLabel = snoozeMinutes > 0 && deadline && remainingSeconds
+    ? `Remind me at ${formatClockTime(Date.now() + snoozeMinutes * 60000)}, with ${formatMinutesLeft(remainingSeconds - snoozeMinutes * 60)} left`
+    : '';
 
   const handleSnooze = useCallback(async () => {
     if (!alarm || !deadline || isSubmitting || hasResolvedRef.current || snoozeMinutes < 1) {
@@ -1303,7 +1085,7 @@ export default function RingingScreen() {
       });
       void endCheckpointActivity(alarm.id);
       const store = await readAlarmStore();
-      await trackAnalyticsEvent('checkpoint_missed', {
+      if (!alarm.isPracticeRun) await trackAnalyticsEvent('checkpoint_missed', {
         checkpointId: alarm.id,
         useCaseType: alarm.useCaseType,
         repeatSchedule: alarm.repeatSchedule,
@@ -1311,7 +1093,7 @@ export default function RingingScreen() {
         failureCount: store.failureHistory.length,
       });
 
-      if (store.failureHistory.length === 1) {
+      if (!alarm.isPracticeRun && store.failureHistory.length === 1) {
         await trackAnalyticsEvent('first_miss', {
           checkpointId: alarm.id,
           useCaseType: alarm.useCaseType,
@@ -1338,12 +1120,11 @@ export default function RingingScreen() {
         });
       }
 
-      router.replace({
-        pathname: '/missed',
-        params: {
-          alarmId: alarm.id,
-        },
-      });
+      if (alarm.isPracticeRun) {
+        router.replace({ pathname: '/success', params: { alarmId: alarm.id, mode: 'practice_expired' } });
+      } else {
+        router.replace({ pathname: '/missed', params: { alarmId: alarm.id } });
+      }
     } catch (error) {
       hasResolvedRef.current = false;
 
@@ -1353,7 +1134,7 @@ export default function RingingScreen() {
       await alert({
         description: errorMessage,
         icon: 'alert-circle-outline',
-        title: 'Unable to record missed checkpoint',
+        title: 'Couldn’t record missed checkpoint',
         tone: 'danger',
       });
     } finally {
@@ -1485,7 +1266,7 @@ export default function RingingScreen() {
         ? 'Ready to scan'
         : 'Reading';
   const permissionTitle =
-    permission?.status === 'denied' ? 'Camera access is off' : liveCopy.permissionTitle;
+    permission?.status === 'denied' ? 'Camera access is off' : 'Camera needed';
   const permissionMessage =
     permission?.canAskAgain === false
       ? `${liveCopy.permissionDescription} Turn it on in Settings to continue.`
@@ -1504,6 +1285,7 @@ export default function RingingScreen() {
       !criticalHapticFiredRef.current
     ) {
       criticalHapticFiredRef.current = true;
+      AccessibilityInfo.announceForAccessibility(`Final call. ${remainingSeconds} seconds left to check in.`);
       haptics.warning();
     }
 
@@ -1519,10 +1301,18 @@ export default function RingingScreen() {
         ? 'Checked in'
         : null;
 
+  // Unlit until the checklist is done, then it lights.
+  const actionForeground = isChecklistComplete ? colors.signalText : colors.textSoft;
+  const actionColor = isChecklistComplete ? colors.signal : colors.primarySurface;
+
+  const itemsLeft = checklistItems.length - checkedItemCount;
+  const checklistActionLabel =
+    checkedItemCount === 0 ? `Tick ${itemsLeft === 1 ? 'the item' : `all ${itemsLeft}`} first` : `${itemsLeft} left to tick`;
+
   const confirmActionLabel =
     completionMessage ??
     (!isChecklistComplete
-      ? 'Tick every item first'
+      ? checklistActionLabel
       : isInstantAccessibleMode
         ? 'Confirm check-in'
         : isHolding
@@ -1530,12 +1320,11 @@ export default function RingingScreen() {
           : 'Hold to confirm');
 
   const scanActionLabel =
-    completionMessage ?? (!isChecklistComplete ? 'Tick every item first' : 'Scan proof code');
+    completionMessage ?? (!isChecklistComplete ? checklistActionLabel : 'Scan code');
 
   if (isLoadingAlarm || !alarm) {
     return (
       <SafeAreaView style={[styles.safeArea, { backgroundColor: colors.canvas }]}>
-        <GlassBackdrop />
         <View style={styles.emptyWrap}>
           {isLoadingAlarm ? (
             <LoadingBlock layout="compact" title="Loading checkpoint" />
@@ -1543,7 +1332,7 @@ export default function RingingScreen() {
             <AppCard elevated style={styles.emptyCard}>
               <Text style={[TextPresets.title, { color: colors.text }]}>Checkpoint not found</Text>
               <Text style={[TextPresets.body, { color: colors.muted }]}>
-                This checkpoint may have been deleted or already resolved.
+                It may have been deleted, or already finished.
               </Text>
               <AppButton label="Back to checkpoints" onPress={() => router.replace('/alarms')} />
             </AppCard>
@@ -1557,17 +1346,13 @@ export default function RingingScreen() {
     ? getCheckpointTemplate(alarm.useCaseType).confirmPrompt
     : countdownTone === 'danger'
       ? liveCopy.criticalDescription
-      : countdownTone === 'warning'
-        ? liveCopy.warningDescription
-        : liveCopy.description;
+      : liveCopy.description;
 
-  const eyebrowLabel = isEarly
-    ? 'AHEAD OF TIME'
-    : countdownTone === 'danger'
-      ? 'FINAL CALL'
+  const eyebrowLabel = countdownTone === 'danger'
+      ? 'Final call'
       : countdownTone === 'warning'
-        ? 'RUNNING SHORT'
-        : 'TIME TO CHECK IN';
+        ? 'Running short'
+        : 'Time to check in';
 
   const activeTimeColor =
     countdownTone === 'danger'
@@ -1576,11 +1361,25 @@ export default function RingingScreen() {
         ? colors.warning
         : urgentText;
 
+  // The snooze label already says the window keeps running, so this line only speaks up when it adds something.
+  const footnote = showHoldHint
+    ? 'Keep holding for a moment to confirm.'
+    : isEarly
+      ? `This counts for ${formatAlarmRuntimeTime(alarm)}. You won’t be reminded again.`
+      : isConfirmCheckpoint
+        ? null
+        : 'Only the linked code clears this checkpoint.';
+
+  // Leave the dial whole next to a checklist, and on short screens.
+  const dialSize = Math.min(
+    windowWidth - Spacing.lg * 2,
+    windowHeight * (checklistItems.length > 0 ? 0.27 : 0.42),
+    400
+  );
+
   if (!isScannerVisible) {
     return (
       <SafeAreaView style={[styles.safeArea, { backgroundColor: urgentBackground }]}>
-        {/* Outside the padded screen, so it also covers the status bar and home indicator areas. */}
-        <GlassBackdrop />
         <StatusBar style={isDark ? 'light' : 'dark'} />
         <View style={styles.activeScreen}>
           <ScrollView
@@ -1588,21 +1387,13 @@ export default function RingingScreen() {
             contentContainerStyle={styles.activeContent}
             showsVerticalScrollIndicator={false}
             style={styles.activeScroll}>
-            <View style={styles.activeHeader}>
-              <GlassSurface material="control" style={styles.livePill}>
-                <View style={[styles.liveDot, { backgroundColor: toneAccent }]} />
-                <Text maxFontSizeMultiplier={HEADER_MAX_FONT_SCALE} style={[styles.livePillText, { color: urgentText }]}>{isEarly ? 'EARLY CHECK-IN' : 'CHECKPOINT LIVE'}</Text>
-              </GlassSurface>
-              <View style={styles.windowPill}>
-                <Ionicons color={urgentTextSoft} name="timer-outline" size={14} />
-                <Text maxFontSizeMultiplier={HEADER_MAX_FONT_SCALE} style={[styles.windowPillText, { color: urgentTextSoft }]}>
-                  {Math.ceil(gracePeriodSeconds / 60)} MIN WINDOW
+            <View style={styles.activeHeroCopy}>
+              <View style={styles.liveStatus}>
+                <Plot size={14} status={isEarly ? 'upcoming' : 'live'} />
+                <Text maxFontSizeMultiplier={HEADER_MAX_FONT_SCALE} style={[styles.headerText, { color: countdownTone === 'danger' ? colors.danger : urgentTextSoft }]}>
+                  {alarm.isPracticeRun ? 'Practice, unscored' : isEarly ? 'Early check-in' : eyebrowLabel}
                 </Text>
               </View>
-            </View>
-
-            <View style={styles.activeHeroCopy}>
-              <Text maxFontSizeMultiplier={HEADER_MAX_FONT_SCALE} style={[styles.activeEyebrow, { color: toneAccent }]}>{eyebrowLabel}</Text>
               <Text
                 adjustsFontSizeToFit
                 maxFontSizeMultiplier={TITLE_MAX_FONT_SCALE}
@@ -1611,88 +1402,47 @@ export default function RingingScreen() {
                 style={[styles.activeTitle, { color: urgentText }]}>
                 {alarm.label}
               </Text>
-              <Text
-                maxFontSizeMultiplier={ACTION_MAX_FONT_SCALE}
-                style={[styles.activeDescription, { color: urgentTextSoft }]}>
-                {liveInstructionCopy}
-              </Text>
+              {checklistItems.length === 0 ? (
+                <Text
+                  maxFontSizeMultiplier={ACTION_MAX_FONT_SCALE}
+                  style={[styles.activeDescription, { color: urgentTextSoft }]}>
+                  {liveInstructionCopy}
+                </Text>
+              ) : null}
             </View>
 
-            <View
-              style={[
-                styles.timerContainer,
-                checklistItems.length > 0 && styles.timerContainerCompact,
-              ]}>
-              <View
-                style={[styles.timerStage, checklistItems.length > 0 && styles.timerStageCompact]}>
-                <AmbientTimerHalo
-                  active={completionStatus === 'idle' && (remainingSeconds ?? 0) > 0}
-                  colors={colors}
-                  reduceMotion={reduceMotion}
-                  tone={countdownTone}
-                />
-                <View pointerEvents="none" style={styles.timerAura}>
-                  <CircularTimerRing
-                    activeColor={toneAccent}
-                    progress={countdownProgressRatio}
-                    trackColor={colors.border}
-                  />
-                </View>
-                <View style={styles.timerOrb}>
-                  <GlassSurface
-                    tone={
-                      countdownTone === 'danger'
-                        ? 'danger'
-                        : countdownTone === 'warning'
-                          ? 'warning'
-                          : 'primary'
+            <View style={styles.timerContainer}>
+              <DialEntrance origin={reduceMotion ? undefined : params.dial}>
+                <CountdownDial color={toneAccent} remaining={isEarly ? 1 : countdownProgressRatio} size={dialSize}>
+                  <Text maxFontSizeMultiplier={TIMER_MAX_FONT_SCALE} style={[styles.timerLabel, { color: urgentTextSoft }]}>
+                    {isEarly ? 'Opens in' : 'Time left'}
+                  </Text>
+                  <RollingClock
+                    accessibilityLabel={
+                      isEarly
+                        ? `Opens in ${opensInSeconds} seconds. You can check in now.`
+                        : `${remainingSeconds ?? alarm.gracePeriodSeconds} seconds left`
                     }
-                    style={styles.timerOrbInner}>
-                    <Text maxFontSizeMultiplier={TIMER_MAX_FONT_SCALE} style={[styles.timerLabel, { color: urgentTextSoft }]}>{isEarly ? 'OPENS IN' : 'TIME REMAINING'}</Text>
-                    <Text
-                      accessibilityLabel={
-                        isEarly
-                          ? `Opens in ${opensInSeconds} seconds. You can check in now.`
-                          : `${remainingSeconds ?? alarm.gracePeriodSeconds} seconds left`
-                      }
-                      accessibilityLiveRegion="none"
-                      adjustsFontSizeToFit
-                      maxFontSizeMultiplier={TIMER_MAX_FONT_SCALE}
-                      numberOfLines={1}
-                      style={[styles.activeTime, { color: activeTimeColor }]}>
-                      {formatRemainingClock(opensInSeconds ?? remainingSeconds, alarm.gracePeriodSeconds)}
-                    </Text>
-                  </GlassSurface>
-                </View>
-              </View>
-
-              <CountdownUrgencyBar
-                colors={colors}
-                progress={countdownProgressRatio}
-                reduceMotion={reduceMotion}
-                tone={countdownTone}
-              />
+                    color={activeTimeColor}
+                    maxFontScale={1.1}
+                    size={dialSize * 0.27}>
+                    {formatRemainingClock(opensInSeconds ?? remainingSeconds, alarm.gracePeriodSeconds)}
+                  </RollingClock>
+                  <Text maxFontSizeMultiplier={TIMER_MAX_FONT_SCALE} style={[styles.timerLabel, { color: urgentTextSoft }]}>
+                    {!isEarly && deadline
+                      ? `until ${formatClockTime(deadline, gracePeriodSeconds % 60 !== 0)}`
+                      : `due ${formatAlarmRuntimeTime(alarm)}`}
+                  </Text>
+                </CountdownDial>
+              </DialEntrance>
             </View>
 
             {checklistItems.length > 0 ? (
-              <GlassSurface material="sheet" style={styles.checklistPanel}>
+              <View style={styles.checklistPanel}>
                 <View style={styles.checklistHeader}>
-                  <Text style={[styles.checklistTitle, { color: urgentText }]}>Before you finish</Text>
-                  <Animated.View
-                    style={[
-                      styles.checklistCountPill,
-                      {
-                        backgroundColor: isChecklistComplete
-                          ? colors.successSurface
-                          : withAlpha(colors.border, '44'),
-                      },
-                      checklistBadgeStyle,
-                    ]}>
-                    <Text
-                      style={[
-                        styles.checklistCount,
-                        { color: isChecklistComplete ? colors.success : urgentTextSoft },
-                      ]}>
+                  <Text style={[styles.checklistTitle, { color: urgentTextSoft }]}>Before you check in</Text>
+                  <Animated.View style={checklistBadgeStyle}>
+                    <Text style={[styles.checklistCount, { color: isChecklistComplete ? colors.success : urgentTextSoft }]}>
                       {checkedItemCount}/{checklistItems.length}
                     </Text>
                   </Animated.View>
@@ -1708,20 +1458,20 @@ export default function RingingScreen() {
                     reduceMotion={reduceMotion}
                   />
                 ))}
-              </GlassSurface>
+              </View>
             ) : null}
           </ScrollView>
 
           <View style={styles.activeActions}>
             <LinearGradient
-              colors={[withAlpha(urgentBackground, '00'), withAlpha(urgentBackground, 'E6')]}
+              colors={[withAlpha(urgentBackground, '00'), urgentBackground]}
               pointerEvents="none"
-              style={styles.activeActionsFade}
+              style={styles.actionsFade}
             />
             {isConfirmCheckpoint ? (
               <HoldToConfirmButton
                 actionForeground={actionForeground}
-                actionGradient={actionGradient}
+                actionColor={actionColor}
                 busy={completionStatus === 'saving'}
                 disabled={isSubmitting || !isChecklistComplete}
                 isInstantAccessibleMode={isInstantAccessibleMode}
@@ -1746,10 +1496,10 @@ export default function RingingScreen() {
                 }}
                 style={({ pressed }) => [
                   styles.activePrimaryButton,
-                  { opacity: isSubmitting || !isChecklistComplete ? 0.55 : 1 },
+                  { opacity: isSubmitting ? 0.6 : 1 },
                   pressed && styles.pressed,
                 ]}>
-                <LinearGradient colors={actionGradient} style={StyleSheet.absoluteFillObject} />
+                <View style={[StyleSheet.absoluteFill, { backgroundColor: actionColor }]} />
                 <View style={styles.scanButtonIcon}>
                   <Ionicons color={actionForeground} name="scan-outline" size={22} />
                 </View>
@@ -1759,8 +1509,9 @@ export default function RingingScreen() {
               </Pressable>
             )}
 
-            {snoozeMinutes >= 1 ? (
+            {snoozeLabel ? (
               <Pressable
+                accessibilityLabel={snoozeLabel}
                 accessibilityHint="Sends one more reminder before the window closes. It does not count as done."
                 accessibilityRole="button"
                 disabled={isSubmitting}
@@ -1769,32 +1520,24 @@ export default function RingingScreen() {
                 }}
                 style={({ pressed }) => [
                   styles.snoozeButton,
-                  { borderColor: colors.border, opacity: isSubmitting ? 0.55 : 1 },
+                  { opacity: isSubmitting ? 0.55 : 1 },
                   pressed && styles.pressed,
                 ]}>
-                <Ionicons color={urgentText} name="time-outline" size={18} />
-                <Text maxFontSizeMultiplier={ACTION_MAX_FONT_SCALE} style={[styles.snoozeButtonText, { color: urgentText }]}>
-                  Remind me in {snoozeMinutes} min
+                <Text maxFontSizeMultiplier={ACTION_MAX_FONT_SCALE} style={[styles.snoozeButtonText, { color: urgentTextSoft }]}>
+                  {snoozeLabel}
                 </Text>
               </Pressable>
             ) : null}
 
-            <View style={styles.activeLockRow}>
-              <Ionicons
-                color={urgentTextSoft}
-                name={isConfirmCheckpoint ? 'information-circle-outline' : 'lock-closed-outline'}
-                size={13}
-              />
-              <Text maxFontSizeMultiplier={ACTION_MAX_FONT_SCALE} style={[styles.activeLockText, { color: urgentTextSoft }]}>
-                {showHoldHint
-                  ? 'Keep holding for a moment to confirm.'
-                  : isEarly
-                    ? `Checking in now counts for ${formatAlarmRuntimeTime(alarm)}. You won’t be reminded again.`
-                  : isConfirmCheckpoint
-                    ? 'Only counts once you check in. Snoozing does not.'
-                    : 'Only the linked code can clear this checkpoint'}
-              </Text>
-            </View>
+            {/* Always takes up its line, so a hint never moves the button someone is reaching for. */}
+            <Text
+              accessibilityElementsHidden={!footnote}
+              accessibilityLiveRegion="polite"
+              importantForAccessibility={footnote ? 'auto' : 'no'}
+              maxFontSizeMultiplier={ACTION_MAX_FONT_SCALE}
+              style={[styles.activeLockText, { color: urgentTextSoft }]}>
+              {footnote ?? ' '}
+            </Text>
           </View>
         </View>
       </SafeAreaView>
@@ -1814,7 +1557,6 @@ export default function RingingScreen() {
           />
         ) : (
           <View style={styles.permissionState}>
-            <GlassBackdrop />
             <GlassSurface material="sheet" style={styles.permissionSheet}>
               <Text style={[styles.permissionTitle, { color: urgentText }]}>
                 {permissionTitle}
@@ -1849,11 +1591,11 @@ export default function RingingScreen() {
             }}
             style={({ pressed }) => [styles.scannerIconButton, pressed && styles.pressed]}>
             <GlassMaterial camera material="control" radius={Radius.pill} />
-            <Ionicons color="#F7FAFC" name="close" size={26} />
+            <Ionicons color={Colors.dark.text} name="close" size={26} />
           </Pressable>
           <GlassSurface camera material="control" style={styles.scannerTitleWrap}>
             <View style={styles.scannerTitleRow}>
-              <Text style={styles.scannerTitle}>Scan proof code</Text>
+              <Text style={styles.scannerTitle}>Scan code</Text>
               <View
                 style={[
                   styles.scannerTimerBadge,
@@ -1863,7 +1605,7 @@ export default function RingingScreen() {
                         ? withAlpha(colors.danger, '40')
                         : countdownTone === 'warning'
                           ? withAlpha(colors.warning, '38')
-                          : 'rgba(255, 255, 255, 0.14)',
+                          : withAlpha(Colors.dark.text, '24'),
                   },
                 ]}>
                 <Text
@@ -1872,10 +1614,10 @@ export default function RingingScreen() {
                     {
                       color:
                         countdownTone === 'danger'
-                          ? '#FFD5D5'
+                          ? Colors.dark.danger
                           : countdownTone === 'warning'
-                            ? '#FFE5B4'
-                            : '#FAF2E6',
+                            ? Colors.dark.warning
+                            : Colors.dark.text,
                     },
                   ]}>
                   {formatRemainingClock(remainingSeconds, alarm.gracePeriodSeconds)}
@@ -1899,7 +1641,7 @@ export default function RingingScreen() {
             ]}>
             <GlassMaterial camera material="control" radius={Radius.pill} />
             <Ionicons
-              color={isTorchEnabled ? '#FFBE90' : '#F7FAFC'}
+              color={isTorchEnabled ? Colors.dark.accent : Colors.dark.text}
               name={isTorchEnabled ? 'flash' : 'flash-outline'}
               size={22}
             />
@@ -1914,45 +1656,19 @@ export default function RingingScreen() {
             style={styles.instructionSurface}>
             <Text style={styles.scannerHint}>
               {reticleState === 'locked'
-                ? 'Proof matched — locking in…'
+                ? 'That’s the one.'
                 : completionMessage ?? SCANNER_DISTANCE_HINT}
             </Text>
           </GlassSurface>
         ) : null}
 
         {scanError ? (
-          <GlassSurface material="sheet" tone="danger" style={styles.wrongCodeSheet}>
-            <View style={styles.wrongCodeHeader}>
-              <View style={[styles.wrongCodeIcon, { backgroundColor: colors.danger }]}>
-                <Text style={styles.wrongCodeIconText}>!</Text>
-              </View>
-              <View style={styles.wrongCodeCopy}>
-                <Text style={[styles.wrongCodeTitle, { color: colors.danger }]}>Wrong code</Text>
-                <Text style={[styles.wrongCodeBody, { color: colors.textSoft }]}>
-                  This code does not match the required checkpoint.
-                </Text>
-              </View>
-            </View>
-
-            <View
-              style={[
-                styles.requiredCard,
-                { borderColor: colors.border, backgroundColor: colors.card },
-              ]}>
-              <View style={styles.requiredLeading}>
-                <Ionicons color={colors.primary} name="location-outline" size={20} />
-              </View>
-              <View style={styles.requiredCopy}>
-                <Text style={[styles.requiredLabel, { color: colors.textSoft }]}>
-                  REQUIRED TARGET
-                </Text>
-                <Text numberOfLines={1} style={[styles.requiredValue, { color: colors.text }]}>
-                  {placeObjectLabel}
-                </Text>
-                <Text style={[styles.requiredHint, { color: colors.textSoft }]}>
-                  Scan the exact code linked to this checkpoint.
-                </Text>
-              </View>
+          <GlassSurface accessibilityLiveRegion="assertive" material="sheet" style={styles.wrongCodeSheet}>
+            <View style={styles.wrongCodeCopy}>
+              <Text accessibilityRole="header" style={[styles.wrongCodeTitle, { color: colors.text }]}>
+                That’s a different code
+              </Text>
+              <Text style={[styles.wrongCodeBody, { color: colors.textSoft }]}>{scanError}</Text>
             </View>
 
             <View style={styles.wrongCodeActions}>
@@ -1960,7 +1676,6 @@ export default function RingingScreen() {
                 icon="refresh"
                 label="Scan again"
                 onPress={handleRetryScan}
-                size="compact"
                 style={styles.wrongCodePrimaryAction}
               />
               {isCameraReady && !isTorchEnabled ? (
@@ -1971,7 +1686,6 @@ export default function RingingScreen() {
                     handleToggleTorch();
                     handleRetryScan();
                   }}
-                  size="compact"
                   variant="secondary"
                 />
               ) : null}
@@ -1991,154 +1705,66 @@ const styles = StyleSheet.create({
     opacity: 0.82,
   },
   activeScreen: {
-    backgroundColor: 'transparent',
     flex: 1,
     overflow: 'hidden',
-    paddingBottom: Spacing.lg,
-    paddingHorizontal: Spacing.xl,
-    paddingTop: Spacing.md,
-    position: 'relative',
+    paddingBottom: Spacing.md,
+    paddingHorizontal: Gutter,
+    paddingTop: Spacing.sm,
   },
   activeScroll: {
     flex: 1,
   },
   activeContent: {
     flexGrow: 1,
-    gap: 12,
-    paddingBottom: Spacing.xl,
+    gap: Spacing.lg,
+    paddingBottom: Spacing.lg,
     width: '100%',
   },
-  activeHeader: {
+  liveStatus: {
     alignItems: 'center',
     flexDirection: 'row',
-    justifyContent: 'space-between',
-    minHeight: 38,
+    flexShrink: 1,
+    gap: Spacing.sm,
   },
-  livePill: {
-    alignItems: 'center',
-    borderRadius: Radius.pill,
-    borderWidth: 1,
-    flexDirection: 'row',
-    gap: 7,
-    paddingHorizontal: 11,
-    paddingVertical: 7,
-  },
-  liveDot: {
-    borderRadius: Radius.pill,
-    height: 7,
-    width: 7,
-  },
-  livePillText: {
-    fontFamily: Fonts.rounded,
-    fontSize: 10,
-    fontWeight: '900',
-    letterSpacing: 1,
-    lineHeight: 13,
-  },
-  windowPill: {
-    alignItems: 'center',
-    flexDirection: 'row',
-    gap: 5,
-  },
-  windowPillText: {
-    fontFamily: Fonts.rounded,
-    fontSize: 10,
-    fontWeight: '800',
-    letterSpacing: 0.7,
-    lineHeight: 13,
+  headerText: {
+    flexShrink: 1,
+    fontFamily: Fonts.sans,
+    fontSize: 16,
+    fontWeight: '600',
+    lineHeight: 21,
   },
   activeHeroCopy: {
     alignItems: 'center',
-    gap: 6,
-    paddingHorizontal: Spacing.md,
-    paddingTop: 2,
-  },
-  activeEyebrow: {
-    fontFamily: Fonts.rounded,
-    fontSize: 11,
-    fontWeight: '900',
-    letterSpacing: 1.4,
-    lineHeight: 15,
+    gap: Spacing.sm,
+    paddingTop: Spacing.sm,
   },
   activeTitle: {
-    fontFamily: Fonts.serif,
-    fontSize: 36,
-    fontWeight: '800',
+    fontFamily: Fonts.sans,
+    fontSize: 34,
+    fontWeight: '600',
     letterSpacing: -0.9,
-    lineHeight: 42,
-    textAlign: 'center',
-  },
-  activeTime: {
-    ...ClockType,
-    fontSize: 48,
-    fontWeight: '900',
-    letterSpacing: -1.2,
-    lineHeight: 58,
+    lineHeight: 40,
     textAlign: 'center',
   },
   activeDescription: {
     ...TextPresets.body,
-    fontSize: 13,
-    lineHeight: 19,
-    maxWidth: 300,
+    fontSize: 17,
+    lineHeight: 23,
+    maxWidth: 320,
     textAlign: 'center',
   },
   timerContainer: {
     alignItems: 'center',
-    gap: 6,
-  },
-  timerContainerCompact: {
-    gap: 2,
-  },
-  timerStage: {
-    alignItems: 'center',
-    height: 270,
+    flexGrow: 1,
     justifyContent: 'center',
-    position: 'relative',
-    width: 270,
   },
-  timerStageCompact: {
-    height: 216,
-    transform: [{ scale: 0.8 }],
-  },
-  ambientHaloStage: {
-    alignItems: 'center',
-    height: 312,
-    justifyContent: 'center',
-    position: 'absolute',
-    width: 312,
-  },
-  ambientHaloOuter: {
-    borderRadius: 156,
-    height: 306,
-    position: 'absolute',
-    width: 306,
-  },
-  ambientHaloInner: {
-    borderRadius: 136,
-    height: 268,
-    overflow: 'hidden',
-    position: 'absolute',
-    width: 268,
-  },
-  urgencyBarTrack: {
-    borderRadius: Radius.pill,
-    height: 5,
-    overflow: 'hidden',
-    width: 184,
-  },
-  urgencyBarFill: {
-    borderRadius: Radius.pill,
-    height: '100%',
-    overflow: 'hidden',
-    width: '100%',
+  timerLabel: {
+    ...TabularType,
+    fontSize: 16,
+    fontWeight: '500',
+    lineHeight: 21,
   },
   checklistPanel: {
-    borderRadius: Radius.md,
-    borderWidth: 1,
-    gap: 4,
-    paddingHorizontal: 14,
-    paddingVertical: 12,
     width: '100%',
   },
   checklistHeader: {
@@ -2149,139 +1775,78 @@ const styles = StyleSheet.create({
   },
   checklistTitle: {
     flexShrink: 1,
-    fontFamily: Fonts.rounded,
-    fontSize: 13,
-    fontWeight: '900',
-    lineHeight: 18,
-  },
-  checklistCountPill: {
-    borderRadius: Radius.pill,
-    paddingHorizontal: 9,
-    paddingVertical: 3,
+    fontFamily: Fonts.sans,
+    fontSize: 16,
+    fontWeight: '600',
+    lineHeight: 21,
   },
   checklistCount: {
     ...ClockType,
-    fontSize: 12,
-    fontWeight: '800',
-    lineHeight: 16,
+    fontSize: 18,
+    lineHeight: 22,
   },
-  checklistRowShell: {
-    borderRadius: Radius.sm,
-    overflow: 'hidden',
-    position: 'relative',
-  },
-  checklistRowTint: {
-    ...StyleSheet.absoluteFillObject,
-    borderRadius: Radius.sm,
-  },
+  checklistRowShell: {},
   checklistRow: {
     alignItems: 'center',
     flexDirection: 'row',
-    gap: 12,
-    minHeight: 44,
-    paddingHorizontal: 6,
+    gap: Spacing.lg,
+    borderTopWidth: StyleSheet.hairlineWidth,
+    minHeight: 50,
     paddingVertical: 4,
   },
   checklistLabel: {
     ...TextPresets.body,
     flex: 1,
-    fontSize: 15,
-    fontWeight: '700',
-    lineHeight: 20,
+    fontSize: 17,
+    lineHeight: 22,
   },
-  checklistLabelChecked: {
-    textDecorationLine: 'line-through',
-  },
+  checklistLabelChecked: {},
   snoozeButton: {
     alignItems: 'center',
-    borderRadius: 18,
-    borderWidth: 1,
-    flexDirection: 'row',
-    gap: 8,
+    borderCurve: 'continuous',
+    borderRadius: Radius.lg,
     justifyContent: 'center',
-    minHeight: 52,
+    minHeight: 48,
     paddingHorizontal: 18,
   },
   snoozeButtonText: {
-    fontFamily: Fonts.rounded,
-    fontSize: 15,
-    fontWeight: '800',
-    lineHeight: 20,
+    flexShrink: 1,
+    fontFamily: Fonts.sans,
+    fontSize: 17,
+    fontWeight: '600',
+    letterSpacing: -0.2,
+    lineHeight: 22,
+    textAlign: 'center',
   },
-  timerBurstRing: {
-    borderRadius: TIMER_RING_SIZE / 2,
-    borderWidth: 2,
-    height: TIMER_RING_SIZE,
-    position: 'absolute',
-    width: TIMER_RING_SIZE,
-  },
-  timerAura: {
-    height: 252,
-    position: 'absolute',
-    width: 252,
-  },
-  circularTimerRing: {
-    height: TIMER_RING_SIZE,
-    position: 'relative',
-    width: TIMER_RING_SIZE,
-  },
-  timerRingSegment: {
-    borderRadius: Radius.pill,
-    height: 8,
-    position: 'absolute',
-    width: 2,
-  },
-  timerOrb: {
-    borderRadius: 116,
-    height: 226,
-    overflow: 'hidden',
-    width: 226,
-  },
-  timerOrbInner: {
-    alignItems: 'center',
-    borderRadius: 116,
-    flex: 1,
-    gap: 5,
-    justifyContent: 'center',
-    padding: Spacing.lg,
-  },
-  timerLabel: {
-    fontFamily: Fonts.rounded,
-    fontSize: 10,
-    fontWeight: '900',
-    letterSpacing: 1.25,
-    lineHeight: 14,
-  },
-  activeActions: {
-    gap: 11,
-    paddingTop: Spacing.sm,
-    width: '100%',
-  },
-  activeActionsFade: {
+  // The checklist runs under the buttons, so its last row fades out where it would be cut.
+  actionsFade: {
     height: Spacing.xl,
     left: 0,
     position: 'absolute',
     right: 0,
     top: -Spacing.xl,
   },
+  activeActions: {
+    gap: Spacing.sm,
+    width: '100%',
+  },
   activePrimaryButton: {
     alignItems: 'center',
-    borderRadius: 20,
+    borderCurve: 'continuous',
+    borderRadius: Radius.xl,
     flexDirection: 'row',
-    gap: 12,
+    gap: Spacing.sm,
     justifyContent: 'center',
-    minHeight: 72,
+    minHeight: 76,
     overflow: 'hidden',
     paddingHorizontal: 18,
   },
-  holdPillButton: {
-    borderRadius: Radius.pill,
-  },
   activePrimaryButtonText: {
-    fontFamily: Fonts.rounded,
-    fontSize: 16,
-    fontWeight: '900',
-    lineHeight: 20,
+    fontFamily: Fonts.sans,
+    fontSize: 20,
+    fontWeight: '600',
+    letterSpacing: -0.3,
+    lineHeight: 26,
   },
   scanButtonIcon: {
     alignItems: 'center',
@@ -2289,20 +1854,14 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     width: 30,
   },
-  activeLockRow: {
-    alignItems: 'center',
-    flexDirection: 'row',
-    gap: Spacing.xs,
-    justifyContent: 'center',
-  },
   activeLockText: {
     ...TextPresets.body,
-    fontSize: 11,
-    lineHeight: 15,
+    fontSize: 14,
+    lineHeight: 19,
     textAlign: 'center',
   },
   scannerScreen: {
-    backgroundColor: '#0D1726',
+    backgroundColor: Colors.dark.background,
     flex: 1,
     overflow: 'hidden',
     position: 'relative',
@@ -2319,9 +1878,9 @@ const styles = StyleSheet.create({
   scannerIconButton: {
     alignItems: 'center',
     borderRadius: Radius.pill,
-    height: 42,
+    height: 44,
     justifyContent: 'center',
-    width: 42,
+    width: 44,
   },
   disabledIcon: {
     opacity: 0.35,
@@ -2348,24 +1907,23 @@ const styles = StyleSheet.create({
   },
   scannerTimerText: {
     ...ClockType,
-    fontSize: 12,
-    fontWeight: '800',
-    lineHeight: 16,
+    fontSize: 13,
+    lineHeight: 17,
   },
   scannerTitle: {
-    color: '#F7FAFC',
-    fontFamily: Fonts.rounded,
-    fontSize: 15,
-    fontWeight: '800',
-    lineHeight: 19,
+    color: Colors.dark.text,
+    fontFamily: Fonts.sans,
+    fontSize: 16,
+    fontWeight: '600',
+    lineHeight: 21,
     textAlign: 'center',
   },
   scannerSubtitle: {
-    color: '#C6CED8',
+    color: Colors.dark.textSoft,
     fontFamily: Fonts.sans,
-    fontSize: 11,
+    fontSize: 13,
     fontWeight: '600',
-    lineHeight: 15,
+    lineHeight: 17,
     textAlign: 'center',
   },
   instructionSurface: {
@@ -2377,83 +1935,30 @@ const styles = StyleSheet.create({
   },
   scannerHint: {
     ...TextPresets.label,
-    color: '#FAF2E6',
+    color: Colors.dark.text,
     textAlign: 'center',
   },
   wrongCodeSheet: {
-    borderRadius: 24,
-    borderWidth: 1,
     bottom: Spacing.lg,
-    gap: Spacing.md,
+    gap: Spacing.lg,
     left: Spacing.lg,
-    padding: Spacing.lg,
+    padding: Spacing.xl - 4,
     position: 'absolute',
     right: Spacing.lg,
   },
-  wrongCodeHeader: {
-    alignItems: 'flex-start',
-    flexDirection: 'row',
-    gap: Spacing.md,
-  },
-  wrongCodeIcon: {
-    alignItems: 'center',
-    borderRadius: Radius.pill,
-    height: 34,
-    justifyContent: 'center',
-    marginTop: 1,
-    width: 34,
-  },
-  wrongCodeIconText: {
-    color: '#FFFFFF',
-    fontFamily: Fonts.rounded,
-    fontSize: 21,
-    fontWeight: '900',
-    lineHeight: 24,
-  },
   wrongCodeCopy: {
-    flex: 1,
-    gap: 2,
+    gap: Spacing.xs,
   },
   wrongCodeTitle: {
-    fontFamily: Fonts.rounded,
-    fontSize: 18,
-    fontWeight: '900',
-    lineHeight: 23,
+    fontFamily: Fonts.sans,
+    fontSize: 20,
+    fontWeight: '600',
+    letterSpacing: -0.3,
+    lineHeight: 26,
   },
   wrongCodeBody: {
     ...TextPresets.body,
-    fontSize: 13,
-    lineHeight: 18,
-  },
-  requiredCard: {
-    alignItems: 'center',
-    borderRadius: Radius.md,
-    borderWidth: 1,
-    flexDirection: 'row',
-    gap: Spacing.sm,
-    padding: Spacing.md,
-  },
-  requiredLeading: {
-    alignItems: 'center',
-    justifyContent: 'center',
-    width: 24,
-  },
-  requiredCopy: {
-    flex: 1,
-    gap: 1,
-    minWidth: 0,
-  },
-  requiredLabel: {
-    ...TextPresets.eyebrow,
-  },
-  requiredValue: {
-    ...TextPresets.label,
-    flex: 1,
-  },
-  requiredHint: {
-    ...TextPresets.body,
-    fontSize: 11,
-    lineHeight: 15,
+    lineHeight: 22,
   },
   wrongCodeActions: {
     flexDirection: 'row',
@@ -2493,9 +1998,8 @@ const styles = StyleSheet.create({
     ...StyleSheet.absoluteFillObject,
   },
   primaryButtonText: {
-    fontFamily: Fonts.rounded,
-    fontSize: 16,
-    fontWeight: '800',
-    letterSpacing: 0.3,
+    fontFamily: Fonts.sans,
+    fontSize: 17,
+    fontWeight: '600',
   },
 });

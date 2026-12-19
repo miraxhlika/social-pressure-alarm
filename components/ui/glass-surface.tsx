@@ -1,12 +1,16 @@
 import { requireOptionalNativeModule } from 'expo';
 import { GlassView, isGlassEffectAPIAvailable, isLiquidGlassAvailable } from 'expo-glass-effect';
-import { LinearGradient } from 'expo-linear-gradient';
 import { Platform, StyleSheet, View, ViewProps } from 'react-native';
 
-import { Colors, Radius, Shadows, SurfaceTone, getAppColors, getTonePalette, withAlpha } from '@/constants/theme';
+import { Colors, Radius, SurfaceTone, getAppColors, getTonePalette, withAlpha } from '@/constants/theme';
 import { useColorScheme } from '@/hooks/use-color-scheme';
 import { useMaterialPreferences } from '@/providers/material-preferences';
 
+/**
+ * Three materials. A `panel` is matte and sits flat on the canvas. A `sheet` is matte too, one step
+ * brighter, for anything that covers the screen. Only `control` is glass, and only where content moves
+ * underneath it: the tab dock and the camera controls.
+ */
 type Material = 'control' | 'panel' | 'sheet';
 type MaterialProps = {
   material?: Material;
@@ -21,12 +25,6 @@ const supportsGlass =
   isLiquidGlassAvailable() &&
   isGlassEffectAPIAvailable();
 
-const treatments = {
-  control: { tint: '48', fill: 'E8' },
-  panel: { tint: '38', fill: 'B8' },
-  sheet: { tint: '80', fill: 'EF' },
-} as const;
-
 export function GlassMaterial({
   material = 'panel',
   tone = 'default',
@@ -36,12 +34,13 @@ export function GlassMaterial({
   const scheme = useColorScheme();
   const colors = camera ? Colors.dark : getAppColors(scheme);
   const { reduceTransparency } = useMaterialPreferences();
+  if (tone === 'transparent') return null;
+
   const palette = getTonePalette(tone, colors);
-  const fill = camera ? Colors.dark.card : palette.backgroundColor;
-  const neutral = tone === 'default' || tone === 'canvas' || tone === 'muted';
-  const edge = reduceTransparency ? colors.borderStrong : neutral ? colors.border : palette.borderColor;
-  const treatment = treatments[material];
-  const shape = [StyleSheet.absoluteFill, { borderRadius: radius }];
+  const neutral = tone === 'default' || tone === 'canvas';
+  const fill = camera ? colors.card : material === 'sheet' && neutral ? colors.elevated : palette.backgroundColor;
+  const isGlass = material === 'control' && supportsGlass && !reduceTransparency;
+  const shape = [StyleSheet.absoluteFill, { borderRadius: radius, borderCurve: 'continuous' as const }];
 
   // Keep the decorative view separate from children so changing material never remounts a field or camera.
   return (
@@ -51,31 +50,26 @@ export function GlassMaterial({
       importantForAccessibility="no-hide-descendants"
       pointerEvents="none"
       style={[shape, styles.clip]}>
-      {reduceTransparency ? (
-        <View style={[StyleSheet.absoluteFill, { backgroundColor: fill }]} />
-      ) : supportsGlass ? (
-        <>
-          {material === 'sheet' && !camera ? (
-            // Sheets hold dialog and form copy over busy content. Liquid Glass cannot sample what sits
-            // behind a Modal window, so without a backing fill the text reads straight through.
-            <View style={[StyleSheet.absoluteFill, { backgroundColor: withAlpha(fill, 'FA') }]} />
-          ) : null}
-          <GlassView
-            colorScheme={camera ? 'dark' : 'auto'}
-            glassEffectStyle="regular"
-            style={shape}
-            tintColor={withAlpha(fill, camera ? 'CD' : treatment.tint)}
-          />
-        </>
+      {isGlass ? (
+        <GlassView
+          colorScheme={camera ? 'dark' : 'auto'}
+          glassEffectStyle="regular"
+          style={shape}
+          tintColor={withAlpha(fill, camera ? 'B8' : 'A8')}
+        />
       ) : (
-        <LinearGradient
-          colors={[withAlpha(fill, 'FA'), withAlpha(fill, camera ? 'EF' : treatment.fill)]}
-          end={{ x: 1, y: 1 }}
-          start={{ x: 0, y: 0 }}
-          style={StyleSheet.absoluteFill}
+        <View
+          style={[
+            shape,
+            { backgroundColor: fill },
+            // A matte control over moving content, or high contrast, needs an edge to be found by.
+            (material === 'control' || reduceTransparency) && {
+              borderColor: reduceTransparency ? colors.borderStrong : colors.border,
+              borderWidth: StyleSheet.hairlineWidth,
+            },
+          ]}
         />
       )}
-      <View style={[shape, { borderWidth: 1, borderColor: edge, borderTopColor: reduceTransparency ? edge : colors.glassEdge }]} />
     </View>
   );
 }
@@ -84,7 +78,7 @@ export function GlassSurface({ material = 'panel', tone, camera, children, style
   const defaultRadius = material === 'sheet' ? Radius.xl : Radius.lg;
   const radius = StyleSheet.flatten(style)?.borderRadius ?? defaultRadius;
   return (
-    <View {...props} style={[{ borderRadius: radius, borderColor: 'transparent' }, tone !== 'transparent' && Shadows.card, style]}>
+    <View {...props} style={[{ borderRadius: radius, borderColor: 'transparent' }, style]}>
       {tone !== 'transparent' && (
         <GlassMaterial
           camera={camera}
@@ -98,30 +92,6 @@ export function GlassSurface({ material = 'panel', tone, camera, children, style
   );
 }
 
-export function GlassBackdrop() {
-  const colors = getAppColors(useColorScheme());
-  return (
-    <View
-      accessible={false}
-      accessibilityElementsHidden
-      importantForAccessibility="no-hide-descendants"
-      pointerEvents="none"
-      style={[StyleSheet.absoluteFill, styles.clip, { backgroundColor: colors.canvas }]}>
-      <LinearGradient
-        colors={[colors.glow, colors.canvas, colors.background, colors.horizon]}
-        end={{ x: 0.12, y: 1 }}
-        locations={[0, 0.34, 0.67, 1]}
-        start={{ x: 1, y: 0 }}
-        style={StyleSheet.absoluteFill}
-      />
-      <View style={[styles.arc, { borderColor: withAlpha(colors.glassEdge, '70') }]} />
-      <View style={[styles.arc, styles.innerArc, { borderColor: withAlpha(colors.glassEdge, '48') }]} />
-    </View>
-  );
-}
-
 const styles = StyleSheet.create({
   clip: { overflow: 'hidden' },
-  arc: { position: 'absolute', right: -155, top: -306, width: 510, height: 510, borderRadius: 255, borderWidth: 1 },
-  innerArc: { right: -137, top: -288, width: 474, height: 474, borderRadius: 237 },
 });

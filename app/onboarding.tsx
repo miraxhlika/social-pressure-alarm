@@ -1,17 +1,16 @@
 import { AppButton } from '@/components/ui/app-button';
 import { useColorScheme } from '@/hooks/use-color-scheme';
 import { useMaterialPreferences } from '@/providers/material-preferences';
-import { GlassBackdrop, GlassMaterial, GlassSurface } from '@/components/ui/glass-surface';
+import { ClockText } from '@/components/ui/clock-text';
 import { Ionicons } from '@expo/vector-icons';
 import { useCameraPermissions } from 'expo-camera';
-import { LinearGradient } from 'expo-linear-gradient';
-import { Image } from 'expo-image';
+import { DayDial, DayDialEvent } from '@/components/ui/day-dial';
+import { Plot, PlotStatus } from '@/components/ui/plot';
 import { useRouter } from 'expo-router';
 import { StatusBar } from 'expo-status-bar';
 import { ReactNode, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import {
   AppState,
-  I18nManager,
   Linking,
   NativeScrollEvent,
   NativeSyntheticEvent,
@@ -24,17 +23,17 @@ import {
   View,
 } from 'react-native';
 import Animated, {
+  Easing,
   cancelAnimation,
   useAnimatedStyle,
   useSharedValue,
   withDelay,
-  withSpring,
   withTiming,
 } from 'react-native-reanimated';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
-import { dockSpring, revealTiming } from '@/constants/motion';
-import { AppColors, Colors, Fonts, Radius, Spacing, getAppColors, withAlpha } from '@/constants/theme';
+import { revealTiming } from '@/constants/motion';
+import { AppColors, Fonts, Gutter, Spacing, TextPresets, getAppColors } from '@/constants/theme';
 import { trackAnalyticsEvent } from '@/lib/analytics';
 import {
   ExactAlarmAccessState,
@@ -65,30 +64,24 @@ const STEP_LABELS: Record<OnboardingStep, string> = {
   how: 'How it works',
   permissions: 'Permissions',
 };
-const STEP_SLOT_WIDTH = 24;
-const STEP_GAP = 8;
-const STEP_STRIDE = STEP_SLOT_WIDTH + STEP_GAP;
 const HOW_STEP_STAGGER_MS = 70;
-const ONBOARDING_HERO_IMAGE = require('../assets/Onboarding_Screen.png');
+
 
 const HOW_STEPS = [
   {
-    icon: 'calendar-outline',
     number: '1',
-    title: 'Schedule checkpoint',
-    description: "Set when you'll check in. We'll remind you.",
+    title: 'Set a time',
+    description: 'Choose when. You get a reminder, and a window to check in.',
   },
   {
-    icon: 'location-outline',
     number: '2',
     title: 'Do the thing',
     description: 'Get up, head out, or start. Tick off a checklist if you made one.',
   },
   {
-    icon: 'qr-code-outline',
     number: '3',
     title: 'Check in',
-    description: 'Confirm in the app, or scan a code you placed somewhere for a stricter check.',
+    description: 'Confirm in the app. For a stricter check, scan a code you put somewhere.',
   },
 ] as const;
 
@@ -378,7 +371,6 @@ export default function OnboardingScreen() {
   if (!isOnboardingReady) {
     return (
       <SafeAreaView style={styles.safeArea}>
-        <GlassBackdrop />
         <StatusBar style="auto" />
       </SafeAreaView>
     );
@@ -386,7 +378,6 @@ export default function OnboardingScreen() {
 
   return (
     <SafeAreaView style={styles.safeArea}>
-      <GlassBackdrop />
       <StatusBar style="auto" />
       <ScrollView
         bounces={false}
@@ -398,27 +389,36 @@ export default function OnboardingScreen() {
         pagingEnabled
         ref={pagerRef}
         showsHorizontalScrollIndicator={false}>
-        <WelcomeStep
-          width={width}
-          onNext={() => navigateToStep('how')}
-          onSkipIntro={() => navigateToStep('permissions')}
-        />
-        <HowItWorksStep
-          isActive={activeStep === 'how'}
-          onNext={() => navigateToStep('permissions')}
-          width={width}
-        />
-        <PermissionsStep
-          cameraState={cameraState}
-          exactAlarmState={exactAlarmState}
-          notificationState={notificationState}
-          onContinueLocally={() => void handleContinueLocally()}
-          onOptionalSignIn={() => void handleOptionalSignIn()}
-          onOpenCameraSettings={() => void handleOpenCameraSettings()}
-          onOpenNotificationSettings={() => void handleOpenNotificationSettings()}
-          onOpenExactAlarmSettings={() => void handleOpenExactAlarmSettings()}
-          width={width}
-        />
+        <View style={{ width }} accessibilityElementsHidden={activeStep !== 'welcome'}
+          importantForAccessibility={activeStep === 'welcome' ? 'auto' : 'no-hide-descendants'}>
+          <WelcomeStep
+            width={width}
+            onNext={() => navigateToStep('how')}
+            onSkipIntro={() => navigateToStep('permissions')}
+          />
+        </View>
+        <View style={{ width }} accessibilityElementsHidden={activeStep !== 'how'}
+          importantForAccessibility={activeStep === 'how' ? 'auto' : 'no-hide-descendants'}>
+          <HowItWorksStep
+            isActive={activeStep === 'how'}
+            onNext={() => navigateToStep('permissions')}
+            width={width}
+          />
+        </View>
+        <View style={{ width }} accessibilityElementsHidden={activeStep !== 'permissions'}
+          importantForAccessibility={activeStep === 'permissions' ? 'auto' : 'no-hide-descendants'}>
+          <PermissionsStep
+            cameraState={cameraState}
+            exactAlarmState={exactAlarmState}
+            notificationState={notificationState}
+            onContinueLocally={() => void handleContinueLocally()}
+            onOptionalSignIn={() => void handleOptionalSignIn()}
+            onOpenCameraSettings={() => void handleOpenCameraSettings()}
+            onOpenNotificationSettings={() => void handleOpenNotificationSettings()}
+            onOpenExactAlarmSettings={() => void handleOpenExactAlarmSettings()}
+            width={width}
+          />
+        </View>
       </ScrollView>
       <View style={styles.progressFooter}>
         <PaginationDots activeStep={activeStep} onSelectStep={navigateToStep} />
@@ -427,48 +427,77 @@ export default function OnboardingScreen() {
   );
 }
 
-function WelcomeStep({ onNext, onSkipIntro, width }: { onNext: () => void; onSkipIntro: () => void; width: number }) {
-  const { styles, colors } = useOnboardingTheme();
-  const { height: windowHeight } = useWindowDimensions();
-  // On short phones (iPhone SE) the width-driven art pushes "Skip intro" below the fold; size it by height there.
-  const compactArtStyle =
-    windowHeight < 700 ? { height: Math.round(windowHeight * 0.33), width: undefined } : null;
-  return (
-    <ScrollView style={{ width }} contentContainerStyle={styles.screen} showsVerticalScrollIndicator={false}>
-      <View style={styles.wordmark}>
-        <Ionicons color={colors.primary} name="alarm-outline" size={18} />
-        <Text style={styles.brand}>Checkpoint Alarm</Text>
-      </View>
-      <Header
-        title={
-          <>
-            Don’t dismiss it.{'\n'}Check in.
-          </>
-        }
-        description="Reminders that ask you to check in, with an optional code to scan when you need it stricter."
-      />
+const DEMO_CLEARED: DayDialEvent[] = [
+  { id: 'demo-morning', alarmId: 'demo-morning', minutesOfDay: 7 * 60, status: 'completed' },
+  { id: 'demo-evening', alarmId: 'demo-evening', minutesOfDay: 18 * 60, status: 'upcoming' },
+];
+const DEMO_WAITING: DayDialEvent[] = DEMO_CLEARED.map((event) => ({ ...event, status: 'upcoming' }));
+const DEMO_BEFORE = new Date(2026, 0, 1, 3, 40);
+const DEMO_DUE = new Date(2026, 0, 1, 7, 0);
+const DEMO_SWEEP = { duration: 1800, easing: Easing.bezier(0.45, 0, 0.15, 1) };
 
-      <View style={[styles.heroArt, compactArtStyle]}>
-        <GlassMaterial tone="primary" radius={Radius.xl} />
-        <View style={styles.artInset}>
-          <Image
-            accessibilityLabel="Illustration of a QR code, barcode, checkpoint pin, and shield on a winding path"
-            contentFit="cover"
-            contentPosition="center"
-            source={ONBOARDING_HERO_IMAGE}
-            style={StyleSheet.absoluteFill}
-          />
-          <LinearGradient
-            colors={[withAlpha(colors.glow, '48'), withAlpha(colors.glow, '10'), withAlpha(colors.glow, '6B')]}
-            pointerEvents="none"
-            style={StyleSheet.absoluteFill}
-          />
+/** The idea in one picture: the hand reaches a checkpoint, and its mark fills. Plays once. */
+function DemoDial({ size }: { size: number }) {
+  const { reduceMotion } = useMaterialPreferences();
+  const [stage, setStage] = useState<'before' | 'due' | 'cleared'>('before');
+
+  useEffect(() => {
+    if (reduceMotion) return;
+    const sweep = setTimeout(() => setStage('due'), 700);
+    const clear = setTimeout(() => {
+      setStage('cleared');
+      haptics.selection();
+    }, 700 + DEMO_SWEEP.duration);
+    return () => {
+      clearTimeout(sweep);
+      clearTimeout(clear);
+    };
+  }, [reduceMotion]);
+
+  const shown = reduceMotion ? 'cleared' : stage;
+  return (
+    <DayDial
+      events={shown === 'cleared' ? DEMO_CLEARED : DEMO_WAITING}
+      handSweep={DEMO_SWEEP}
+      now={shown === 'before' ? DEMO_BEFORE : DEMO_DUE}
+      size={size}
+    />
+  );
+}
+
+const MIN_DIAL_SPACE = 200;
+
+function WelcomeStep({ onNext, onSkipIntro, width }: { onNext: () => void; onSkipIntro: () => void; width: number }) {
+  const { styles } = useOnboardingTheme();
+  const { height } = useWindowDimensions();
+  // The dial takes whatever the copy and buttons leave, so the first action is never below the fold.
+  const [space, setSpace] = useState(height * 0.4);
+  // Larger than the screen on purpose. It runs off the top and right, with the morning in view.
+  const dialSize = Math.min(width * 1.36, Math.max(space, MIN_DIAL_SPACE) / 0.72, 760);
+  return (
+    <ScrollView style={{ width }} contentContainerStyle={[styles.screen, styles.welcome]} showsVerticalScrollIndicator={false}>
+      <View
+        accessibilityElementsHidden
+        importantForAccessibility="no-hide-descendants"
+        pointerEvents="none"
+        onLayout={({ nativeEvent }) => setSpace(nativeEvent.layout.height)}
+        style={styles.welcomeDial}>
+        <View style={{ bottom: 0, left: 0, position: 'absolute', width: dialSize }}>
+          <DemoDial size={dialSize} />
         </View>
       </View>
-
+      <View style={styles.welcomeCopy}>
+        <Text style={styles.brand}>Checkpoint Alarm</Text>
+        <Text accessibilityRole="header" maxFontSizeMultiplier={1.5} style={[styles.title, styles.welcomeTitle]}>
+          Don’t dismiss it.{'\n'}Check in.
+        </Text>
+        <Text style={styles.subtitle}>
+          Set a time to check in. For extra accountability, choose a code to scan when you get there.
+        </Text>
+      </View>
       <View style={styles.actions}>
-        <OnboardingButton icon="chevron-forward" label="Get started" onPress={onNext} />
-        <OnboardingButton label="Skip intro" onPress={onSkipIntro} variant="secondary" />
+        <OnboardingButton label="Get started" onPress={onNext} />
+        <OnboardingButton label="Skip" onPress={onSkipIntro} variant="ghost" />
       </View>
     </ScrollView>
   );
@@ -483,35 +512,26 @@ function HowItWorksStep({
   onNext: () => void;
   width: number;
 }) {
-  const { styles, colors } = useOnboardingTheme();
+  const { styles } = useOnboardingTheme();
   return (
     <ScrollView style={{ width }} contentContainerStyle={styles.screen} showsVerticalScrollIndicator={false}>
-      <Header title="How it works" description="Three simple steps to follow through." />
+      <Header title="How it works" description="Three steps, every time." />
 
-      <GlassSurface material="sheet" style={styles.howList}>
+      <View style={styles.howList}>
         {HOW_STEPS.map((step, index) => (
-          <HowStepCard
-            index={index}
-            isActive={isActive}
-            isLast={index === HOW_STEPS.length - 1}
-            key={step.number}
-            step={step}
-          />
+          <HowStepCard index={index} isActive={isActive} key={step.number} step={step} />
         ))}
-      </GlassSurface>
+      </View>
 
-      <GlassSurface tone="muted" style={styles.circlesCard}>
-        <View style={styles.circlesCopy}>
-          <Text style={styles.circlesLabel}>Optional: bring a friend</Text>
-          <Text style={styles.circlesBody}>
-            People in your circle can cheer you on, or nudge you after a miss.
-          </Text>
-        </View>
-        <Ionicons color={colors.primary} name="people-outline" size={34} />
-      </GlassSurface>
+      <View style={styles.circles}>
+        <Text style={styles.rowTitle}>Optional: bring a friend</Text>
+        <Text style={styles.rowDescription}>
+          People in your circle can cheer you on, or nudge you after a miss.
+        </Text>
+      </View>
 
       <View style={styles.actions}>
-        <OnboardingButton icon="chevron-forward" label="Continue" onPress={onNext} />
+        <OnboardingButton label="Continue" onPress={onNext} />
       </View>
     </ScrollView>
   );
@@ -520,12 +540,10 @@ function HowItWorksStep({
 function HowStepCard({
   index,
   isActive,
-  isLast,
   step,
 }: {
   index: number;
   isActive: boolean;
-  isLast: boolean;
   step: (typeof HOW_STEPS)[number];
 }) {
   const { styles, colors } = useOnboardingTheme();
@@ -557,17 +575,14 @@ function HowStepCard({
   }));
 
   return (
-    <Animated.View style={[styles.howRow, isLast && styles.howRowLast, cardStyle]}>
-      <View style={styles.howIcon}>
-        {step.number === '3' ? <StepProofIcon /> : <Ionicons color={colors.primary} name={step.icon} size={43} />}
+    <Animated.View style={[styles.howRow, cardStyle]}>
+      <View style={styles.howNumber}>
+        <ClockText color={colors.text} maxFontSizeMultiplier={1.3} size={56} weight="light">
+          {step.number}
+        </ClockText>
       </View>
       <View style={styles.rowCopy}>
-        <View style={styles.titleRow}>
-          <View style={styles.numberBadge}>
-            <Text style={styles.numberText}>{step.number}</Text>
-          </View>
-          <Text style={styles.rowTitle}>{step.title}</Text>
-        </View>
+        <Text style={styles.rowTitle}>{step.title}</Text>
         <Text style={styles.rowDescription}>{step.description}</Text>
       </View>
     </Animated.View>
@@ -601,9 +616,7 @@ function PermissionsStep({
   const notificationDenied = notificationState === 'denied';
   const cameraDenied = cameraState === 'denied';
   const exactTimingUnavailable = Platform.OS === 'android' && exactAlarmState === 'inexact';
-  const notificationBadge = exactTimingUnavailable
-    ? 'Timing setup'
-    : isNotificationEnabled
+  const notificationBadge = notificationState === 'provisional' ? 'Quiet' : isNotificationEnabled
       ? 'Ready'
       : notificationDenied
         ? 'Blocked'
@@ -615,29 +628,37 @@ function PermissionsStep({
       <Header
         title={
           <>
-            Local-first.{'\n'}Ask later.
+            Your reminders,{'\n'}your choice.
           </>
         }
         description="Start without an account. We only ask for access when you need it."
       />
 
-      <GlassSurface material="sheet" style={styles.permissionList}>
+      <View style={styles.permissionList}>
         <PermissionRow
           badge={notificationBadge}
-          badgeTone={notificationDenied ? 'danger' : isNotificationEnabled && !exactTimingUnavailable ? 'success' : 'warning'}
+          badgeTone={notificationDenied ? 'danger' : isNotificationEnabled ? 'success' : 'warning'}
           description={
             notificationDenied
               ? 'Blocked in system settings. Open Settings before a reminder can go live.'
-              : exactTimingUnavailable
-                ? 'Allow exact alarm timing in Android settings to prevent system delays.'
+              : notificationState === 'provisional'
+                ? 'Alerts arrive quietly. Open Settings to enable sound.'
                 : isNotificationEnabled
                 ? 'Reminders can open the app when it is time to check in.'
-                : "We'll ask when you save your first checkpoint."
+                : "We’ll ask when you save your first checkpoint."
           }
-          icon="notifications-outline"
-          onPress={notificationDenied ? onOpenNotificationSettings : exactTimingUnavailable ? onOpenExactAlarmSettings : undefined}
+          onPress={notificationDenied || notificationState === 'provisional' ? onOpenNotificationSettings : undefined}
           title="Notifications"
         />
+        {Platform.OS === 'android' && exactAlarmState !== 'unsupported' ? (
+          <PermissionRow
+            badge={exactTimingUnavailable ? 'Off' : 'Allowed'}
+            badgeTone={exactTimingUnavailable ? 'warning' : 'success'}
+            description={exactTimingUnavailable ? 'Reminders may arrive late. Tap to fix timing in Settings.' : 'Android allows precise reminder timing.'}
+            onPress={exactTimingUnavailable ? onOpenExactAlarmSettings : undefined}
+            title="Exact timing"
+          />
+        ) : null}
         <PermissionRow
           badge={cameraBadge}
           badgeTone={cameraDenied ? 'danger' : isCameraEnabled ? 'success' : 'warning'}
@@ -646,32 +667,28 @@ function PermissionsStep({
               ? 'Blocked in system settings. Open Settings before linking a proof code.'
               : isCameraEnabled
                 ? 'Camera access is ready for scans.'
-                : "Only needed if you choose to scan a code. We'll ask then."
+                : "Only needed if you choose to scan a code. We’ll ask then."
           }
-          icon="camera-outline"
           onPress={cameraDenied ? onOpenCameraSettings : undefined}
           title="Camera access"
         />
-        <View style={styles.localCard}>
-          <View style={styles.permissionIcon}>
-            <Ionicons color={colors.primary} name="lock-closed" size={29} />
+        <View style={styles.permissionRow}>
+          <View style={styles.rowPlot}>
+            <Plot size={22} status="cleared" />
           </View>
           <View style={styles.rowCopy}>
-            <Text style={styles.rowTitle}>Local-first by default</Text>
+            <Text style={styles.rowTitle}>Saved on this device</Text>
             <Text style={styles.rowDescription}>Your data stays on your device. You can sync later if you choose.</Text>
           </View>
         </View>
-      </GlassSurface>
+      </View>
 
       <View style={styles.actions}>
         <OnboardingButton
-          icon="chevron-forward"
           label="Create first checkpoint"
           onPress={onContinueLocally}
         />
         <OnboardingButton
-          icon="person"
-          iconPosition="left"
           label="Sign in before setup"
           onPress={onOptionalSignIn}
           variant="secondary"
@@ -700,47 +717,45 @@ function Header({
   const { styles } = useOnboardingTheme();
   return (
     <View style={styles.header}>
-      <Text style={styles.title}>{title}</Text>
-      <View style={styles.rule} />
+      <Text accessibilityRole="header" maxFontSizeMultiplier={1.6} style={styles.title}>{title}</Text>
       <Text style={styles.subtitle}>{description}</Text>
     </View>
   );
 }
 
+const PERMISSION_PLOT: Record<'success' | 'warning' | 'danger', PlotStatus> = {
+  danger: 'missed',
+  success: 'cleared',
+  warning: 'upcoming',
+};
+
 function PermissionRow({
   badge,
   badgeTone,
   description,
-  icon,
   onPress,
   title,
 }: {
   badge: string;
   badgeTone: 'success' | 'warning' | 'danger';
   description: string;
-  icon: keyof typeof Ionicons.glyphMap;
   onPress?: () => void;
   title: string;
 }) {
   const { styles, colors } = useOnboardingTheme();
   return (
     <Pressable
+      accessibilityLabel={`${title}. ${badge}. ${description}`}
       accessibilityRole={onPress ? 'button' : undefined}
       disabled={!onPress}
       onPress={onPress}
       style={({ pressed }) => [styles.permissionRow, pressed ? styles.pressed : null]}>
-      <View style={styles.permissionIcon}>
-        <Ionicons color={colors.primary} name={icon} size={29} />
+      <View style={styles.rowPlot}>
+        <Plot size={22} status={PERMISSION_PLOT[badgeTone]} />
       </View>
       <View style={styles.rowCopy}>
-        <View style={styles.permissionTitleRow}>
-          <Text numberOfLines={1} style={styles.rowTitle}>
-            {title}
-          </Text>
-          <View style={[styles.badge, styles[`${badgeTone}Badge`]]}>
-            <Text style={[styles.badgeText, styles[`${badgeTone}BadgeText`]]}>{badge}</Text>
-          </View>
-        </View>
+        <Text style={styles.rowTitle}>{title}</Text>
+        <Text style={[styles.badgeText, badgeTone === 'danger' && { color: colors.danger }]}>{badge}</Text>
         <Text style={styles.rowDescription}>{description}</Text>
       </View>
       {onPress ? <Ionicons color={colors.textSoft} name="chevron-forward" size={18} /> : null}
@@ -748,25 +763,15 @@ function PermissionRow({
   );
 }
 
-function OnboardingButton({ icon, iconPosition = 'right', label, onPress, variant = 'primary' }: {
-  icon?: keyof typeof Ionicons.glyphMap;
-  iconPosition?: 'left' | 'right';
+function OnboardingButton({ label, onPress, variant = 'primary' }: {
   label: string;
   onPress: () => void;
-  variant?: 'primary' | 'secondary';
+  variant?: 'primary' | 'secondary' | 'ghost';
 }) {
-  return (
-    <AppButton
-      haptic={false}
-      icon={icon}
-      label={label}
-      onPress={onPress}
-      variant={variant}
-      style={{ flexDirection: iconPosition === 'right' ? 'row-reverse' : 'row' }}
-    />
-  );
+  return <AppButton haptic={false} label={label} onPress={onPress} variant={variant} />;
 }
 
+/** Progress as indices on a dial: filled once you have reached the page. */
 function PaginationDots({
   activeStep,
   onSelectStep,
@@ -775,161 +780,30 @@ function PaginationDots({
   onSelectStep: (step: OnboardingStep) => void;
 }) {
   const { styles } = useOnboardingTheme();
-  const { reduceMotion } = useMaterialPreferences();
   const activeStepIndex = getStepIndex(activeStep);
-  const progress = useSharedValue(activeStepIndex);
-
-  useEffect(() => {
-    cancelAnimation(progress);
-    progress.set(reduceMotion ? activeStepIndex : withSpring(activeStepIndex, dockSpring));
-
-    return () => cancelAnimation(progress);
-  }, [activeStepIndex, progress, reduceMotion]);
-
-  const activePillStyle = useAnimatedStyle(() => {
-    const rtlSign = I18nManager.isRTL ? -1 : 1;
-    const translateX = progress.get() * STEP_STRIDE * rtlSign;
-    return {
-      transform: [{ translateX }],
-    };
-  });
 
   return (
     <View
       accessibilityLabel={`Onboarding step ${activeStepIndex + 1} of ${STEPS.length}`}
       accessibilityRole="tablist"
       style={styles.dots}>
-      <Animated.View pointerEvents="none" style={[styles.activePill, activePillStyle]} />
       {STEPS.map((step, index) => (
-        <PaginationStepDot
-          index={index}
-          isActive={index === activeStepIndex}
+        <Pressable
+          accessibilityLabel={`Step ${index + 1}: ${STEP_LABELS[step]}`}
+          accessibilityRole="tab"
+          accessibilityState={{ selected: index === activeStepIndex }}
+          hitSlop={{ bottom: 6, top: 6 }}
           key={step}
           onPress={() => onSelectStep(step)}
-          progress={progress}
-          step={step}
-        />
+          style={styles.dotSlot}>
+          <Plot size={14} status={index <= activeStepIndex ? 'cleared' : 'idle'} />
+        </Pressable>
       ))}
     </View>
   );
 }
 
-function PaginationStepDot({
-  index,
-  isActive,
-  onPress,
-  progress,
-  step,
-}: {
-  index: number;
-  isActive: boolean;
-  onPress: () => void;
-  progress: ReturnType<typeof useSharedValue<number>>;
-  step: OnboardingStep;
-}) {
-  const { styles } = useOnboardingTheme();
-  const dotStyle = useAnimatedStyle(() => {
-    const distance = Math.min(1, Math.abs(progress.get() - index));
-    return {
-      opacity: 0.25 + distance * 0.65,
-      transform: [{ scale: 0.72 + distance * 0.28 }],
-    };
-  });
-
-  return (
-    <Pressable
-      accessibilityLabel={`Step ${index + 1}: ${STEP_LABELS[step]}`}
-      accessibilityRole="tab"
-      accessibilityState={{ selected: isActive }}
-      hitSlop={8}
-      onPress={onPress}
-      style={styles.dotSlot}>
-      <Animated.View style={[styles.dot, dotStyle]} />
-    </Pressable>
-  );
-}
-
-function StepProofIcon() {
-  const { styles } = useOnboardingTheme();
-  return (
-    <View style={styles.stepProofIcon}>
-      <QrCodeGlyph />
-      <BarcodeGlyph />
-    </View>
-  );
-}
-
-function QrCodeGlyph() {
-  const { styles } = useOnboardingTheme();
-
-  return (
-    <View style={styles.qrCodeGlyph}>
-      {Array.from({ length: 49 }).map((_, index) => {
-        const row = Math.floor(index / 7);
-        const col = index % 7;
-
-        return <View key={index} style={[styles.qrCell, isQrCellOn(row, col) ? styles.qrBitOn : null]} />;
-      })}
-    </View>
-  );
-}
-
-function BarcodeGlyph() {
-  const { styles } = useOnboardingTheme();
-
-  return (
-    <View style={styles.barcodeGlyph}>
-      {BARCODE_BARS.map((bar, index) => (
-        <View
-          key={`${bar.height}-${bar.width}-${index}`}
-          style={[styles.barcodeGlyphBar, { height: bar.height, width: bar.width }]}
-        />
-      ))}
-    </View>
-  );
-}
-
-function isQrCellOn(row: number, col: number) {
-  const inTopLeft = row <= 2 && col <= 2;
-  const inTopRight = row <= 2 && col >= 4;
-  const inBottomLeft = row >= 4 && col <= 2;
-  const inFinder = inTopLeft || inTopRight || inBottomLeft;
-
-  if (inFinder) {
-    return !((row === 1 && col === 1) || (row === 1 && col === 5) || (row === 5 && col === 1));
-  }
-
-  return QR_DETAIL_CELLS.some(([detailRow, detailCol]) => detailRow === row && detailCol === col);
-}
-
-const QR_DETAIL_CELLS = [
-  [0, 3],
-  [1, 3],
-  [2, 3],
-  [3, 0],
-  [3, 2],
-  [3, 4],
-  [3, 6],
-  [4, 3],
-  [4, 4],
-  [5, 3],
-  [5, 5],
-  [6, 3],
-  [6, 5],
-] as const;
-const BARCODE_BARS = [
-  { height: 11, width: 2 },
-  { height: 7, width: 1 },
-  { height: 12, width: 2 },
-  { height: 8, width: 1 },
-  { height: 12, width: 2 },
-  { height: 9, width: 2 },
-  { height: 6, width: 1 },
-  { height: 11, width: 2 },
-  { height: 7, width: 1 },
-] as const;
-
-const createStyles = (colors: AppColors) => StyleSheet.create({
+const createStyles = (colors: AppColors, rowPadding: number, headerPadding: number) => StyleSheet.create({
   safeArea: {
     backgroundColor: colors.canvas,
     flex: 1,
@@ -938,282 +812,116 @@ const createStyles = (colors: AppColors) => StyleSheet.create({
     flexGrow: 1,
   },
   screen: {
-    flexGrow: 1,
-    width: '100%',
-    maxWidth: 560,
     alignSelf: 'center',
+    flexGrow: 1,
+    gap: Spacing.xl,
     justifyContent: 'space-between',
-    gap: Spacing.lg,
-    padding: Spacing.xl,
+    maxWidth: 560,
     paddingBottom: Spacing.md,
+    paddingHorizontal: Gutter,
+    paddingTop: Spacing.xl,
+    width: '100%',
   },
-  progressFooter: {
-    alignItems: 'center',
-    justifyContent: 'center',
-    paddingBottom: Spacing.sm,
-    paddingTop: Spacing.xs,
+  welcome: {
+    gap: Spacing.lg,
+    paddingTop: 0,
   },
-  wordmark: { flexDirection: 'row', alignItems: 'center', gap: Spacing.sm, justifyContent: 'center' },
-  brand: { fontFamily: Fonts.rounded, color: colors.primary, fontWeight: '700', fontSize: 14 },
+  welcomeDial: {
+    flexGrow: 1,
+    minHeight: MIN_DIAL_SPACE,
+  },
+  welcomeCopy: {
+    gap: Spacing.md,
+  },
+  welcomeTitle: {
+    fontSize: 44,
+    letterSpacing: -1.6,
+    lineHeight: 47,
+  },
+  brand: {
+    ...TextPresets.label,
+    color: colors.textSoft,
+    fontSize: 15,
+  },
   header: {
-    alignItems: 'center',
-    gap: Spacing.sm,
-    paddingTop: Spacing.md,
+    gap: Spacing.md,
+    paddingTop: headerPadding,
   },
   title: {
     color: colors.text,
-    fontFamily: Fonts.serif,
-    fontSize: 30,
-    fontWeight: '800',
-    letterSpacing: -0.7,
-    lineHeight: 36,
-    textAlign: 'center',
-  },
-  rule: {
-    backgroundColor: colors.primary,
-    borderRadius: Radius.pill,
-    height: 2,
-    width: 45,
+    fontFamily: Fonts.sans,
+    fontSize: 36,
+    fontWeight: '600',
+    letterSpacing: -1.2,
+    lineHeight: 40,
   },
   subtitle: {
+    ...TextPresets.body,
     color: colors.textSoft,
-    fontFamily: Fonts.sans,
-    fontSize: 15,
-    fontWeight: '500',
-    lineHeight: 22,
-    maxWidth: 260,
-    textAlign: 'center',
+    fontSize: 17,
+    lineHeight: 24,
+    maxWidth: 420,
   },
-  heroArt: {
-    alignItems: 'center',
-    alignSelf: 'center',
-    aspectRatio: 1.12,
-    width: '100%',
-    maxWidth: 350,
-    borderRadius: Radius.xl,
-    overflow: 'hidden',
-    padding: 5,
-  },
-  artInset: {
-    flex: 1,
-    alignSelf: 'stretch',
-    borderRadius: Radius.xl - 5,
-    overflow: 'hidden',
-  },
-  qrBitOn: {
-    backgroundColor: colors.primary,
-  },
-  actions: {
-    gap: Spacing.md,
-  },
-  pressed: {
-    opacity: 0.86,
-    transform: [{ scale: 0.995 }],
-  },
-  howList: {
-    paddingHorizontal: Spacing.lg,
-  },
+  howList: {},
   howRow: {
     alignItems: 'center',
-    borderBottomColor: colors.line,
-    borderBottomWidth: StyleSheet.hairlineWidth,
+    borderTopColor: colors.line,
+    borderTopWidth: StyleSheet.hairlineWidth,
     flexDirection: 'row',
     gap: Spacing.lg,
-    minHeight: 94,
-    paddingVertical: Spacing.md,
+    paddingVertical: rowPadding,
   },
-  howRowLast: {
-    borderBottomWidth: 0,
-  },
-  howIcon: {
-    alignItems: 'center',
-    backgroundColor: colors.primarySurface,
-    borderRadius: 17,
-    height: 58,
-    justifyContent: 'center',
-    width: 58,
-  },
-  stepProofIcon: {
-    alignItems: 'center',
-    gap: 4,
-    justifyContent: 'center',
+  howNumber: {
+    // A fixed box: the clock pulls a leading 1 to the margin, which would drag the copy with it.
+    width: 48,
   },
   rowCopy: {
     flex: 1,
-    gap: 6,
+    gap: 3,
     minWidth: 0,
-  },
-  titleRow: {
-    alignItems: 'center',
-    flexDirection: 'row',
-    gap: Spacing.sm,
-  },
-  numberBadge: {
-    alignItems: 'center',
-    backgroundColor: colors.primary,
-    borderRadius: Radius.pill,
-    height: 24,
-    justifyContent: 'center',
-    width: 24,
-  },
-  numberText: {
-    color: colors.primaryText,
-    fontFamily: Fonts.rounded,
-    fontSize: 13,
-    fontWeight: '800',
   },
   rowTitle: {
     color: colors.text,
-    flex: 1,
     flexShrink: 1,
-    fontFamily: Fonts.rounded,
-    fontSize: 15,
-    fontWeight: '800',
-    lineHeight: 20,
+    fontFamily: Fonts.sans,
+    fontSize: 17,
+    fontWeight: '600',
+    letterSpacing: -0.2,
+    lineHeight: 22,
   },
   rowDescription: {
+    ...TextPresets.body,
     color: colors.textSoft,
-    flexShrink: 1,
-    fontFamily: Fonts.sans,
-    fontSize: 13,
-    fontWeight: '600',
-    lineHeight: 18,
+    fontSize: 15,
+    lineHeight: 21,
   },
-  circlesCard: {
-    alignItems: 'center',
-    flexDirection: 'row',
-    gap: Spacing.md,
-    paddingVertical: Spacing.md,
-    paddingHorizontal: Spacing.lg,
+  circles: {
+    borderTopColor: colors.line,
+    borderTopWidth: StyleSheet.hairlineWidth,
+    gap: 3,
+    paddingTop: Spacing.lg,
   },
-  circlesCopy: {
-    flex: 1,
-    minWidth: 0,
-  },
-  circlesLabel: {
-    color: colors.text,
-    fontFamily: Fonts.rounded,
-    fontSize: 13,
-    fontWeight: '800',
-    lineHeight: 18,
-  },
-  circlesBody: {
-    color: colors.textSoft,
-    fontFamily: Fonts.sans,
-    fontSize: 13,
-    fontWeight: '600',
-    lineHeight: 18,
-  },
-  qrCodeGlyph: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    height: 28,
-    width: 28,
-  },
-  qrCell: {
-    backgroundColor: 'transparent',
-    height: 4,
-    width: 4,
-  },
-  barcodeGlyph: {
-    alignItems: 'flex-end',
-    flexDirection: 'row',
-    gap: 2.5,
-    height: 12,
-  },
-  barcodeGlyphBar: {
-    backgroundColor: colors.primary,
-    borderRadius: 1,
-  },
-  dots: {
-    alignItems: 'center',
-    alignSelf: 'center',
-    flexDirection: 'row',
-    gap: STEP_GAP,
-    justifyContent: 'center',
-    position: 'relative',
-  },
-  dotSlot: {
-    alignItems: 'center',
-    height: 24,
-    justifyContent: 'center',
-    width: STEP_SLOT_WIDTH,
-  },
-  dot: {
-    backgroundColor: colors.borderStrong,
-    borderRadius: Radius.pill,
-    height: 8,
-    width: 8,
-  },
-  activePill: {
-    backgroundColor: colors.primary,
-    borderRadius: Radius.pill,
-    height: 8,
-    position: 'absolute',
-    start: 0,
-    top: 8,
-    width: STEP_SLOT_WIDTH,
-  },
-  permissionList: {
-    paddingHorizontal: Spacing.lg,
-  },
+  permissionList: {},
   permissionRow: {
-    alignItems: 'center',
-    borderBottomColor: colors.line,
-    borderBottomWidth: StyleSheet.hairlineWidth,
+    alignItems: 'flex-start',
+    borderTopColor: colors.line,
+    borderTopWidth: StyleSheet.hairlineWidth,
     flexDirection: 'row',
-    gap: Spacing.md,
-    minHeight: 94,
-    paddingVertical: Spacing.md,
+    gap: Spacing.lg,
+    paddingVertical: rowPadding,
   },
-  permissionIcon: {
+  rowPlot: {
     alignItems: 'center',
-    backgroundColor: colors.primarySurface,
-    borderRadius: 13,
-    height: 56,
-    justifyContent: 'center',
-    width: 56,
-  },
-  permissionTitleRow: {
-    alignItems: 'center',
-    flexDirection: 'row',
-    gap: Spacing.sm,
-  },
-  badge: {
-    borderRadius: Radius.pill,
-    paddingHorizontal: 8,
-    paddingVertical: 4,
+    width: 18,
   },
   badgeText: {
-    fontFamily: Fonts.rounded,
-    fontSize: 10,
-    fontWeight: '800',
-    lineHeight: 13,
+    ...TextPresets.label,
+    color: colors.text,
+    fontSize: 15,
+    fontWeight: '500',
   },
-  successBadge: {
-    backgroundColor: colors.successSurface,
-  },
-  successBadgeText: {
-    color: colors.success,
-  },
-  warningBadge: {
-    backgroundColor: colors.warningSurface,
-  },
-  warningBadgeText: {
-    color: colors.warning,
-  },
-  dangerBadge: {
-    backgroundColor: colors.dangerSurface,
-  },
-  dangerBadgeText: {
-    color: colors.danger,
-  },
-  localCard: {
-    alignItems: 'center',
-    flexDirection: 'row',
-    gap: Spacing.md,
-    minHeight: 87,
-    paddingVertical: Spacing.md,
+  actions: {
+    gap: Spacing.sm,
   },
   controlNote: {
     alignItems: 'flex-start',
@@ -1222,18 +930,44 @@ const createStyles = (colors: AppColors) => StyleSheet.create({
     paddingTop: Spacing.xs,
   },
   controlText: {
+    ...TextPresets.body,
     color: colors.text,
     flexShrink: 1,
-    fontFamily: Fonts.sans,
-    fontSize: 12,
-    fontWeight: '600',
-    lineHeight: 16,
+    fontSize: 14,
+    lineHeight: 19,
+  },
+  pressed: {
+    opacity: 0.7,
+  },
+  progressFooter: {
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  dots: {
+    flexDirection: 'row',
+  },
+  dotSlot: {
+    alignItems: 'center',
+    height: 44,
+    justifyContent: 'center',
+    width: 32,
   },
 });
 
-const onboardingStyles = { light: createStyles(Colors.light), dark: createStyles(Colors.dark) };
+const onboardingStyles = {
+  regular: {
+    light: createStyles(getAppColors('light'), Spacing.lg, Spacing.xl),
+    dark: createStyles(getAppColors('dark'), Spacing.lg, Spacing.xl),
+  },
+  short: {
+    light: createStyles(getAppColors('light'), Spacing.sm + 2, 0),
+    dark: createStyles(getAppColors('dark'), Spacing.sm + 2, 0),
+  },
+};
 
 function useOnboardingTheme() {
   const scheme = useColorScheme() ?? 'light';
-  return { styles: onboardingStyles[scheme], colors: getAppColors(scheme) };
+  // Short phones get tighter rows, so the button under them is not cut in half.
+  const isShort = useWindowDimensions().height < 700;
+  return { styles: onboardingStyles[isShort ? 'short' : 'regular'][scheme], colors: getAppColors(scheme) };
 }

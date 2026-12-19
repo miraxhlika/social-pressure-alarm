@@ -2,18 +2,8 @@ import ActivityKit
 import SwiftUI
 import WidgetKit
 
-// MARK: - Palette
-
-private enum Palette {
-  /// Brand terracotta accent.
-  static let terracotta = Color(red: 0xC4 / 255, green: 0x57 / 255, blue: 0x35 / 255)
-  /// Lighter terracotta for small text on espresso (keeps contrast readable).
-  static let terracottaGlow = Color(red: 0xED / 255, green: 0xAB / 255, blue: 0x82 / 255)
-  static let espresso = Color(red: 0x1C / 255, green: 0x18 / 255, blue: 0x16 / 255)
-  static let espressoRaised = Color(red: 0x29 / 255, green: 0x24 / 255, blue: 0x20 / 255)
-  static let cream = Color(red: 0xFA / 255, green: 0xF2 / 255, blue: 0xE6 / 255)
-  static let creamSoft = Color(red: 0xCC / 255, green: 0xBE / 255, blue: 0xB1 / 255)
-}
+/// Always the dark dial: it sits on the Lock Screen wallpaper and the black Dynamic Island.
+private let dial = DialPalette.tropical
 
 // MARK: - Phase
 
@@ -39,17 +29,6 @@ private extension CheckpointActivityAttributes.ContentState {
     }
     return now < deadline ? .live : .closed
   }
-
-  var badgeSymbol: String {
-    switch badgeKind {
-    case "scan":
-      return "qrcode.viewfinder"
-    case "checklist":
-      return "checklist"
-    default:
-      return "hand.tap.fill"
-    }
-  }
 }
 
 // MARK: - Building blocks
@@ -63,76 +42,44 @@ private struct CountdownText: View {
     switch phase {
     case .upcoming:
       Text(timerInterval: Date()...max(Date(), state.firesAt), countsDown: true, showsHours: false)
-        .monospacedDigit()
     case .imminent, .live:
       // Holds at the full window until `firesAt`, then counts down by itself.
       Text(timerInterval: state.firesAt...state.deadline, countsDown: true, showsHours: false)
-        .monospacedDigit()
     case .closed:
       Text("0:00")
-        .monospacedDigit()
     }
   }
 }
 
-private struct AlarmGlyph: View {
-  var size: CGFloat = 34
-  var isClosed = false
+/// Where in the day this checkpoint sits. Its index is lit while the window is open.
+private struct ActivityDial: View {
+  let state: CheckpointActivityAttributes.ContentState
+  let phase: CheckpointPhase
+  let size: CGFloat
 
   var body: some View {
-    ZStack {
-      Circle()
-        .fill(isClosed ? Palette.espressoRaised : Palette.terracotta)
-      Image(systemName: isClosed ? "alarm" : "alarm.fill")
-        .font(.system(size: size * 0.48, weight: .semibold))
-        .foregroundStyle(Palette.cream)
-    }
-    .frame(width: size, height: size)
-    .accessibilityHidden(true)
+    CheckpointDial(
+      firesAt: state.firesAt,
+      isLit: phase == .live || phase == .imminent,
+      size: size,
+      palette: dial
+    )
   }
 }
 
-private struct CompletionBadge: View {
+/// How to finish, and where: "QR Scan, Bathroom cabinet".
+private struct FinishLine: View {
   let state: CheckpointActivityAttributes.ContentState
 
   var body: some View {
-    HStack(spacing: 4) {
-      Image(systemName: state.badgeSymbol)
-        .font(.system(size: 10, weight: .bold))
-      Text(state.badgeLabel)
-        .font(.system(size: 11, weight: .semibold))
-        .lineLimit(1)
-    }
-    .foregroundStyle(Palette.terracottaGlow)
-    .padding(.horizontal, 8)
-    .padding(.vertical, 3)
-    .background(
-      Capsule().fill(Palette.terracotta.opacity(0.18))
-    )
-    .overlay(
-      Capsule().strokeBorder(Palette.terracotta.opacity(0.45), lineWidth: 0.5)
-    )
+    Text(state.placeHint.isEmpty ? state.badgeLabel : "\(state.badgeLabel), \(state.placeHint)")
+      .font(.system(size: 13))
+      .foregroundStyle(dial.inkSoft)
+      .lineLimit(1)
   }
 }
 
-private struct PlaceHint: View {
-  let text: String
-
-  var body: some View {
-    if !text.isEmpty {
-      HStack(spacing: 3) {
-        Image(systemName: "mappin")
-          .font(.system(size: 10, weight: .semibold))
-        Text(text)
-          .font(.system(size: 12, weight: .medium))
-          .lineLimit(1)
-      }
-      .foregroundStyle(Palette.creamSoft)
-    }
-  }
-}
-
-/// Terracotta grace-window bar. The system animates it natively while live.
+/// What is left of the window. The system animates it natively while live.
 private struct GraceProgressBar: View {
   let state: CheckpointActivityAttributes.ContentState
   let phase: CheckpointPhase
@@ -153,8 +100,8 @@ private struct GraceProgressBar: View {
       }
     }
     .progressViewStyle(.linear)
-    .tint(Palette.terracotta)
-    .background(Capsule().fill(Palette.cream.opacity(0.12)))
+    .tint(dial.lume)
+    .background(Capsule().fill(dial.line))
     .frame(height: 4)
   }
 }
@@ -168,13 +115,13 @@ private struct PhaseCaption: View {
   var body: some View {
     switch phase {
     case .upcoming:
-      Text("CHECKPOINT")
+      Text("Checkpoint")
     case .imminent:
-      Text("DUE \(state.firesAt, style: .time)")
+      Text("Due \(state.firesAt, style: .time)")
     case .live:
-      Text("CHECK IN BY \(state.deadline, style: .time)")
+      Text("Check in by \(state.deadline, style: .time)")
     case .closed:
-      Text("WINDOW CLOSED")
+      Text("Window closed")
     }
   }
 }
@@ -207,7 +154,7 @@ private struct WindowTimes: View {
     if phase == .upcoming {
       Text("Due \(state.firesAt, style: .time), closes \(state.deadline, style: .time)")
         .font(.system(size: 12, weight: .medium))
-        .foregroundStyle(Palette.creamSoft)
+        .foregroundStyle(dial.inkSoft)
         .lineLimit(1)
         .minimumScaleFactor(0.8)
     }
@@ -225,16 +172,15 @@ private struct LockScreenBanner: View {
 
     VStack(alignment: .leading, spacing: 12) {
       HStack(alignment: .center, spacing: 12) {
-        AlarmGlyph(size: 38, isClosed: phase == .closed)
+        ActivityDial(state: state, phase: phase, size: 52)
 
         VStack(alignment: .leading, spacing: 3) {
           PhaseCaption(state: state, phase: phase)
-            .font(.system(size: 11, weight: .bold))
-            .tracking(0.9)
-            .foregroundStyle(Palette.terracottaGlow)
+            .font(.system(size: 12, weight: .medium))
+            .foregroundStyle(dial.lume)
           Text(state.title)
             .font(.system(size: 17, weight: .semibold))
-            .foregroundStyle(Palette.cream)
+            .foregroundStyle(dial.ink)
             .lineLimit(1)
           WindowTimes(state: state, phase: phase)
         }
@@ -243,21 +189,17 @@ private struct LockScreenBanner: View {
 
         VStack(alignment: .trailing, spacing: 1) {
           CountdownText(state: state, phase: phase)
-            .font(.system(size: 32, weight: .semibold, design: .rounded))
-            .foregroundStyle(phase == .closed ? Palette.creamSoft : Palette.cream)
+            .font(Numerals.light(42))
+            .foregroundStyle(phase == .closed ? dial.inkSoft : dial.ink)
             .multilineTextAlignment(.trailing)
             .frame(maxWidth: 110, alignment: .trailing)
           CountdownCaption(state: state, phase: phase)
-            .font(.system(size: 11, weight: .medium))
-            .foregroundStyle(Palette.creamSoft)
+            .font(.system(size: 12, weight: .medium))
+            .foregroundStyle(dial.inkSoft)
         }
       }
 
-      HStack(spacing: 8) {
-        CompletionBadge(state: state)
-        PlaceHint(text: state.placeHint)
-        Spacer(minLength: 0)
-      }
+      FinishLine(state: state)
 
       GraceProgressBar(state: state, phase: phase)
     }
@@ -272,15 +214,15 @@ struct CheckpointLiveActivityWidget: Widget {
   var body: some WidgetConfiguration {
     ActivityConfiguration(for: CheckpointActivityAttributes.self) { context in
       LockScreenBanner(context: context)
-        .activityBackgroundTint(Palette.espresso.opacity(0.94))
-        .activitySystemActionForegroundColor(Palette.cream)
+        .activityBackgroundTint(dial.face.opacity(0.94))
+        .activitySystemActionForegroundColor(dial.ink)
     } dynamicIsland: { context in
       let state = context.state
       let phase = state.phase()
 
       return DynamicIsland {
         DynamicIslandExpandedRegion(.leading) {
-          AlarmGlyph(size: 40, isClosed: phase == .closed)
+          ActivityDial(state: state, phase: phase, size: 46)
             .padding(.leading, 4)
         }
 
@@ -288,14 +230,14 @@ struct CheckpointLiveActivityWidget: Widget {
         DynamicIslandExpandedRegion(.trailing, priority: 1) {
           VStack(alignment: .trailing, spacing: 0) {
             CountdownText(state: state, phase: phase)
-              .font(.system(size: 28, weight: .semibold, design: .rounded))
-              .foregroundStyle(Palette.cream)
+              .font(Numerals.light(36))
+              .foregroundStyle(dial.ink)
               .lineLimit(1)
               .multilineTextAlignment(.trailing)
               .frame(width: 84, alignment: .trailing)
             CountdownCaption(state: state, phase: phase)
-              .font(.system(size: 11, weight: .medium))
-              .foregroundStyle(Palette.creamSoft)
+              .font(.system(size: 12, weight: .medium))
+              .foregroundStyle(dial.inkSoft)
               .lineLimit(1)
               .fixedSize()
           }
@@ -305,12 +247,11 @@ struct CheckpointLiveActivityWidget: Widget {
         DynamicIslandExpandedRegion(.center) {
           VStack(alignment: .leading, spacing: 2) {
             PhaseCaption(state: state, phase: phase)
-              .font(.system(size: 10, weight: .bold))
-              .tracking(0.8)
-              .foregroundStyle(Palette.terracottaGlow)
+              .font(.system(size: 12, weight: .medium))
+              .foregroundStyle(dial.lume)
             Text(state.title)
               .font(.system(size: 16, weight: .semibold))
-              .foregroundStyle(Palette.cream)
+              .foregroundStyle(dial.ink)
               .lineLimit(phase == .upcoming ? 1 : 2)
             WindowTimes(state: state, phase: phase)
           }
@@ -319,35 +260,44 @@ struct CheckpointLiveActivityWidget: Widget {
 
         DynamicIslandExpandedRegion(.bottom) {
           VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 8) {
-              CompletionBadge(state: state)
-              PlaceHint(text: state.placeHint)
-              Spacer(minLength: 0)
-            }
+            FinishLine(state: state)
             GraceProgressBar(state: state, phase: phase)
           }
           .padding(.horizontal, 4)
           .padding(.top, 4)
         }
       } compactLeading: {
-        Image(systemName: "alarm.fill")
-          .font(.system(size: 14, weight: .semibold))
-          .foregroundStyle(Palette.terracotta)
+        ActivityDial(state: state, phase: phase, size: 24)
+          .accessibilityElement(children: .ignore)
           .accessibilityLabel(state.title)
       } compactTrailing: {
-        CountdownText(state: state, phase: phase)
-          .font(.system(size: 14, weight: .semibold, design: .rounded))
-          .foregroundStyle(phase == .live ? Palette.terracottaGlow : Palette.cream)
-          .multilineTextAlignment(.trailing)
-          .frame(width: 44, alignment: .trailing)
+        // ActivityKit may keep the same view across firesAt. A labeled deadline
+        // remains accurate through the whole window, even without a refresh.
+        let clock = state.deadline.formatted(
+          date: .omitted,
+          time: Calendar.current.component(.second, from: state.deadline) == 0 ? .shortened : .standard
+        )
+        Group {
+          if phase == .closed {
+            Text("Closed")
+          } else {
+            Text("By \(clock)")
+              .accessibilityLabel("Check in by \(clock)")
+          }
+        }
+        .font(.system(size: 14, weight: .semibold))
+        .monospacedDigit()
+        .lineLimit(1)
+        .minimumScaleFactor(0.72)
+        .foregroundStyle(phase == .live ? dial.lume : dial.ink)
+        .frame(maxWidth: 84, alignment: .trailing)
       } minimal: {
-        Image(systemName: "alarm.fill")
-          .font(.system(size: 13, weight: .semibold))
-          .foregroundStyle(Palette.terracotta)
+        ActivityDial(state: state, phase: phase, size: 24)
+          .accessibilityElement(children: .ignore)
           .accessibilityLabel(state.title)
       }
       .widgetURL(URL(string: context.attributes.ringingURL))
-      .keylineTint(Palette.terracotta)
+      .keylineTint(dial.lume)
     }
   }
 }

@@ -1,6 +1,7 @@
 import { MaterialPreferencesProvider, useMaterialPreferences } from '@/providers/material-preferences';
 import { useEffect, useState } from 'react';
 import { DarkTheme, DefaultTheme, ThemeProvider } from '@react-navigation/native';
+import { useFonts } from 'expo-font';
 import { Stack, useRouter, useSegments } from 'expo-router';
 import * as Linking from 'expo-linking';
 import * as SplashScreen from 'expo-splash-screen';
@@ -9,7 +10,7 @@ import * as SystemUI from 'expo-system-ui';
 import { GestureHandlerRootView } from 'react-native-gesture-handler';
 import 'react-native-reanimated';
 
-import { getAppColors } from '@/constants/theme';
+import { Numerals, getAppColors } from '@/constants/theme';
 import { useAlarmRuntime } from '@/hooks/use-alarm-runtime';
 import { useColorScheme } from '@/hooks/use-color-scheme';
 import { useSocialRuntime } from '@/hooks/use-social-runtime';
@@ -48,6 +49,12 @@ function AppNavigation() {
   const colorScheme = useColorScheme();
   const colors = getAppColors(colorScheme);
   const [isOnboardingGateReady, setIsOnboardingGateReady] = useState(false);
+  const [hasNumerals, numeralsError] = useFonts({
+    [Numerals.light]: require('../assets/fonts/CheckpointNumerals-Light.ttf'),
+    [Numerals.medium]: require('../assets/fonts/CheckpointNumerals-Medium.ttf'),
+  });
+  // If the numerals fail to load, the system font still shows every time.
+  const isReady = isOnboardingGateReady && (hasNumerals || Boolean(numeralsError));
   const navigationTheme = {
     ...(colorScheme === 'dark' ? DarkTheme : DefaultTheme),
     colors: {
@@ -69,10 +76,10 @@ function AppNavigation() {
   }, [colors.canvas]);
 
   useEffect(() => {
-    if (isOnboardingGateReady) {
+    if (isReady) {
       void SplashScreen.hideAsync().catch(() => null);
     }
-  }, [isOnboardingGateReady]);
+  }, [isReady]);
 
   useEffect(() => {
     let isMounted = true;
@@ -112,7 +119,7 @@ function AppNavigation() {
     };
   }, [rootSegment, router]);
 
-  if (!isOnboardingGateReady) {
+  if (!isReady) {
     return null;
   }
 
@@ -122,7 +129,7 @@ function AppNavigation() {
         <AppDialogProvider>
           <Stack
             screenOptions={{
-              animation: reduceMotion ? 'none' : 'fade_from_bottom',
+              animation: reduceMotion ? 'none' : 'slide_from_right',
               headerBackButtonMenuEnabled: false,
               headerShown: false,
               contentStyle: {
@@ -140,7 +147,7 @@ function AppNavigation() {
             <Stack.Screen
               name="ringing"
               options={{
-                animation: reduceMotion ? 'none' : 'fade',
+                animation: 'none',
                 gestureEnabled: false,
               }}
             />

@@ -5,7 +5,7 @@ import { Ionicons } from '@expo/vector-icons';
 import type { BottomTabBarProps } from '@react-navigation/bottom-tabs';
 import { Tabs } from 'expo-router';
 import { ReactNode, useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { I18nManager, Pressable, StyleSheet, Text, View } from 'react-native';
+import { I18nManager, useWindowDimensions, Pressable, StyleSheet, Text, View } from 'react-native';
 import Animated, { useAnimatedStyle, useSharedValue, withSpring } from 'react-native-reanimated';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
@@ -58,7 +58,7 @@ export default function TabLayout() {
 
   return (
     <Tabs
-      tabBar={(props) => <PremiumTabBar {...props} />}
+      tabBar={(props) => <DockTabBar {...props} />}
       screenOptions={{
         animation: 'none',
         headerShown: false,
@@ -74,7 +74,7 @@ export default function TabLayout() {
         options={{
           title: 'Today',
           tabBarIcon: ({ color, focused }) => (
-            <Ionicons color={color} name={focused ? 'today' : 'today-outline'} size={20} />
+            <Ionicons color={color} name={focused ? 'time' : 'time-outline'} size={22} />
           ),
         }}
       />
@@ -83,7 +83,7 @@ export default function TabLayout() {
         options={{
           title: 'Checkpoints',
           tabBarIcon: ({ color, focused }) => (
-            <Ionicons color={color} name={focused ? 'alarm' : 'alarm-outline'} size={20} />
+            <Ionicons color={color} name={focused ? 'list' : 'list-outline'} size={22} />
           ),
         }}
       />
@@ -92,7 +92,7 @@ export default function TabLayout() {
         options={{
           title: 'Circles',
           tabBarIcon: ({ color, focused }) => (
-            <Ionicons color={color} name={focused ? 'people' : 'people-outline'} size={20} />
+            <Ionicons color={color} name={focused ? 'people' : 'people-outline'} size={22} />
           ),
         }}
       />
@@ -101,7 +101,7 @@ export default function TabLayout() {
         options={{
           title: 'Settings',
           tabBarIcon: ({ color, focused }) => (
-            <Ionicons color={color} name={focused ? 'settings' : 'settings-outline'} size={20} />
+            <Ionicons color={color} name={focused ? 'options' : 'options-outline'} size={22} />
           ),
         }}
       />
@@ -109,9 +109,10 @@ export default function TabLayout() {
   );
 }
 
-function PremiumTabBar({ state, descriptors, navigation }: BottomTabBarProps) {
+function DockTabBar({ state, descriptors, navigation }: BottomTabBarProps) {
   const colors = getAppColors(useColorScheme());
   const insets = useSafeAreaInsets();
+  const { fontScale } = useWindowDimensions();
   const keyboardVisible = useKeyboardVisible();
   const { reduceMotion } = useMaterialPreferences();
   const [trackWidth, setTrackWidth] = useState(0);
@@ -133,27 +134,22 @@ function PremiumTabBar({ state, descriptors, navigation }: BottomTabBarProps) {
   if (keyboardVisible) return null;
 
   return (
-    <View pointerEvents="box-none" style={[styles.dockPosition, { bottom: Dock.bottom(insets.bottom) }]}>
+    <View key={fontScale} pointerEvents="box-none" style={[styles.dockPosition, { bottom: Dock.bottom(insets.bottom) }]}>
       <GlassSurface material="control" style={styles.dock}>
         <View
           style={styles.dockTrack}
           onLayout={({ nativeEvent }) => setTrackWidth(nativeEvent.layout.width)}>
           {tabWidth > 0 && !reduceMotion ? (
-            <Animated.View
-              pointerEvents="none"
-              style={[
-                styles.dockIndicator,
-                { width: tabWidth, backgroundColor: colors.primarySurface, borderTopColor: colors.glassEdge },
-                indicatorStyle,
-              ]}
-            />
+            <Animated.View pointerEvents="none" style={[styles.dockIndicator, { width: tabWidth }, indicatorStyle]}>
+              <View style={[styles.dockIndex, { backgroundColor: colors.accent }]} />
+            </Animated.View>
           ) : null}
           {state.routes.map((route, index) => {
             const descriptor = descriptors[route.key];
             const options = descriptor.options;
             const focused = state.index === index;
             const label = typeof options.title === 'string' ? options.title : route.name;
-            const color = focused ? colors.primary : colors.muted;
+            const color = focused ? colors.text : colors.muted;
 
             const onPress = () => {
               const event = navigation.emit({
@@ -184,7 +180,8 @@ function PremiumTabBar({ state, descriptors, navigation }: BottomTabBarProps) {
                 label={label}
                 onLongPress={onLongPress}
                 onPress={onPress}
-                highlightColor={focused && (reduceMotion || tabWidth === 0) ? colors.primarySurface : undefined}
+                showIndex={focused && (reduceMotion || tabWidth === 0)}
+                indexColor={colors.accent}
               />
             );
           })}
@@ -198,20 +195,23 @@ function DockTabItem({
   accessibilityLabel,
   color,
   focused,
-  highlightColor,
   icon,
+  indexColor,
   label,
   onLongPress,
   onPress,
+  showIndex,
 }: {
   accessibilityLabel?: string;
   color: string;
   focused: boolean;
-  highlightColor?: string;
   icon: ReactNode;
+  indexColor: string;
   label: string;
   onLongPress: () => void;
   onPress: () => void;
+  /** A still mark for when the moving one is off. */
+  showIndex: boolean;
 }) {
   const { reduceMotion } = useMaterialPreferences();
   const focusScale = useSharedValue(focused ? 1 : 0.94);
@@ -237,10 +237,13 @@ function DockTabItem({
         }
       }}
       style={({ pressed }) => [styles.dockButton, pressed && styles.dockButtonPressed]}>
-      <View style={[styles.dockItemContent, { backgroundColor: highlightColor }]}>
+      <View style={styles.dockItemContent}>
+        {showIndex ? <View style={[styles.dockIndex, styles.dockIndexStill, { backgroundColor: indexColor }]} /> : null}
         <Animated.View style={iconAnimatedStyle}>{icon}</Animated.View>
         <Text
-          maxFontSizeMultiplier={1.3}
+          adjustsFontSizeToFit
+          minimumFontScale={0.8}
+          maxFontSizeMultiplier={1.15}
           numberOfLines={1}
           style={[styles.dockLabel, styles[focused ? 'dockLabelActive' : 'dockLabelInactive'], { color }]}>
           {label}
@@ -255,6 +258,7 @@ const styles = StyleSheet.create({
   dock: {
     width: '100%',
     maxWidth: 560,
+    borderCurve: 'continuous',
     borderRadius: Radius.xl,
     padding: 5,
     height: Dock.height,
@@ -264,12 +268,21 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
   },
   dockIndicator: {
+    alignItems: 'center',
     position: 'absolute',
     start: 0,
-    top: 0,
-    bottom: 0,
-    borderRadius: Radius.pill,
-    borderTopWidth: StyleSheet.hairlineWidth,
+    top: -5,
+  },
+  // The index the dock's hand points at, cut into its top edge like a mark on a bezel.
+  dockIndex: {
+    borderBottomLeftRadius: 1.5,
+    borderBottomRightRadius: 1.5,
+    height: 7,
+    width: 3,
+  },
+  dockIndexStill: {
+    position: 'absolute',
+    top: -5,
   },
   dockButton: {
     alignItems: 'center',
@@ -278,26 +291,25 @@ const styles = StyleSheet.create({
     zIndex: 1,
   },
   dockButtonPressed: {
-    opacity: 0.9,
+    opacity: 0.6,
   },
   dockItemContent: {
     alignItems: 'center',
     gap: 3,
     alignSelf: 'stretch',
-    borderRadius: Radius.pill,
+    borderRadius: Radius.lg,
     flex: 1,
     justifyContent: 'center',
   },
   dockLabel: {
-    fontFamily: Fonts.rounded,
-    fontSize: 10,
-    letterSpacing: 0.1,
+    fontFamily: Fonts.sans,
+    fontSize: 11,
     lineHeight: 13,
   },
   dockLabelActive: {
-    fontWeight: '800',
+    fontWeight: '600',
   },
   dockLabelInactive: {
-    fontWeight: '700',
+    fontWeight: '400',
   },
 });

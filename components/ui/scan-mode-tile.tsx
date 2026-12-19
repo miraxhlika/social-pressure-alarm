@@ -86,7 +86,6 @@ const styles = StyleSheet.create({
   },
   glyph: {
     ...TextPresets.eyebrow,
-    letterSpacing: 0.5,
   },
   copy: {
     gap: Spacing.sm,
