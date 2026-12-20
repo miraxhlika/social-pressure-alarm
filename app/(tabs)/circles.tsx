@@ -38,7 +38,6 @@ import { AppButton } from '@/components/ui/app-button';
 import { AppIconButton } from '@/components/ui/app-icon-button';
 import { AppInput } from '@/components/ui/app-input';
 import { AppScreen } from '@/components/ui/app-screen';
-import { EmptyState } from '@/components/ui/empty-state';
 import { FlowPanel, FlowTopBar } from '@/components/ui/flow-primitives';
 import { GlassMaterial } from '@/components/ui/glass-surface';
 import { LoadingBlock } from '@/components/ui/loading-block';
@@ -65,7 +64,6 @@ import {
 } from '@/constants/theme';
 import { useColorScheme } from '@/hooks/use-color-scheme';
 import { trackAnalyticsEvent } from '@/lib/analytics';
-import { ALARM_RUNTIME_CACHE_MAX_AGE_MS, hydrateAlarmRuntimeForCurrentUser } from '@/lib/alarms';
 import { haptics } from '@/lib/haptics';
 import {
   SOCIAL_CIRCLES_CACHE_MAX_AGE_MS,
@@ -449,6 +447,7 @@ export default function CirclesScreen() {
   // Undefined until known; null when the code no longer works.
   const [invitePreview, setInvitePreview] = useState<CircleInvitePreview | null | undefined>(undefined);
   const [joinedCircle, setJoinedCircle] = useState<SocialCircleSummary | null>(null);
+  const [createdCircleId, setCreatedCircleId] = useState<string | null>(null);
   const [replyingEventId, setReplyingEventId] = useState<string | null>(null);
   const [hasLoadedCircles, setHasLoadedCircles] = useState(false);
   const [isRefreshing, setIsRefreshing] = useState(false);
@@ -468,8 +467,6 @@ export default function CirclesScreen() {
   const cheeringEventIdsRef = useRef<Set<string>>(new Set());
   const [statusFeedback, setStatusFeedback] = useState<string | undefined>(undefined);
   const statusFeedbackTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const [hasFirstClear, setHasFirstClear] = useState(false);
-  const [hasLoadedActivationGate, setHasLoadedActivationGate] = useState(false);
   const { reduceMotion } = useMaterialPreferences();
   const insets = useSafeAreaInsets();
   const { alert } = useAppDialog();
@@ -700,33 +697,7 @@ export default function CirclesScreen() {
 
   useFocusEffect(
     useCallback(() => {
-      let isMounted = true;
-
-      const refreshActivationGate = async () => {
-        try {
-          const store = await hydrateAlarmRuntimeForCurrentUser({
-            maxAgeMs: ALARM_RUNTIME_CACHE_MAX_AGE_MS,
-          });
-          if (isMounted) {
-            setHasFirstClear(store.successHistory.length > 0);
-          }
-        } catch {
-          if (isMounted) {
-            setHasFirstClear(false);
-          }
-        } finally {
-          if (isMounted) {
-            setHasLoadedActivationGate(true);
-          }
-        }
-      };
-
-      void refreshActivationGate();
       void loadCircles();
-
-      return () => {
-        isMounted = false;
-      };
     }, [loadCircles])
   );
 
@@ -792,6 +763,8 @@ export default function CirclesScreen() {
       });
       await loadCircles({ force: true });
       flashStatusFeedback(`Created ${createdCircle.name}`);
+      setJoinedCircle(null);
+      setCreatedCircleId(createdCircle.id);
       closeCircleSheet();
     } catch (error) {
       haptics.error();
@@ -900,10 +873,14 @@ export default function CirclesScreen() {
     haptics.tap();
     const inviteUrl = buildCircleInviteUrl({ code: circle.inviteCode, from: profile?.handle });
     try {
-      await Share.share({
+      const result = await Share.share({
         title: `Join ${circle.name} on Checkpoint Alarm`,
         message: `Join my "${circle.name}" circle on Checkpoint Alarm so we actually follow through:\n${inviteUrl}\n\nInvite code: ${circle.inviteCode}`,
       });
+      // Closing the share sheet without sending keeps the new circle's card.
+      if (result.action !== Share.dismissedAction) {
+        setCreatedCircleId((currentId) => (currentId === circle.id ? null : currentId));
+      }
       await trackAnalyticsEvent('invite_sent', {
         circleId: circle.id,
       });
@@ -1129,7 +1106,6 @@ export default function CirclesScreen() {
   const displayedActivityItems = filteredActivityItems.slice(0, visibleActivityLimit);
   const canLoadOlderActivity =
     filteredActivityItems.length > visibleActivityLimit || hasOlderActivity;
-  // Joining comes before the first clear for anyone invited, and stays open once they are in.
   const mayHaveCircles = Boolean(
     user &&
       (circles.length > 0 ||
@@ -1138,10 +1114,9 @@ export default function CirclesScreen() {
         loadError ||
         (isProfileComplete && !hasLoadedCircles))
   );
-  const needsFirstClear = !hasFirstClear && !invite && !mayHaveCircles;
-  const showTopAddAction = Boolean(
-    configured && !isLoading && hasLoadedActivationGate && !needsFirstClear && user && isProfileComplete
-  );
+  // Looked up, so the card goes away if the circle does.
+  const createdCircle = circles.find((circle) => circle.id === createdCircleId);
+  const showTopAddAction = Boolean(configured && !isLoading && user && isProfileComplete);
 
   return (
     <>
@@ -1171,27 +1146,6 @@ export default function CirclesScreen() {
           layout="list"
           title="Loading circles"
         />
-      ) : !hasLoadedActivationGate ? (
-        <LoadingBlock
-          description="Getting your circles."
-          layout="compact"
-          title="Loading circles"
-        />
-      ) : needsFirstClear ? (
-        <EmptyState
-          actionLabel="Create a checkpoint"
-          description="A circle is a small private group that sees the check-ins you choose to share. Already invited? Join with a code."
-          icon="scan-outline"
-          onAction={() => router.push({ pathname: '/create', params: { returnTo: '/circles' } })}
-          title="Check in once, then invite someone"
-          tone="primary">
-          <AppButton
-            icon="ticket-outline"
-            label="Join with a code"
-            onPress={(event) => openCircleSheet(event, 'join')}
-            variant="secondary"
-          />
-        </EmptyState>
       ) : !user && invite ? (
         <CircleInviteCard
           actionLabel="Sign in to join"
@@ -1268,6 +1222,24 @@ export default function CirclesScreen() {
               <AppButton
                 label="Not now"
                 onPress={() => setJoinedCircle(null)}
+                size="compact"
+                variant="ghost"
+              />
+            </StateCard>
+          ) : null}
+
+          {createdCircle && !joinedCircle ? (
+            <StateCard
+              actionLabel="Share invite"
+              description={`Invite someone you trust to ${createdCircle.name}. They join with your link or code.`}
+              onAction={() => {
+                void handleShareCircle(createdCircle);
+              }}
+              title="Your circle is ready"
+              tone="primary">
+              <AppButton
+                label="Not now"
+                onPress={() => setCreatedCircleId(null)}
                 size="compact"
                 variant="ghost"
               />
