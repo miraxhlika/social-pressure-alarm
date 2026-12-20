@@ -47,6 +47,7 @@ import {
   syncNotificationStrategyAsync,
   syncWeeklyReviewReminderAsync,
 } from '@/lib/notifications';
+import { isRingTestAvailable } from '@/lib/ring-test-access';
 import { clearMyRemoteCheckpointData } from '@/lib/social/alarms';
 import {
   createSuggestedDisplayName,
@@ -984,6 +985,19 @@ export default function AccountScreen() {
       <Text style={[styles.localFooter, { color: colors.textSoft }]}>
         Stays on this device unless you turn on sync.
       </Text>
+
+      {isRingTestAvailable ? (
+        <>
+          <SettingsSectionLabel>Test build</SettingsSectionLabel>
+          <GlassSurface style={styles.settingsList}>
+            <SettingsRow
+              subtitle="Check that a real alarm rings"
+              title="Ring test"
+              onPress={() => router.push('/ring-test')}
+            />
+          </GlassSurface>
+        </>
+      ) : null}
     </AppScreen>
   );
 }

@@ -27,7 +27,8 @@
       },
       "infoPlist": {
         "ITSAppUsesNonExemptEncryption": false,
-        "NSSupportsLiveActivities": true
+        "NSSupportsLiveActivities": true,
+        "NSAlarmKitUsageDescription": "Checkpoint Alarm sets alarms that ring at your checkpoint times, even when your iPhone is on silent."
       }
     },
     "android": {

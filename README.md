@@ -73,6 +73,21 @@ npm run ios:dev
 
 EAS builds register the extension's bundle id and provisioning profile automatically. Run `eas build -p ios` interactively once so EAS can create credentials for the new `.liveactivity` target.
 
+## Ring test (iOS 26+)
+
+Checkpoints still use notifications. The ring test checks whether Apple's alarm system, AlarmKit, is dependable enough to replace them.
+
+```bash
+npm run ios:ring-test -- --device
+```
+
+This installs a release build with a **Ring test** row at the bottom of Settings. Development builds have it too, and store builds leave it out. Pick the situation you are testing, then the alarm rings after the delay and again a minute after Stop. Results stay on the phone until you clear them.
+
+- `modules/checkpoint-alarm/` is a local Expo module that asks for alarm access and sets, lists and cancels alarms. `StopRingIntent` runs when Stop is tapped, also with the app closed, and sets the second ring.
+- In the simulator the first ring works, but Stop doesn't run `StopRingIntent`: iOS rejects intents from an app without a signing team, and simulator builds have none. Re-sign the built `.app` with a development certificate, or use a real iPhone.
+- `lib/checkpoint-alarm.ts` is the JS bridge. It reports `unsupported` on Android, on web, in Expo Go and below iOS 26.
+- `lib/ring-test-plan.ts` turns the native ring log into results. iOS doesn't tell a closed app when an alarm starts ringing, so each result shows how long after the due time Stop was tapped.
+
 ## iOS Home Screen & Lock Screen widgets
 
 The same widget extension also ships the WidgetKit widgets, so there is still only one extension target to sign:

@@ -197,6 +197,12 @@ function AppNavigation() {
               }}
             />
             <Stack.Screen
+              name="ring-test"
+              options={{
+                animation: reduceMotion ? 'none' : 'slide_from_right',
+              }}
+            />
+            <Stack.Screen
               name="sync"
               options={{
                 animation: reduceMotion ? 'none' : 'slide_from_right',
