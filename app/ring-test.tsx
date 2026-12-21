@@ -1,3 +1,4 @@
+import * as Clipboard from 'expo-clipboard';
 import { Redirect } from 'expo-router';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Linking, Pressable, Share, StyleSheet, Text, View } from 'react-native';
@@ -19,6 +20,7 @@ import {
   scheduleSystemAlarm,
 } from '@/lib/checkpoint-alarm';
 import { haptics } from '@/lib/haptics';
+import { ensureNotificationPermissionsAsync } from '@/lib/notifications';
 import { isRingTestAvailable } from '@/lib/ring-test-access';
 import {
   RING_TEST_DELAYS,
@@ -32,6 +34,8 @@ import {
   type Ring,
   type RingTest,
 } from '@/lib/ring-test-plan';
+import { RING_PUSH_DELAY_SECONDS } from '@/lib/ring-push-plan';
+import { getExpoPushToken } from '@/lib/social/push';
 
 const REFRESH_MS = 1000;
 
@@ -63,6 +67,7 @@ function RingTestScreen() {
   const [delayId, setDelayId] = useState<string>(RING_TEST_DELAYS[0].id);
   const [isWorking, setIsWorking] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [pushCode, setPushCode] = useState<string | null>(null);
   const delay = useMemo(() => RING_TEST_DELAYS.find((option) => option.id === delayId) ?? RING_TEST_DELAYS[0], [delayId]);
 
   // The log and the alarms change outside JavaScript, so read them again every second.
@@ -98,6 +103,20 @@ function RingTestScreen() {
       });
     });
 
+  const handleCopyPushCode = () =>
+    run(async () => {
+      if ((await requestSystemAlarmAccess()) !== 'granted') {
+        return;
+      }
+      if (!(await ensureNotificationPermissionsAsync())) {
+        throw new Error('Allow notifications for Checkpoint Alarm in iOS Settings, then try again.');
+      }
+      const code = await getExpoPushToken();
+      await Clipboard.setStringAsync(code);
+      haptics.success();
+      setPushCode(code);
+    });
+
   return (
     <AppScreen contentStyle={styles.content}>
       <FlowTopBar leftAccessibilityLabel="Go back" leftIcon="chevron-back" onLeftPress={goBack} title="Ring test" />
@@ -127,6 +146,26 @@ function RingTestScreen() {
           />
           <ChoiceRow label="Ring in" onChange={setDelayId} options={RING_TEST_DELAYS} value={delayId} />
           <AppButton disabled={isWorking} label={`Ring in ${delay.label}`} onPress={handleStart} />
+
+          <View style={[styles.push, { borderTopColor: colors.line }]}>
+            <Text accessibilityRole="header" style={[styles.label, { color: colors.text }]}>
+              Ring by push
+            </Text>
+            <Text style={[styles.body, { color: colors.textSoft }]}>
+              {`Checks that a message from a server can ring this phone while it’s locked. Copy this phone’s push code, run the command below on your Mac, then lock the phone. It rings ${RING_PUSH_DELAY_SECONDS} seconds after the push arrives.`}
+            </Text>
+            <AppButton
+              disabled={isWorking}
+              label={pushCode ? 'Copied. Copy again' : 'Copy push code'}
+              onPress={handleCopyPushCode}
+              variant="secondary"
+            />
+            {pushCode ? (
+              <Text selectable style={[styles.command, { color: colors.text }]}>
+                {`npm run ring-push -- '${pushCode}'`}
+              </Text>
+            ) : null}
+          </View>
         </View>
       )}
 
@@ -250,6 +289,8 @@ const styles = StyleSheet.create({
     paddingTop: Spacing.xs,
   },
   section: { gap: Spacing.xl },
+  push: { borderTopWidth: StyleSheet.hairlineWidth, gap: Spacing.md, paddingTop: Spacing.xl },
+  command: { ...TabularType, fontSize: 13, lineHeight: 19 },
   body: { ...TextPresets.body, fontSize: 17, lineHeight: 24 },
   heading: { ...TextPresets.title, fontSize: 22, lineHeight: 28, marginBottom: Spacing.md },
   label: { ...TextPresets.label, fontSize: 17, lineHeight: 23 },

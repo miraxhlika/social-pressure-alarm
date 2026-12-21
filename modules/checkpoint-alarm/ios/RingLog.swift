@@ -1,23 +1,36 @@
+// Shared with targets/checkpoint-ring-push, which keeps an identical copy.
+// lib/ring-test-plan.test.ts checks they match.
+
 import Foundation
 
 /// What happened to each alarm, oldest first. Written natively because the Stop
-/// button runs while the app is closed, before JavaScript has started. The keys
-/// match `RingEvent` in lib/ring-test-plan.ts.
+/// button and the push extension run before JavaScript has started. Kept in the
+/// App Group so the app and the push extension share one log. The keys match
+/// `RingEvent` in lib/ring-test-plan.ts.
 enum RingLog {
   enum Kind: String {
     case scheduled
     case stopped
     case cancelled
-    /// The repeat could not be set after Stop. `detail` says why.
+    /// An alarm could not be set. `detail` says why.
     case failed
   }
 
+  /// Matches `ios.entitlements` in app.json.
+  private static let appGroup = "group.com.miraxhlika.socialpressurealarm"
   private static let key = "checkpoint.ringLog"
   private static let maximumEvents = 400
   private static let lock = NSLock()
 
+  /// Falls back to the app's own storage if the App Group can't be opened.
+  private static var store: UserDefaults {
+    UserDefaults(suiteName: appGroup) ?? .standard
+  }
+
   static var events: [[String: Any]] {
-    UserDefaults.standard.array(forKey: key) as? [[String: Any]] ?? []
+    lock.lock()
+    defer { lock.unlock() }
+    return readEvents()
   }
 
   static func add(
@@ -38,12 +51,28 @@ enum RingLog {
 
     lock.lock()
     defer { lock.unlock() }
-    UserDefaults.standard.set(Array((events + [event]).suffix(maximumEvents)), forKey: key)
+    store.set(Array((readEvents() + [event]).suffix(maximumEvents)), forKey: key)
+    // The older events are in the App Group now.
+    if store != UserDefaults.standard {
+      UserDefaults.standard.removeObject(forKey: key)
+    }
   }
 
   static func clear() {
     lock.lock()
     defer { lock.unlock() }
+    store.removeObject(forKey: key)
     UserDefaults.standard.removeObject(forKey: key)
+  }
+
+  /// Before the log moved to the App Group it lived in the app's own storage.
+  /// They are read from there, oldest first, until the next event moves them.
+  private static func readEvents() -> [[String: Any]] {
+    let shared = store.array(forKey: key) as? [[String: Any]] ?? []
+    guard store != UserDefaults.standard else {
+      return shared
+    }
+    let older = UserDefaults.standard.array(forKey: key) as? [[String: Any]] ?? []
+    return older + shared
   }
 }
