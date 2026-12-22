@@ -1,3 +1,6 @@
+// Shared with targets/checkpoint-ring-push, which keeps an identical copy.
+// lib/ring-test-plan.test.ts checks they match.
+
 import AppIntents
 import Foundation
 

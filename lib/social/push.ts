@@ -33,7 +33,8 @@ function getExpoProjectId() {
   return (Constants as ExpoConstantsWithEasConfig).easConfig?.projectId;
 }
 
-async function getExpoPushToken() {
+/** Also used by the ring test, to send this phone a push from a Mac. */
+export async function getExpoPushToken() {
   const projectId = getExpoProjectId();
 
   const tokenResult = await Notifications.getExpoPushTokenAsync(

@@ -41,7 +41,7 @@ export type RingStatus =
   | { kind: 'cancelled' }
   /** Due, but iOS no longer holds it and nobody tapped Stop. */
   | { kind: 'unconfirmed' }
-  /** First ring stopped, but no second alarm was set. */
+  /** iOS refused the alarm: the first, or the second after Stop. */
   | { kind: 'not-set'; reason?: string };
 
 export type Ring = {
@@ -150,14 +150,34 @@ export function buildRingTests(
     return undefined;
   };
 
+  const scheduledIds = new Set(events.filter((event) => event.kind === 'scheduled').map((event) => event.alarmId));
+
   return events
-    .filter((event) => event.kind === 'scheduled' && !event.originId)
-    .map((event) => ({
-      id: event.alarmId,
-      situation: event.detail ?? 'No situation',
-      first: buildRing(event),
-      second: buildSecondRing(event.alarmId),
-    }))
+    .flatMap((event): RingTest[] => {
+      if (event.kind === 'scheduled' && !event.originId) {
+        return [
+          {
+            id: event.alarmId,
+            situation: event.detail ?? 'No situation',
+            first: buildRing(event),
+            second: buildSecondRing(event.alarmId),
+          },
+        ];
+      }
+
+      // A failure for an alarm that was never set: the first ring itself, as when a push can't set one.
+      if (event.kind === 'failed' && !scheduledIds.has(event.alarmId)) {
+        return [
+          {
+            id: event.alarmId,
+            situation: 'No alarm set',
+            first: { alarmId: event.alarmId, status: { kind: 'not-set', reason: event.detail } },
+          },
+        ];
+      }
+
+      return [];
+    })
     .reverse();
 }
 
