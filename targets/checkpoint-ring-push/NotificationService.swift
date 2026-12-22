@@ -85,15 +85,11 @@ final class NotificationService: UNNotificationServiceExtension {
     let firesAt = now.addingTimeInterval(ringPush.ringInSeconds)
     let situation = ringPush.describeArrival(at: now)
 
-    // Only the app can show the access prompt, so never ask from here.
-    guard AlarmManager.shared.authorizationState == .authorized else {
-      RingLog.add(
-        .failed,
-        alarmId: AlarmController.describe(UUID()),
-        detail: "\(situation). Alarms aren't allowed for the app"
-      )
-      return "Couldn't set the alarm. Allow alarms in the app first."
-    }
+    // On a phone the extension doesn't read the app's access as granted, even
+    // when the app has it. So always try, and let iOS decide. The access it
+    // read is saved with any failure. Never ask from here: only the app can
+    // show the prompt.
+    let access = AlarmController.describe(AlarmManager.shared.authorizationState)
 
     do {
       try await AlarmController.schedule(
@@ -105,8 +101,12 @@ final class NotificationService: UNNotificationServiceExtension {
       )
       return "Rings at \(firesAt.formatted(date: .omitted, time: .standard))."
     } catch {
-      RingLog.add(.failed, alarmId: AlarmController.describe(UUID()), detail: "\(situation). \(error)")
-      return "Couldn't set the alarm: \(error.localizedDescription)"
+      RingLog.add(
+        .failed,
+        alarmId: AlarmController.describe(UUID()),
+        detail: "\(situation). Access read as \(access). \(error)"
+      )
+      return "Couldn't set the alarm (access read as \(access)): \(error.localizedDescription)"
     }
   }
 }
