@@ -188,6 +188,12 @@ export default function OnboardingScreen() {
     activeStepRef.current = activeStep;
   }, [activeStep]);
 
+  useEffect(() => {
+    if (isOnboardingReady) {
+      void trackAnalyticsEvent('setup_step_viewed', { step: activeStep });
+    }
+  }, [activeStep, isOnboardingReady]);
+
   useEffect(() => clearProgrammaticScrollTarget, [clearProgrammaticScrollTarget]);
 
   useEffect(() => {
@@ -679,7 +685,10 @@ function PermissionsStep({
           </View>
           <View style={styles.rowCopy}>
             <Text style={styles.rowTitle}>Saved on this device</Text>
-            <Text style={styles.rowDescription}>Your data stays on your device. You can sync later if you choose.</Text>
+            <Text style={styles.rowDescription}>
+              Your checkpoints stay on your device. You can sync later if you choose. We only collect anonymous
+              usage and crash reports, and you can turn that off in Settings.
+            </Text>
           </View>
         </View>
       </View>

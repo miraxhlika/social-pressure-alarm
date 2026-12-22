@@ -366,7 +366,6 @@ export default function MissedScreen() {
       }
 
       await trackAnalyticsEvent('miss_recovery_action', {
-        checkpointId: state.alarm.id,
         useCaseType: state.alarm.useCaseType,
         repeatSchedule: state.alarm.repeatSchedule,
         gracePeriodSeconds: state.alarm.gracePeriodSeconds,
@@ -454,7 +453,6 @@ export default function MissedScreen() {
       haptics.success();
       setGracePhase('spent');
       void trackAnalyticsEvent('miss_recovery_action', {
-        checkpointId: alarm.id,
         useCaseType: alarm.useCaseType,
         repeatSchedule: alarm.repeatSchedule,
         gracePeriodSeconds: alarm.gracePeriodSeconds,

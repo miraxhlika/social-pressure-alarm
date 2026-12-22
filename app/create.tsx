@@ -173,6 +173,7 @@ const REPEAT_OPTIONS: { value: RepeatSchedule; label: string; help: string }[] =
 
 // Starting point the first time someone switches to custom days.
 const DEFAULT_CUSTOM_REPEAT_DAYS: RepeatWeekday[] = [1, 3, 5];
+const SETUP_STEP_BY_CREATE_STEP = { 0: 'routine', 1: 'schedule', 2: 'proof_code' } as const;
 const WEEKDAY_TOGGLE_LETTERS: Record<RepeatWeekday, string> = { 0: 'S', 1: 'M', 2: 'T', 3: 'W', 4: 'T', 5: 'F', 6: 'S' };
 const WEEKDAY_FULL_NAMES: Record<RepeatWeekday, string> = {
   0: 'Sunday',
@@ -1421,7 +1422,6 @@ export default function CreateAlarmScreen() {
           });
         }
         await trackAnalyticsEvent('recurring_checkpoint_saved', {
-          checkpointId: nextAlarm.id,
           useCaseType,
           repeatSchedule,
           gracePeriodSeconds: gracePeriod,
@@ -1522,6 +1522,14 @@ export default function CreateAlarmScreen() {
   ]);
 
   const hasStartStep = isOnboardingConversion || isFirstCheckpoint;
+  const isSettingUp = hasStartStep && !isEditMode;
+
+  useEffect(() => {
+    if (isSettingUp) {
+      void trackAnalyticsEvent('setup_step_viewed', { step: SETUP_STEP_BY_CREATE_STEP[activeStep] });
+    }
+  }, [activeStep, isSettingUp]);
+
   const totalSteps = hasStartStep ? (isScanCompletion ? 3 : 2) : isScanCompletion ? 2 : 1;
   const currentStepNumber = hasStartStep
     ? Math.min(activeStep + 1, totalSteps)

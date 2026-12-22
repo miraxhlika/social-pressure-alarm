@@ -776,9 +776,7 @@ export default function CirclesScreen() {
 
   const joinCircle = async (code: string) => {
     const joined = await joinSocialCircleWithInviteCode(code);
-    await trackAnalyticsEvent('invite_accepted', {
-      circleId: joined.id,
-    });
+    await trackAnalyticsEvent('invite_accepted', {});
     haptics.success();
     setCircles((currentCircles) =>
       [...currentCircles.filter((circle) => circle.id !== joined.id), joined].sort((left, right) =>
@@ -881,9 +879,7 @@ export default function CirclesScreen() {
       if (result.action !== Share.dismissedAction) {
         setCreatedCircleId((currentId) => (currentId === circle.id ? null : currentId));
       }
-      await trackAnalyticsEvent('invite_sent', {
-        circleId: circle.id,
-      });
+      await trackAnalyticsEvent('invite_sent', {});
     } catch (error) {
       void alert({
         title: 'Couldn’t share the invite',

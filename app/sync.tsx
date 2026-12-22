@@ -1,4 +1,5 @@
 import { useLocalSearchParams, useRouter } from 'expo-router';
+import { useEffect } from 'react';
 import { Platform, StyleSheet, Text, View } from 'react-native';
 
 import { AppButton } from '@/components/ui/app-button';
@@ -8,6 +9,7 @@ import { FlowTopBar } from '@/components/ui/flow-primitives';
 import { Spacing, TextPresets, getAppColors, Gutter } from '@/constants/theme';
 import { useColorScheme } from '@/hooks/use-color-scheme';
 import { hydrateAlarmRuntimeForCurrentUser } from '@/lib/alarms';
+import { trackAnalyticsEvent } from '@/lib/analytics';
 import { writeScopedStorageValue } from '@/lib/storage';
 import { useAppDialog } from '@/providers/app-dialog-provider';
 import { useSocialSession } from '@/providers/social-session-provider';
@@ -28,6 +30,12 @@ export default function SyncScreen() {
     params.next === 'first-checkpoint'
       ? ({ pathname: '/create', params: { onboardingMode: 'convert_demo' } } as const)
       : ('/circles' as const);
+
+  useEffect(() => {
+    if (params.next === 'first-checkpoint') {
+      void trackAnalyticsEvent('setup_step_viewed', { step: 'account' });
+    }
+  }, [params.next]);
 
   const handleEnableSync = async (provider: 'apple' | 'google') => {
     if (!configured) {

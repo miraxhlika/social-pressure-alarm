@@ -787,7 +787,6 @@ export default function TodayScreen() {
 
       if (alarm) {
         void trackAnalyticsEvent('miss_recovery_action', {
-          checkpointId: alarm.id,
           useCaseType: alarm.useCaseType,
           repeatSchedule: alarm.repeatSchedule,
           gracePeriodSeconds: alarm.gracePeriodSeconds,

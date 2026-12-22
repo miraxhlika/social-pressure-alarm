@@ -923,7 +923,6 @@ export default function RingingScreen() {
         }
 
         if (!alarm.isPracticeRun) await trackAnalyticsEvent('checkpoint_cleared', {
-          checkpointId: alarm.id,
           useCaseType: alarm.useCaseType,
           repeatSchedule: alarm.repeatSchedule,
           gracePeriodSeconds: alarm.gracePeriodSeconds,
@@ -934,7 +933,6 @@ export default function RingingScreen() {
 
         if (alarm.isPracticeRun) {
           await trackAnalyticsEvent('demo_checkpoint_cleared', {
-            checkpointId: alarm.id,
             useCaseType: alarm.useCaseType,
             timeToClearSeconds: successEntry?.timeToScanSeconds,
           });
@@ -1048,7 +1046,6 @@ export default function RingingScreen() {
       const until = await scheduleCheckpointSnoozeAsync(alarm, snoozeMinutes * 60, deadline);
       await recordAlarmSnooze(alarm, until);
       await trackAnalyticsEvent('checkpoint_snoozed', {
-        checkpointId: alarm.id,
         useCaseType: alarm.useCaseType,
         completionMethod: alarm.completionMethod,
         snoozeMinutes,
@@ -1087,7 +1084,6 @@ export default function RingingScreen() {
       void endCheckpointActivity(alarm.id);
       const store = await readAlarmStore();
       if (!alarm.isPracticeRun) await trackAnalyticsEvent('checkpoint_missed', {
-        checkpointId: alarm.id,
         useCaseType: alarm.useCaseType,
         repeatSchedule: alarm.repeatSchedule,
         gracePeriodSeconds: alarm.gracePeriodSeconds,
@@ -1096,7 +1092,6 @@ export default function RingingScreen() {
 
       if (!alarm.isPracticeRun && store.failureHistory.length === 1) {
         await trackAnalyticsEvent('first_miss', {
-          checkpointId: alarm.id,
           useCaseType: alarm.useCaseType,
           repeatSchedule: alarm.repeatSchedule,
           gracePeriodSeconds: alarm.gracePeriodSeconds,
