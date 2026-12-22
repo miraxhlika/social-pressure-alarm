@@ -21,6 +21,8 @@ import { disclosureTiming } from '@/constants/motion';
 import { Fonts, Radius, Spacing, TextPresets, getAppColors, Gutter } from '@/constants/theme';
 import { useColorScheme } from '@/hooks/use-color-scheme';
 import { readAlarmStore, readLocalAlarmStore, resetAlarmStore } from '@/lib/alarms';
+import { readUsageSharingPreference, saveUsageSharingPreference } from '@/lib/analytics';
+import { syncCrashReports } from '@/lib/crash-reports';
 import { clearDayOffRecords } from '@/lib/day-off';
 import {
   ExactAlarmAccessState,
@@ -223,6 +225,7 @@ export default function AccountScreen() {
   const [liveActivityAvailability, setLiveActivityAvailability] =
     useState<LiveActivityAvailability>('unsupported');
   const [liveActivitiesEnabled, setLiveActivitiesEnabled] = useState(true);
+  const [sharesUsage, setSharesUsage] = useState(true);
   const [reminderPreferences, setReminderPreferences] = useState(DEFAULT_NOTIFICATION_PREFERENCES);
   // What is actually persisted, so the form can tell the user when a change still needs saving.
   const [savedReminderPreferences, setSavedReminderPreferences] = useState(DEFAULT_NOTIFICATION_PREFERENCES);
@@ -289,11 +292,12 @@ export default function AccountScreen() {
     setIsReminderPreferencesLoading(true);
 
     try {
-      const [storedPreferences, permissionState, exactAlarmState, liveActivityPreference] = await Promise.all([
+      const [storedPreferences, permissionState, exactAlarmState, liveActivityPreference, usagePreference] = await Promise.all([
         readNotificationPreferences(),
         getNotificationPermissionState(),
         getExactAlarmAccessState(),
         readLiveActivityPreference(),
+        readUsageSharingPreference(),
       ]);
 
       setReminderPreferences(storedPreferences);
@@ -303,6 +307,7 @@ export default function AccountScreen() {
       // Re-read on every return to the app so an iOS Settings change shows up.
       setLiveActivityAvailability(getLiveActivityAvailability());
       setLiveActivitiesEnabled(liveActivityPreference);
+      setSharesUsage(usagePreference);
       setReminderFeedback(null);
     } finally {
       setIsReminderPreferencesLoading(false);
@@ -440,6 +445,18 @@ export default function AccountScreen() {
       }
     } catch {
       setLiveActivitiesEnabled(!enabled);
+      haptics.error();
+    }
+  };
+
+  const handleToggleUsageSharing = async (enabled: boolean) => {
+    setSharesUsage(enabled);
+
+    try {
+      await saveUsageSharingPreference(enabled);
+      await syncCrashReports();
+    } catch {
+      setSharesUsage(!enabled);
       haptics.error();
     }
   };
@@ -662,7 +679,7 @@ export default function AccountScreen() {
                 <LoadingBlock description="Checking your profile." layout="compact" title="Loading account" />
               ) : !configured || !user ? (
                 <SettingsPanelHeader
-                  title="Your data stays on your device"
+                  title="Your checkpoints stay on your device"
                   description="Sync and circles are optional."
                 />
               ) : isProfileLoading && !profile ? (
@@ -963,6 +980,17 @@ export default function AccountScreen() {
 
       <SettingsSectionLabel>Your data</SettingsSectionLabel>
       <GlassSurface style={styles.settingsList}>
+        <View style={styles.settingsSwitchSlot}>
+          <PreferenceSwitch
+            description="Anonymous counts and crash reports that show us what to fix. Never names, notes or codes."
+            isFirst
+            label="Share usage"
+            onValueChange={(value) => {
+              void handleToggleUsageSharing(value);
+            }}
+            value={sharesUsage}
+          />
+        </View>
         <SettingsRow
           hidesSubtitle
           subtitle="Save or transfer your data"
@@ -983,7 +1011,7 @@ export default function AccountScreen() {
         <FeedbackMessage colors={dataFeedbackColors} message={dataFeedback.message} />
       ) : null}
       <Text style={[styles.localFooter, { color: colors.textSoft }]}>
-        Stays on this device unless you turn on sync.
+        Checkpoints stay on this device unless you turn on sync.
       </Text>
 
       {isRingTestAvailable ? (
@@ -1226,6 +1254,10 @@ const styles = StyleSheet.create({
   settingsValueStacked: {
     maxWidth: undefined,
     textAlign: 'left',
+  },
+  settingsSwitchSlot: {
+    paddingHorizontal: Spacing.lg,
+    paddingVertical: Spacing.md,
   },
   settingsDetailSlot: {
     paddingBottom: Spacing.lg,

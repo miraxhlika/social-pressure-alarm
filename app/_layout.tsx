@@ -17,11 +17,13 @@ import { useColorScheme } from '@/hooks/use-color-scheme';
 import { useSocialRuntime } from '@/hooks/use-social-runtime';
 import { readLocalAlarmStore } from '@/lib/alarms';
 import { markOnboardingCompleted, readOnboardingState } from '@/lib/onboarding';
+import { syncCrashReports } from '@/lib/crash-reports';
 import { readCircleInviteUrl } from '@/lib/social/invite-link';
 import { savePendingCircleInvite } from '@/lib/social/pending-invite';
 import { AppDialogProvider } from '@/providers/app-dialog-provider';
 import { SocialSessionProvider } from '@/providers/social-session-provider';
 
+void syncCrashReports();
 void SplashScreen.preventAutoHideAsync().catch(() => null);
 SplashScreen.setOptions({ duration: splashDialFadeDuration, fade: true });
 

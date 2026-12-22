@@ -269,7 +269,6 @@ export function useAlarmRuntime() {
             const until = await scheduleCheckpointSnoozeAsync(alarm, snoozeMinutes * 60, deadline);
             await recordAlarmSnooze(alarm, until);
             await trackAnalyticsEvent('checkpoint_snoozed', {
-              checkpointId: alarm.id,
               useCaseType: alarm.useCaseType,
               completionMethod: alarm.completionMethod,
               snoozeMinutes,
@@ -321,7 +320,6 @@ export function useAlarmRuntime() {
 
         if (clear) {
           await trackAnalyticsEvent('checkpoint_cleared', {
-            checkpointId: alarmId,
             useCaseType: openRun?.useCaseType,
             repeatSchedule: openRun?.repeatSchedule,
             gracePeriodSeconds: openRun?.gracePeriodSeconds,

@@ -98,7 +98,8 @@
       ],
       "@bacons/apple-targets",
       "./plugins/with-min-pod-deployment-target",
-      "expo-asset"
+      "expo-asset",
+      "./plugins/with-sentry-crash-reports"
     ],
     "experiments": {
       "typedRoutes": true,

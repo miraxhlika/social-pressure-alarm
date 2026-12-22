@@ -205,7 +205,6 @@ export default function AlarmsScreen() {
     setOpenSwipeAlarmId(null);
     if (alarm.lastOutcome === 'missed') {
       void trackAnalyticsEvent('miss_recovery_action', {
-        checkpointId: alarm.id,
         useCaseType: alarm.useCaseType,
         repeatSchedule: alarm.repeatSchedule,
         gracePeriodSeconds: alarm.gracePeriodSeconds,
@@ -256,7 +255,6 @@ export default function AlarmsScreen() {
       await rescheduleAlarm(alarm, { scheduledFor: next.toISOString() });
       if (alarm.lastOutcome === 'missed') {
         await trackAnalyticsEvent('miss_recovery_action', {
-          checkpointId: alarm.id,
           useCaseType: alarm.useCaseType,
           repeatSchedule: alarm.repeatSchedule,
           gracePeriodSeconds: alarm.gracePeriodSeconds,

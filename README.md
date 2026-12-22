@@ -71,7 +71,38 @@ npx expo prebuild --platform ios --clean
 npm run ios:dev
 ```
 
+EAS installs packages with npm 10, which is stricter about `package-lock.json` than npm 11. After changing dependencies, run `npx npm@10 install` so the EAS build doesn't fail at "Install dependencies".
+
 EAS builds register the extension's bundle id and provisioning profile automatically. Run `eas build -p ios` interactively once so EAS can create credentials for the new `.liveactivity` target.
+
+## Usage events
+
+The app sends anonymous usage events to the `usage_events` table, mainly to see where people leave setup. **Share usage** in Settings turns this off, which also deletes the phone's random id and anything still waiting to be sent.
+
+- `lib/analytics-plan.ts` lists every event and the only fields it may carry. Names, notes, places, codes and ids of checkpoints, circles or accounts are never part of an event. A medication checkpoint is reported as `not_reported`.
+- `lib/analytics.ts` keeps events on the phone and sends them about two seconds later, and again whenever the app opens or goes to the background.
+- `supabase/migrations/20261222120000_usage_events.sql` adds the table, the `record_usage_events` function the app calls, and the `setup_funnel` view. Until it is applied, phones keep their latest 250 events and try again later.
+- `supabase/migrations/20261223090000_usage_events_retention.sql` schedules a daily job that deletes events six months after they arrive. `setup_funnel` therefore covers the last six months.
+- Open `setup_funnel` in the Supabase dashboard to see, per app version, how many people reached each setup step and how many stopped there. The app itself can't read any of this.
+- Development builds only log events. Start Metro with `EXPO_PUBLIC_SEND_USAGE=1` to send them.
+
+## Crash reports
+
+Crashes go to [Sentry](https://sentry.io), behind the same **Share usage** switch. Without `EXPO_PUBLIC_SENTRY_DSN` nothing is sent, and development builds send nothing unless `EXPO_PUBLIC_SEND_USAGE=1`.
+
+- `lib/crash-reports.ts` starts and stops Sentry, including its native crash handler.
+- `lib/crash-report-plan.ts` limits what a report holds. `cleanCrashReport` removes names, quoted text, links' details and email addresses from JavaScript errors. iOS sends native crashes without passing through it, so `CRASH_REPORT_OPTIONS` turns off the trail of taps, screens and web addresses, and memory contents. They do carry two random ids Sentry makes for the installed app.
+- `metro.config.js` marks each bundle so Sentry can turn a crash into file names and line numbers.
+
+To turn it on:
+
+1. Create a React Native project in Sentry. Under its security and privacy settings, also turn on **Prevent Storing of IP Addresses**.
+2. Add `EXPO_PUBLIC_SENTRY_DSN` to `.env` for local builds, and to the `preview` and `production` environments in EAS.
+3. For readable crash reports from EAS builds, add `SENTRY_ORG`, `SENTRY_PROJECT` and a secret `SENTRY_AUTH_TOKEN` to the same EAS environments. Never commit the token.
+
+Until all three are set, `plugins/with-sentry-crash-reports.js` leaves the upload out, so builds work but crashes show no line numbers. Don't set `SENTRY_ALLOW_FAILURE`: a failed upload then produces an app without its JavaScript, which crashes at launch.
+
+Sentry has native code, so recreate the native project once before the next local build: `npx expo prebuild --platform ios --clean`.
 
 ## Ring test (iOS 26+)
 
