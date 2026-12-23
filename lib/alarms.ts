@@ -1734,6 +1734,11 @@ export async function hydrateAlarmRuntimeForCurrentUser(options: HydrateAlarmRun
   }
 }
 
+/** Resolves once no load is running that could still write checkpoints to this phone. */
+export async function waitForAlarmHydration() {
+  await hydrateAlarmRuntimeRequest?.promise.catch(() => null);
+}
+
 export async function readLocalAlarmStore(): Promise<AlarmStore> {
   const localState = await readLocalAlarmState();
   return localState.store;

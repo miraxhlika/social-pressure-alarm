@@ -51,6 +51,28 @@ Before testing sign-in, configure both providers in the hosted Supabase project:
 - Apple auth uses native iOS authentication and exchanges the Apple identity token with Supabase.
 - Apple only shares name information on the first successful authorization, so test first-run profile hydration on a fresh Apple sign-in.
 
+## Deleting an account
+
+**Delete account** in Settings removes the account, everything that belongs to it, and the Sign in with Apple link. It also clears this phone, including checkpoints from before signing in.
+
+- `supabase/migrations/20261224090000_account_deletion.sql` hands each circle to whoever joined first when its owner's account is deleted, in the same transaction. This also covers deleting a user from the Supabase dashboard. Every other table follows the account by foreign key, so a new table with personal data needs `references auth.users (id) on delete cascade`.
+- `supabase/functions/delete-account/` ends the Apple link, then deletes the account. If Apple fails, nothing is deleted, and the app offers to go ahead without it.
+- Apple only ends a link with a fresh code, so people who use Apple confirm with Apple once more.
+
+To turn it on, apply the migration first, because without it a deleted owner takes the circle with them. Then create a Sign in with Apple key in the [Apple Developer portal](https://developer.apple.com/account/resources/authkeys/list) for `com.miraxhlika.socialpressurealarm`, or use the one from the Supabase Apple provider. Set these function secrets in the Supabase dashboard, and never commit the key:
+
+- `APPLE_TEAM_ID`
+- `APPLE_KEY_ID`
+- `APPLE_PRIVATE_KEY`: the contents of the `.p8` file
+
+Then deploy the function:
+
+```bash
+npx supabase functions deploy delete-account
+```
+
+Release an app version with **Delete account** only after the function is deployed.
+
 ## iOS Live Activities
 
 While a checkpoint is ringing, or within 15 minutes of ringing while the app is open, iOS 16.2+ shows its countdown on the Lock Screen and in the Dynamic Island. The countdown ticks natively in SwiftUI (`Text(timerInterval:)`), so the app does no background work.

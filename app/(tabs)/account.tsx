@@ -50,7 +50,9 @@ import {
   syncWeeklyReviewReminderAsync,
 } from '@/lib/notifications';
 import { isRingTestAvailable } from '@/lib/ring-test-access';
+import { usesAppleSignIn } from '@/lib/social/account-deletion-plan';
 import { clearMyRemoteCheckpointData } from '@/lib/social/alarms';
+import { deleteMyAccount } from '@/lib/social/delete-account';
 import {
   createSuggestedDisplayName,
   createSuggestedHandle,
@@ -196,7 +198,7 @@ function getCameraPermissionLabel(permission: ReturnType<typeof useCameraPermiss
 
 export default function AccountScreen() {
   const router = useRouter();
-  const { confirm } = useAppDialog();
+  const { alert, confirm } = useAppDialog();
   const colors = getAppColors(useColorScheme());
   const {
     configured,
@@ -235,6 +237,7 @@ export default function AccountScreen() {
   const [dataFeedback, setDataFeedback] = useState<FormFeedback | null>(null);
   const [isExportingData, setIsExportingData] = useState(false);
   const [isDeletingData, setIsDeletingData] = useState(false);
+  const [isDeletingAccount, setIsDeletingAccount] = useState(false);
   const [deviceFeedback, setDeviceFeedback] = useState<FormFeedback | null>(null);
   const [activeSettingsPanel, setActiveSettingsPanel] = useState<SettingsPanel>(null);
   const suggestedDisplayName = createSuggestedDisplayName(user);
@@ -596,6 +599,76 @@ export default function AccountScreen() {
     if (shouldDelete) {
       haptics.warning();
       await deleteCheckpointData();
+    }
+  };
+
+  const deleteAccount = async () => {
+    setIsDeletingAccount(true);
+    setDataFeedback(null);
+
+    try {
+      let result = await deleteMyAccount();
+
+      if (result.status === 'apple_failed') {
+        const shouldContinue = await confirm({
+          confirmLabel: 'Delete anyway',
+          description: `${
+            result.wrongAccount
+              ? 'That isn’t the Apple Account you signed in with, so nothing was deleted.'
+              : 'Apple couldn’t confirm it’s you, so nothing was deleted.'
+          } You can delete your account anyway, then remove Checkpoint Alarm from Sign in with Apple in your iPhone’s Settings.`,
+          icon: 'person-remove-outline',
+          title: 'Delete without Apple?',
+          tone: 'danger',
+        });
+
+        if (!shouldContinue) {
+          return;
+        }
+
+        result = await deleteMyAccount({ keepAppleLink: true });
+      }
+
+      if (result.status !== 'deleted') {
+        return;
+      }
+
+      await syncWeeklyReviewReminderAsync(undefined, { requestPermissions: false }).catch(() => null);
+      setActiveSettingsPanel(null);
+      await loadReminderSettings();
+      haptics.success();
+      await alert({
+        description: result.appleLinkKept
+          ? 'Your account and its data are gone. To finish, open Settings on your iPhone, tap your name, then Sign in with Apple, and remove Checkpoint Alarm.'
+          : 'Your account and its data are gone. You can keep using Checkpoint Alarm without one.',
+        icon: 'checkmark-circle-outline',
+        title: 'Account deleted',
+      });
+    } catch (error) {
+      haptics.error();
+      setDataFeedback({
+        tone: 'danger',
+        message: error instanceof Error ? error.message : 'Your account couldn’t be deleted right now.',
+      });
+    } finally {
+      setIsDeletingAccount(false);
+    }
+  };
+
+  const handleDeleteAccount = async () => {
+    const shouldDelete = await confirm({
+      confirmLabel: 'Delete account',
+      description: `This permanently deletes your account, profile, checkpoints and history, here and on our server. Circles you own go to another member. You can’t undo this.${
+        usesAppleSignIn(user) && Platform.OS === 'ios' ? ' Apple will ask you to confirm.' : ''
+      }`,
+      icon: 'person-remove-outline',
+      title: 'Delete your account?',
+      tone: 'danger',
+    });
+
+    if (shouldDelete) {
+      haptics.warning();
+      await deleteAccount();
     }
   };
 
@@ -1000,11 +1073,24 @@ export default function AccountScreen() {
         />
         <SettingsRow
           destructive
-          subtitle="Permanently delete your data"
+          subtitle={user ? 'Checkpoints and history. Your account stays.' : 'Permanently delete your data'}
           title="Delete data"
           value={isDeletingData ? 'Working' : undefined}
           onPress={handleDeleteData}
         />
+        {user ? (
+          <SettingsRow
+            destructive
+            subtitle="Your account and everything in it"
+            title="Delete account"
+            value={isDeletingAccount ? 'Working' : undefined}
+            onPress={() => {
+              if (!isDeletingAccount) {
+                void handleDeleteAccount();
+              }
+            }}
+          />
+        ) : null}
       </GlassSurface>
 
       {dataFeedback && dataFeedbackColors ? (
