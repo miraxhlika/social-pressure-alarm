@@ -1,5 +1,6 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 
+import { getKeysInScopes } from '@/lib/social/account-deletion-plan';
 import { getSocialSession } from '@/lib/social/client';
 
 export const GUEST_STORAGE_SCOPE = 'guest';
@@ -87,4 +88,9 @@ export async function removeScopedStorageValueForScope(baseKey: string, scope: s
     scope,
     storageKey,
   };
+}
+
+/** Removes everything kept for these accounts. Settings of the phone itself stay. */
+export async function clearStorageScopes(scopes: string[]) {
+  await AsyncStorage.multiRemove(getKeysInScopes(await AsyncStorage.getAllKeys(), scopes));
 }
