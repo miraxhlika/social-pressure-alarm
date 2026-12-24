@@ -1,6 +1,7 @@
 import {
   DEFAULT_NOTIFICATION_PREFERENCES,
   NEW_USER_NOTIFICATION_PREFERENCES,
+  getReminderSummary,
   resolveNotificationPreferences,
 } from './notification-preferences-plan.ts';
 
@@ -90,4 +91,24 @@ Deno.test('an older account on a new phone keeps the last call off, whatever was
   assertEquals(resolve({ accountCreatedAt: OLD_ACCOUNT }), DEFAULT_NOTIFICATION_PREFERENCES);
   assertEquals(resolve({ accountCreatedAt: OLD_ACCOUNT, guest }), DEFAULT_NOTIFICATION_PREFERENCES);
   assertEquals(resolve({ accountCreatedAt: '' }), DEFAULT_NOTIFICATION_PREFERENCES);
+});
+
+Deno.test('Settings names the sound and the extras that are on', () => {
+  const base = DEFAULT_NOTIFICATION_PREFERENCES;
+
+  assertEquals(getReminderSummary(base), 'Glacial Chime · No extra reminders');
+  assertEquals(getReminderSummary(NEW_USER_NOTIFICATION_PREFERENCES), 'Glacial Chime · Last call on');
+  assertEquals(
+    getReminderSummary({ ...base, urgencyRemindersEnabled: true, weeklyReviewRemindersEnabled: true }),
+    'Glacial Chime · Last call and weekly review on'
+  );
+  assertEquals(
+    getReminderSummary({
+      ...base,
+      urgencyRemindersEnabled: true,
+      eveningReadinessRemindersEnabled: true,
+      weeklyReviewRemindersEnabled: true,
+    }),
+    'Glacial Chime · Last call, evening prep and weekly review on'
+  );
 });

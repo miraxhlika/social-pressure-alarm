@@ -1,4 +1,4 @@
-import { type NotificationSoundId, normalizeNotificationSoundId } from './notification-sounds';
+import { type NotificationSoundId, getNotificationSoundOption, normalizeNotificationSoundId } from './notification-sounds';
 
 /**
  * Which reminders someone gets, worked out from what this phone has stored.
@@ -98,4 +98,21 @@ export function resolveNotificationPreferences({
   }
 
   return DEFAULT_NOTIFICATION_PREFERENCES;
+}
+
+/** "Glacial Chime · Last call and weekly review on" */
+export function getReminderSummary(preferences: NotificationPreferences) {
+  const sound = getNotificationSoundOption(preferences.soundId ?? 'default').label;
+  const extras = [
+    preferences.urgencyRemindersEnabled ? 'last call' : null,
+    preferences.eveningReadinessRemindersEnabled ? 'evening prep' : null,
+    preferences.weeklyReviewRemindersEnabled ? 'weekly review' : null,
+  ].filter((name) => name !== null);
+
+  if (extras.length === 0) {
+    return `${sound} · No extra reminders`;
+  }
+
+  const list = extras.length > 1 ? `${extras.slice(0, -1).join(', ')} and ${extras.at(-1)}` : extras[0];
+  return `${sound} · ${list.charAt(0).toUpperCase()}${list.slice(1)} on`;
 }

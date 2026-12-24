@@ -139,7 +139,7 @@ function formatDueDistance(timestamp: string | number | Date, now = new Date()) 
   const distanceMs = new Date(timestamp).getTime() - now.getTime();
 
   if (distanceMs <= 0) {
-    return 'Ringing now';
+    return 'Due now';
   }
 
   const totalMinutes = Math.max(1, Math.round(distanceMs / 60000));
@@ -218,7 +218,7 @@ function getHeroPresentation(
 
     return {
       badgeLabel: snoozeLabel ? 'Snoozed' : 'Live',
-      countdownReadout: snoozeLabel ?? 'Ringing now',
+      countdownReadout: snoozeLabel ?? 'Due now',
       dayHeadline: null,
       detail: task,
       isFutureDay: false,
@@ -540,8 +540,10 @@ function SpringPressable({
 }) {
   const { reduceMotion } = useMaterialPreferences();
   const scale = useSharedValue(1);
+  const opacity = useSharedValue(1);
 
   const animatedStyle = useAnimatedStyle(() => ({
+    opacity: opacity.get(),
     transform: [{ scale: scale.get() }],
   }));
 
@@ -552,11 +554,14 @@ function SpringPressable({
       accessibilityRole="button"
       onPress={onPress}
       onPressIn={() => {
-        if (!reduceMotion) {
+        if (reduceMotion) {
+          opacity.set(0.7);
+        } else {
           scale.set(withTiming(scaleTo, pressInTiming));
         }
       }}
       onPressOut={() => {
+        opacity.set(1);
         if (!reduceMotion) {
           scale.set(withSpring(1, dockSpring));
         }
@@ -1009,7 +1014,7 @@ export default function TodayScreen() {
 
       {!isLoading && !loadError && state.alarms.length > 0 && !state.notificationsEnabled ? (
         <FlowListRow
-          description="Checkpoints can’t alert you until notifications are on."
+          description="Checkpoints can’t remind you until notifications are on."
           leading={<Ionicons color={colors.danger} name="notifications-off-outline" size={22} />}
           onPress={() => router.push('/account')}
           title="Reminders are off"
@@ -1192,6 +1197,7 @@ function UpcomingCheckpointCard({ alarm, onPress }: { alarm: Alarm; onPress: () 
       ? 'Tomorrow'
       : scheduled.toLocaleDateString([], { day: 'numeric', month: 'short', weekday: 'short' })
     : 'Next run';
+  const isLargeText = useWindowDimensions().fontScale >= 1.4;
 
   return (
     <View style={[styles.rowShell, { borderTopColor: colors.line }]}>
@@ -1201,7 +1207,7 @@ function UpcomingCheckpointCard({ alarm, onPress }: { alarm: Alarm; onPress: () 
         style={styles.row}>
         <TimeGlyph minutes={alarm.hour * 60 + alarm.minute} />
         <View style={styles.rowCopy}>
-          <Text numberOfLines={1} style={[styles.rowTitle, { color: colors.text }]}>
+          <Text numberOfLines={isLargeText ? 2 : 1} style={[styles.rowTitle, { color: colors.text }]}>
             {alarm.label}
           </Text>
           <Text style={[styles.rowDetail, { color: colors.textSoft }]}>{dateLabel}</Text>
@@ -1235,6 +1241,7 @@ function TimelineRow({ item, onPress }: { item: TimelineItem; onPress: () => voi
   const colors = getAppColors(useColorScheme());
   const showRecover = canRecover(item);
   const isPast = item.tone === 'success' || item.tone === 'danger';
+  const isLargeText = useWindowDimensions().fontScale >= 1.4;
 
   return (
     <View style={[styles.rowShell, { borderTopColor: colors.line }]}>
@@ -1247,17 +1254,20 @@ function TimelineRow({ item, onPress }: { item: TimelineItem; onPress: () => voi
           <Plot size={20} status={TIMELINE_PLOT[item.tone]} />
         </View>
         <View style={styles.rowCopy}>
-          <Text numberOfLines={1} style={[styles.rowTitle, { color: colors.text }]}>
+          <Text numberOfLines={isLargeText ? 2 : 1} style={[styles.rowTitle, { color: colors.text }]}>
             {item.title}
           </Text>
           <Text
-            numberOfLines={1}
+            numberOfLines={isLargeText ? 2 : 1}
             style={[styles.rowDetail, { color: item.isForgiven ? colors.textSoft : getTimelineColor(item, colors) }]}>
             {item.detail}
-            {showRecover ? (
+            {showRecover && !isLargeText ? (
               <Text style={[styles.rowAction, { color: colors.accent }]}>{'   Recover'}</Text>
             ) : null}
           </Text>
+          {showRecover && isLargeText ? (
+            <Text style={[styles.rowDetail, styles.rowAction, { color: colors.accent }]}>Recover</Text>
+          ) : null}
         </View>
         <ClockText color={isPast ? colors.textSoft : colors.text} maxFontSizeMultiplier={1.4} size={24}>
           {item.timeLabel}

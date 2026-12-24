@@ -94,7 +94,7 @@ Deno.test('only wake-ups suggest scanning first', () => {
 Deno.test('confirm reminders are unchanged', () => {
   assertEquals(getCheckpointNotificationCopy(makeSource({ completionMethod: 'confirm' })), {
     title: 'Time to check in: Wake up',
-    body: 'Get out of bed and onto your feet, then hold to confirm. You have 10 min.',
+    body: 'Get out of bed and onto your feet, then check in. You have 10 min.',
   });
 });
 

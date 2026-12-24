@@ -42,7 +42,7 @@ const CHECKPOINT_TEMPLATE_MAP: Record<UseCaseType, CheckpointTemplate> = {
     repeatSchedule: 'weekdays',
     gracePeriodSeconds: 600,
     defaultCompletionMethod: 'scan',
-    confirmPrompt: 'Get out of bed and onto your feet, then hold to confirm.',
+    confirmPrompt: 'Get out of bed and onto your feet, then check in.',
     confirmCaution: 'Done is easy to tap from bed. A code in another room works better for waking up.',
     checklistSuggestions: [],
     coaching: 'Best when the code is far enough away that you must stand up and move.',

@@ -347,6 +347,7 @@ export default function MissedScreen() {
           setConfirmedAction(null);
         }
       } catch (error) {
+        haptics.error();
         const message =
           error instanceof Error ? error.message : 'The recovery action could not be completed right now.';
         void alert({ title: 'Couldn’t update checkpoint', description: message, tone: 'warning' });
@@ -624,6 +625,7 @@ function GracePassCard({
   const colors = getAppColors(colorScheme);
 
   const pressScale = useSharedValue(1);
+  const pressOpacity = useSharedValue(1);
   const seal = useSharedValue(phase === 'spent' ? 1 : 0);
   const isSpent = phase === 'spent';
   const streakLabel = `streak of ${preservedStreak}`;
@@ -646,6 +648,7 @@ function GracePassCard({
   }, [isSpent, reduceMotion, seal]);
 
   const cardStyle = useAnimatedStyle(() => ({
+    opacity: pressOpacity.get(),
     transform: [{ scale: pressScale.get() * interpolate(seal.get(), [0, 0.5, 1], [1, 1.012, 1]) }],
   }));
 
@@ -665,11 +668,14 @@ function GracePassCard({
           onUse();
         }}
         onPressIn={() => {
-          if (!reduceMotion && phase === 'idle') {
+          if (reduceMotion) {
+            pressOpacity.set(0.7);
+          } else if (phase === 'idle') {
             pressScale.set(withTiming(0.98, { duration: 75 }));
           }
         }}
         onPressOut={() => {
+          pressOpacity.set(1);
           if (!reduceMotion) {
             pressScale.set(withSpring(1, dockSpring));
           }
