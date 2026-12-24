@@ -63,7 +63,7 @@ import {
 } from '@/lib/social/profile-defaults';
 import { registerSignedInDevicePushToken } from '@/lib/social/push';
 import { resetSocialSyncState } from '@/lib/social/queue';
-import { getActiveStorageScope } from '@/lib/storage';
+import { GUEST_STORAGE_SCOPE, getActiveStorageScope } from '@/lib/storage';
 import { useAppDialog } from '@/providers/app-dialog-provider';
 import { useMaterialPreferences } from '@/providers/material-preferences';
 import { useSocialSession } from '@/providers/social-session-provider';
@@ -613,6 +613,9 @@ export default function AccountScreen() {
     try {
       if (user) {
         await clearMyRemoteCheckpointData();
+      } else if ((await getActiveStorageScope()) !== GUEST_STORAGE_SCOPE) {
+        // Signed in, but the session can't be renewed offline. The account's copy would come back later.
+        throw new Error('Your account can’t be reached, so nothing was deleted. Check your connection and try again.');
       }
       await Promise.all([resetAlarmStore(), resetSocialSyncState(), clearDayOffRecords(), clearMissReasons()]);
       await loadReminderSettings();

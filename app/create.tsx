@@ -13,6 +13,7 @@ import { createContext, type ReactNode, type RefObject, useCallback, useContext,
 import {
   AccessibilityInfo,
   AppState,
+  BackHandler,
   useWindowDimensions,
   I18nManager,
   Keyboard,
@@ -893,6 +894,18 @@ export default function CreateAlarmScreen() {
   // Once saving starts, the success redirect must be allowed to remove this screen.
   usePreventRemove(activeStep === 2 && !isSaving, handleReturnToDetailsStep);
 
+  // Leaving halfway through a save would allow saving the same checkpoint again from setup.
+  useEffect(() => {
+    navigation.setOptions({ gestureEnabled: !isSaving });
+
+    if (!isSaving) {
+      return;
+    }
+
+    const subscription = BackHandler.addEventListener('hardwareBackPress', () => true);
+    return () => subscription.remove();
+  }, [isSaving, navigation]);
+
   const handleOpenScanner = useCallback(async (mode: Extract<LinkMode, 'scanQr' | 'scanBarcode'>) => {
     setLinkMode(mode);
     setScannerPurpose('link');
@@ -1137,6 +1150,10 @@ export default function CreateAlarmScreen() {
   );
 
   const handleCancel = useCallback(() => {
+    if (saveInFlightRef.current) {
+      return;
+    }
+
     if (router.canGoBack()) {
       router.back();
       return;

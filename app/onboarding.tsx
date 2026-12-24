@@ -275,7 +275,7 @@ export default function OnboardingScreen() {
   const handleSkip = () =>
     runOnce(async () => {
       await markOnboardingSkipped();
-      router.replace('/');
+      router.replace((await readPendingCircleInvite()) ? '/circles' : '/');
       return true;
     });
 
