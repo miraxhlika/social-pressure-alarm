@@ -195,7 +195,7 @@ private struct LockScreenBanner: View {
             .font(Numerals.light(42))
             .foregroundStyle(phase == .closed ? dial.inkSoft : dial.ink)
             .multilineTextAlignment(.trailing)
-            .frame(maxWidth: 110, alignment: .trailing)
+            .frame(maxWidth: 88, alignment: .trailing)
           CountdownCaption(state: state, phase: phase)
             .font(.system(size: 12, weight: .medium))
             .foregroundStyle(dial.inkSoft)
