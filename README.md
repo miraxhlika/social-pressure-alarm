@@ -118,7 +118,7 @@ Don't release the app before the functions are deployed, or someone who is block
 
 ### Handling a report
 
-Reports are private. The person reported is never told, and nothing happens to them by itself. Nobody is alerted about a new report, so check often: Apple expects a quick answer.
+Reports are private. The person reported is never told, and nothing happens to them by itself. Apple expects a quick answer, so `process-due-alarms` sends a push to one account within about a minute. Set the function secret `REPORT_ALERT_USER_ID` to that account's id from Authentication in the dashboard, and stay signed in with notifications on. The push says nothing about who was reported. Without the secret nobody is alerted, and reports wait until the first alert that gets through.
 
 1. Open the `open_reports` view in the Supabase dashboard. `snapshot` holds the name, circle and check-in as they were when reported, and `people_reporting` counts how many people reported this person.
 2. Act on it if needed. Deleting the user under Authentication removes their account and hands their circles over, and it also deletes the reports about them.
@@ -138,6 +138,8 @@ Settings and the sign-in screen link to these. Set them in `.env` for local buil
 - `EXPO_PUBLIC_SUPPORT_EMAIL`: an address someone reads
 
 A missing or unusable one is left out of store builds. Development and ring test builds show **Not set yet** instead. The line under the sign-in buttons needs both addresses. Set all three before a store release.
+
+The pages themselves are in `docs/`: help, privacy and terms, as plain HTML with no scripts or trackers. GitHub Pages serves that folder from `dev`, so a merged change goes online by itself. Update the pages, and the date at the top, whenever the app starts to store or share something new.
 
 ## iOS Live Activities
 
