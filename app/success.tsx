@@ -268,7 +268,7 @@ export default function SuccessScreen() {
             lightWholeDay={isLastOfDay}
           />
           <View style={styles.titleBlock}>
-            <Text accessibilityRole="header" style={[styles.title, { color: colors.text }]}>{title}</Text>
+            <Text accessibilityRole="header" maxFontSizeMultiplier={1.6} style={[styles.title, { color: colors.text }]}>{title}</Text>
             <Text style={[styles.subtitle, { color: colors.textSoft }]}>{subtitle}</Text>
           </View>
         </View>
