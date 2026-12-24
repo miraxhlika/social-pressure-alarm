@@ -10,6 +10,7 @@ import {
 
 type CircleRow = {
   id: string;
+  owner_id?: string;
   name: string;
   description?: string | null;
   invite_code: string;
@@ -63,6 +64,7 @@ function mapCircleSummary(
 ): SocialCircleSummary {
   return {
     id: circle.id,
+    ownerId: circle.owner_id,
     name: circle.name,
     description: circle.description ?? null,
     inviteCode: circle.invite_code,
@@ -178,7 +180,7 @@ export async function listMySocialCircles(options: ListMySocialCirclesOptions = 
     const { data, error } = await client
       .from('circle_memberships')
       .select(
-        'circle_id, role, notifications_enabled, circles!inner(id, name, description, invite_code, created_at, updated_at)'
+        'circle_id, role, notifications_enabled, circles!inner(id, owner_id, name, description, invite_code, created_at, updated_at)'
       )
       .eq('user_id', user.id)
       .order('joined_at', { ascending: true });

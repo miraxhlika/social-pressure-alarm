@@ -73,6 +73,65 @@ npx supabase functions deploy delete-account
 
 Release an app version with **Delete account** only after the function is deployed.
 
+## Blocking and reporting
+
+The three dots next to someone in a circle, or on their check-in, open a sheet to report or block them. **Blocked people** in Settings lists everyone you blocked.
+
+- A block works both ways and in every circle: no check-ins, cheers, nudges, replies, names or alerts. Nobody else notices.
+- Nobody stays in a circle run by someone they have a block with. An owner who blocks a member removes them and gets a new invite code. A member who blocks the owner leaves. If a circle is handed to someone, a member with a block between them leaves too.
+- `supabase/migrations/20261225100000_block_and_report.sql` holds all the rules. Restrictive policies hide rows on top of the existing ones, so app versions already out follow a block as well.
+- `supabase/functions/_shared/blocks.ts` does the same for alerts. If the check fails, nothing is sent.
+- `npm run test:database` runs every migration in a real Postgres 17 (PGlite, downloaded by Deno) and checks all of this as signed-in people. Run it after changing a migration.
+
+### Turning it on
+
+First compare the live database with the repository. These only read:
+
+```sql
+select tablename, policyname, permissive, roles, cmd, qual, with_check from pg_policies where schemaname = 'public' order by 1, 2;
+select oid::regprocedure, pg_get_functiondef(oid) from pg_proc where pronamespace = 'public'::regnamespace and proname in ('list_visible_alarm_events', 'list_circle_members', 'list_my_circle_nudges', 'get_circle_invite', 'join_circle_with_invite_code', 'end_circle_membership', 'is_circle_member');
+select * from pg_publication_tables where pubname = 'supabase_realtime';
+```
+
+`list_visible_alarm_events` should be there once, with two arguments, and `end_circle_membership` has to exist. The migration replaces the first five functions, so carry over anything that is only in the live ones.
+
+Then keep this order:
+
+1. Apply the migration. It changes nothing until someone blocks someone.
+2. Deploy both functions. Before the migration they can't check for blocks, so **no circle alerts would go out at all**.
+
+   ```bash
+   npx supabase functions deploy send-circle-alert
+   npx supabase functions deploy process-due-alarms
+   ```
+
+3. Release the app. Before the migration, Block and Report only show an error.
+
+Don't release the app before the functions are deployed, or someone who is blocked can still send alerts.
+
+### Handling a report
+
+Reports are private. The person reported is never told, and nothing happens to them by itself. Nobody is alerted about a new report, so check often: Apple expects a quick answer.
+
+1. Open the `open_reports` view in the Supabase dashboard. `snapshot` holds the name, circle and check-in as they were when reported, and `people_reporting` counts how many people reported this person.
+2. Act on it if needed. Deleting the user under Authentication removes their account and hands their circles over, and it also deletes the reports about them.
+3. Close it, with `actioned` or `dismissed`:
+
+   ```sql
+   update content_reports set status = 'actioned', handled_at = now() where id = '<report id>';
+   ```
+
+Someone can send 20 reports a day. Reports go when either account is deleted, but stay after **Delete data**.
+
+## Privacy, terms and contact
+
+Settings and the sign-in screen link to these. Set them in `.env` for local builds, and in the `preview` and `production` environments in EAS:
+
+- `EXPO_PUBLIC_PRIVACY_URL` and `EXPO_PUBLIC_TERMS_URL`: full `https://` addresses
+- `EXPO_PUBLIC_SUPPORT_EMAIL`: an address someone reads
+
+A missing or unusable one is left out of store builds. Development and ring test builds show **Not set yet** instead. The line under the sign-in buttons needs both addresses. Set all three before a store release.
+
 ## iOS Live Activities
 
 While a checkpoint is ringing, or within 15 minutes of ringing while the app is open, iOS 16.2+ shows its countdown on the Lock Screen and in the Dynamic Island. The countdown ticks natively in SwiftUI (`Text(timerInterval:)`), so the app does no background work.

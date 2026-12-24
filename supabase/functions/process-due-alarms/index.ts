@@ -1,5 +1,6 @@
 import { createClient, type SupabaseClient } from 'https://esm.sh/@supabase/supabase-js@2';
 
+import { getBlockedIds } from '../_shared/blocks.ts';
 import { isAlertStillUseful } from './alert-freshness.ts';
 
 type OutboxRow = {
@@ -63,7 +64,10 @@ async function deliverOutboxItem(admin: SupabaseClient, item: OutboxRow) {
     .neq('user_id', event.user_id);
   if (membershipError) throw membershipError;
 
-  const recipientIds = (memberships ?? []).map((row: { user_id: string }) => row.user_id);
+  const blockedIds = await getBlockedIds(admin, event.user_id);
+  const recipientIds = (memberships ?? [])
+    .map((row: { user_id: string }) => row.user_id)
+    .filter((id: string) => !blockedIds.has(id));
   const { data: profiles, error: profileError } = await admin
     .from('profiles')
     .select('id, display_name, handle, allow_circle_notifications, allow_missed_alarm_alerts')

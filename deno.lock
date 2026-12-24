@@ -1,5 +1,13 @@
 {
   "version": "5",
+  "specifiers": {
+    "npm:@electric-sql/pglite@0.4.6": "0.4.6"
+  },
+  "npm": {
+    "@electric-sql/pglite@0.4.6": {
+      "integrity": "sha512-qmlmfN8UyKCee35qkV0r/MBp+Znl8FjBz7OpoglNvww3GJpw0/DLP0o1ZymvLNmcD5DTLOQdzKPtF8Hd3mdl1w=="
+    }
+  },
   "redirects": {
     "https://esm.sh/@supabase/supabase-js@2": "https://esm.sh/@supabase/supabase-js@2.108.1"
   },

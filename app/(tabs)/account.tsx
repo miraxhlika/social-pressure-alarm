@@ -23,6 +23,7 @@ import { useColorScheme } from '@/hooks/use-color-scheme';
 import { readAlarmStore, readLocalAlarmStore, resetAlarmStore } from '@/lib/alarms';
 import { readUsageSharingPreference, saveUsageSharingPreference } from '@/lib/analytics';
 import { syncCrashReports } from '@/lib/crash-reports';
+import { legalLinks, openLegalLink } from '@/lib/legal-links';
 import { clearDayOffRecords } from '@/lib/day-off';
 import {
   ExactAlarmAccessState,
@@ -723,6 +724,25 @@ export default function AccountScreen() {
     }
   };
 
+  const handleOpenHelp = async (address: string) => {
+    try {
+      await openLegalLink(address);
+    } catch {
+      void alert({
+        title: 'Couldn’t open that',
+        description: `You can find it at ${address}`,
+        tone: 'warning',
+      });
+    }
+  };
+
+  // Store builds leave out what isn't set. Test builds show what is still missing.
+  const helpRows = [
+    { address: legalLinks.privacyUrl, subtitle: 'What is kept, and who can see it', title: 'Privacy policy' },
+    { address: legalLinks.termsUrl, subtitle: 'The rules for using the app and circles', title: 'Terms of use' },
+    { address: legalLinks.supportEmail, subtitle: legalLinks.supportEmail ?? 'By email', title: 'Contact us' },
+  ].filter(({ address }) => address || isRingTestAvailable);
+
   return (
     <AppScreen hasDock contentStyle={styles.flowContent} keyboardAware>
       <FlowTopBar
@@ -851,6 +871,13 @@ export default function AccountScreen() {
               )}
             </AppCard>
           </View>
+        ) : null}
+        {user ? (
+          <SettingsRow
+            subtitle="People you don’t see or hear from"
+            title="Blocked people"
+            onPress={() => router.push('/blocked')}
+          />
         ) : null}
       </GlassSurface>
 
@@ -1099,6 +1126,27 @@ export default function AccountScreen() {
       <Text style={[styles.localFooter, { color: colors.textSoft }]}>
         Checkpoints stay on this device unless you turn on sync.
       </Text>
+
+      {helpRows.length > 0 ? (
+        <>
+          <SettingsSectionLabel>Help and privacy</SettingsSectionLabel>
+          <GlassSurface style={styles.settingsList}>
+            {helpRows.map(({ address, subtitle, title }) => (
+              <SettingsRow
+                key={title}
+                subtitle={subtitle}
+                title={title}
+                value={address ? undefined : 'Not set yet'}
+                onPress={() => {
+                  if (address) {
+                    void handleOpenHelp(address);
+                  }
+                }}
+              />
+            ))}
+          </GlassSurface>
+        </>
+      ) : null}
 
       {isRingTestAvailable ? (
         <>
