@@ -46,6 +46,7 @@ import {
   ProgressSummary,
 } from '@/lib/progress';
 import { listMySocialCircles } from '@/lib/social/circles';
+import { waitAtMost } from '@/lib/social/connection-plan';
 import { findCircleName, getOutcomeShareConfirmation } from '@/lib/social/settings';
 import { useAppDialog } from '@/providers/app-dialog-provider';
 import { useMaterialPreferences } from '@/providers/material-preferences';
@@ -65,6 +66,8 @@ type GracePassPhase = 'idle' | 'spending' | 'spent';
 
 const CONFIRMATION_BEAT_MS = 420;
 const CONFIRMATION_BEAT_REDUCED_MS = 180;
+/** The circle's name is a detail, so the way to recover does not wait for it any longer. */
+const CIRCLE_NAME_WAIT_MS = 1_500;
 
 const ANALYTICS_ACTION_BY_RECOVERY_ACTION: Record<RecoveryAction, 'retry' | 'reschedule' | 'edit'> = {
   adjust: 'edit',
@@ -259,7 +262,9 @@ export default function MissedScreen() {
       await hydrateAlarmRuntimeForCurrentUser().catch(() => null);
       const [store, alarm] = await Promise.all([readAlarmStore(), getAlarmById(alarmId)]);
       const latestFailure = store.failureHistory.find((entry) => entry.alarmId === alarmId) ?? null;
-      const circles = alarm?.socialSettings?.circleId ? await listMySocialCircles().catch(() => []) : [];
+      const circles = alarm?.socialSettings?.circleId
+        ? await waitAtMost(listMySocialCircles(), CIRCLE_NAME_WAIT_MS).catch(() => [])
+        : [];
       const circleName = findCircleName(circles, alarm?.socialSettings?.circleId);
 
       const graceRecovery = alarm ? getGracePassRecovery(store, alarm.id) : null;

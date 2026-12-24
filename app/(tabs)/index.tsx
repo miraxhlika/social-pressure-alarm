@@ -35,6 +35,7 @@ import { Plot, PlotStatus } from '@/components/ui/plot';
 import { dockSpring, homeRevealTiming, pressInTiming, settleTiming } from '@/constants/motion';
 import { AppColors, Fonts, Gutter, Radius, Spacing, TabularType, TextPresets, getAppColors } from '@/constants/theme';
 import { useColorScheme } from '@/hooks/use-color-scheme';
+import { useReturnToApp } from '@/hooks/use-return-to-app';
 import { useSavedCheckpoint } from '@/hooks/use-saved-checkpoint';
 import { useSnoozedUntil } from '@/hooks/use-snoozed-until';
 import {
@@ -47,6 +48,7 @@ import {
   ALARM_RUNTIME_CACHE_MAX_AGE_MS,
   formatAlarmRuntimeTime,
   hydrateAlarmRuntimeForCurrentUser,
+  readLocalAlarmStore,
   spendGracePassForMissedCheckpoint,
 } from '@/lib/alarms';
 import { trackAnalyticsEvent } from '@/lib/analytics';
@@ -63,7 +65,7 @@ import { ProgressSummary, getProgressSummary } from '@/lib/progress';
 import { DayMark, getWeekMarks } from '@/lib/week-marks';
 import { useAppDialog } from '@/providers/app-dialog-provider';
 import { useMaterialPreferences } from '@/providers/material-preferences';
-import { Alarm, FailureHistoryEntry, SuccessHistoryEntry } from '@/types/alarm';
+import { Alarm, AlarmStore, FailureHistoryEntry, SuccessHistoryEntry } from '@/types/alarm';
 
 /** How long a checkpoint picked out on the rim stays in the middle of the dial. */
 const SELECTION_MS = 6000;
@@ -717,7 +719,7 @@ export default function TodayScreen() {
     return () => clearInterval(interval);
   }, []);
 
-  const loadHome = useCallback(async () => {
+  const loadHome = useCallback(async ({ isReturn = false } = {}) => {
     const requestId = loadHomeRequestRef.current + 1;
     loadHomeRequestRef.current = requestId;
 
@@ -725,9 +727,9 @@ export default function TodayScreen() {
       setIsLoading(true);
     }
 
-    try {
+    const showStore = async (loadStore: Promise<AlarmStore>) => {
       const [store, notificationPermissionState, offeredComebacks] = await Promise.all([
-        hydrateAlarmRuntimeForCurrentUser({ maxAgeMs: ALARM_RUNTIME_CACHE_MAX_AGE_MS }),
+        loadStore,
         getNotificationPermissionState(),
         readOfferedComebacks(),
       ]);
@@ -745,8 +747,20 @@ export default function TodayScreen() {
           notificationsEnabled: isNotificationPermissionEnabled(notificationPermissionState),
         });
       }
+    };
+
+    try {
+      if (isReturn) {
+        // A Done on the Lock Screen is usually saved by now, so it can show before the account is read.
+        await showStore(readLocalAlarmStore());
+      }
+
+      await showStore(
+        hydrateAlarmRuntimeForCurrentUser(isReturn ? {} : { maxAgeMs: ALARM_RUNTIME_CACHE_MAX_AGE_MS })
+      );
     } catch (error) {
-      if (loadHomeRequestRef.current === requestId) {
+      // What is on screen is still right when only the refresh failed.
+      if (loadHomeRequestRef.current === requestId && !(isReturn && hasLoadedHomeRef.current)) {
         setLoadError(
           error instanceof Error ? error.message : 'Today could not be loaded right now.'
         );
@@ -763,6 +777,13 @@ export default function TodayScreen() {
     useCallback(() => {
       setNowTick(Date.now());
       void loadHome();
+    }, [loadHome])
+  );
+
+  useReturnToApp(
+    useCallback(() => {
+      setNowTick(Date.now());
+      void loadHome({ isReturn: true });
     }, [loadHome])
   );
 

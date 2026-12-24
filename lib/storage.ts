@@ -1,7 +1,7 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 
 import { getKeysInScopes } from '@/lib/social/account-deletion-plan';
-import { getSocialSession } from '@/lib/social/client';
+import { getSocialSession, readSavedSocialUserId } from '@/lib/social/client';
 
 export const GUEST_STORAGE_SCOPE = 'guest';
 
@@ -21,13 +21,17 @@ export async function removeDeviceStorageValue(key: string) {
   await AsyncStorage.removeItem(key);
 }
 
+/**
+ * Taken from the saved session, not from a renewed one: offline an expired session cannot be
+ * renewed, and mistaking its owner for a guest would cancel all their reminders.
+ */
 export async function getActiveStorageScope() {
-  const session = await getSocialSession().catch(() => null);
-  return session?.user.id ?? GUEST_STORAGE_SCOPE;
+  return (await readSavedSocialUserId()) ?? (await getSocialSession())?.user.id ?? GUEST_STORAGE_SCOPE;
 }
 
-export async function readScopedStorageValue(baseKey: string) {
-  const scope = await getActiveStorageScope();
+/** Pass the scope when reading several values that belong together. */
+export async function readScopedStorageValue(baseKey: string, activeScope?: string) {
+  const scope = activeScope ?? (await getActiveStorageScope());
   const scopedValue = await readScopedStorageValueForScope(baseKey, scope);
 
   if (scopedValue.value !== null) {

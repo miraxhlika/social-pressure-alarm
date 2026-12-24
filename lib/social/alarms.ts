@@ -1,8 +1,9 @@
-import { getSocialSession, getSupabaseClient } from '@/lib/social/client';
+import { getSocialSessionForSync, getSupabaseClient } from '@/lib/social/client';
 import { clearMyGracePassEvents } from '@/lib/social/grace-passes';
 import { normalizeChecklistItems, normalizeCompletionMethod } from '@/lib/checkpoint-completion';
 import { normalizeUseCaseType } from '@/lib/checkpoint-templates';
 import { normalizeNotificationSoundId } from '@/lib/notification-sounds';
+import { getActiveStorageScope } from '@/lib/storage';
 import { getDeviceTimezone, isValidTimezone, normalizeRepeat } from '@/lib/alarm-schedule';
 import { AlarmDefinition, AlarmSocialSettings, RepeatSchedule } from '@/types/alarm';
 
@@ -122,9 +123,18 @@ function mapAlarmDefinitionForWrite(alarm: AlarmDefinition, userId: string) {
   };
 }
 
+let lastWrite: Promise<unknown> = Promise.resolve();
+
+/** One after another, so an older upload that nobody waited for cannot arrive last. */
+function writeInOrder<T>(write: () => Promise<T>) {
+  const nextWrite = lastWrite.then(write);
+  lastWrite = nextWrite.catch(() => null);
+  return nextWrite;
+}
+
 async function getRequiredAlarmSyncContext() {
   const client = getSupabaseClient();
-  const session = await getSocialSession();
+  const session = await getSocialSessionForSync();
 
   if (!client || !session?.user) {
     throw new Error('Sign in to sync account checkpoints.');
@@ -144,7 +154,9 @@ export async function listMyRemoteAlarms() {
       'id, user_id, label, expected_qr_payload, completion_method, proof_code_type, checklist_items, sound_id, place_object, notes, hour, minute, use_case_type, repeat_schedule, repeat_days, timezone, schedule_revision, grace_period_seconds, is_active, scheduled_for, last_outcome, social_settings, created_at, updated_at'
     )
     .eq('user_id', user.id)
-    .order('created_at', { ascending: false });
+    .order('created_at', { ascending: false })
+    // Every sync reads this again, and a check-in waits for it: three more tries take 7 seconds.
+    .retry(false);
 
   if (error) {
     throw error;
@@ -161,11 +173,25 @@ export async function upsertMyRemoteAlarms(
   alarmsToUpload: AlarmDefinition[],
   uploadedAlarmIds: readonly string[] = []
 ) {
+  const ownerId = await getActiveStorageScope();
+  return writeInOrder(() => uploadAlarms(ownerId, alarmsToUpload, uploadedAlarmIds));
+}
+
+async function uploadAlarms(
+  ownerId: string,
+  alarmsToUpload: AlarmDefinition[],
+  uploadedAlarmIds: readonly string[]
+) {
   if (alarmsToUpload.length === 0) {
     return [] as AlarmDefinition[];
   }
 
   const { client, user } = await getRequiredAlarmSyncContext();
+
+  if (user.id !== ownerId) {
+    throw new Error('These checkpoints belong to another account.');
+  }
+
   const knownIds = alarmsToUpload.map((alarm) => alarm.id).filter((id) => uploadedAlarmIds.includes(id));
   let alarms = alarmsToUpload;
 
@@ -174,7 +200,8 @@ export async function upsertMyRemoteAlarms(
       .from('user_alarms')
       .select('id')
       .eq('user_id', user.id)
-      .in('id', knownIds);
+      .in('id', knownIds)
+      .retry(false);
 
     if (existingError) {
       throw existingError;
@@ -209,7 +236,9 @@ export async function upsertMyRemoteAlarms(
 
 export async function deleteMyRemoteAlarm(alarmId: string) {
   const { client, user } = await getRequiredAlarmSyncContext();
-  const { error } = await client.from('user_alarms').delete().eq('user_id', user.id).eq('id', alarmId);
+  const { error } = await writeInOrder(async () =>
+    client.from('user_alarms').delete().eq('user_id', user.id).eq('id', alarmId)
+  );
 
   if (error) {
     throw error;
@@ -218,7 +247,7 @@ export async function deleteMyRemoteAlarm(alarmId: string) {
 
 export async function clearMyRemoteAlarms() {
   const { client, user } = await getRequiredAlarmSyncContext();
-  const { error } = await client.from('user_alarms').delete().eq('user_id', user.id);
+  const { error } = await writeInOrder(async () => client.from('user_alarms').delete().eq('user_id', user.id));
 
   if (error) {
     throw error;
@@ -235,7 +264,9 @@ export async function clearMyRemoteCheckpointData() {
 
   await clearMyGracePassEvents();
 
-  const { error: alarmsError } = await client.from('user_alarms').delete().eq('user_id', user.id);
+  const { error: alarmsError } = await writeInOrder(async () =>
+    client.from('user_alarms').delete().eq('user_id', user.id)
+  );
 
   if (alarmsError) {
     throw alarmsError;
