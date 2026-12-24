@@ -88,12 +88,17 @@ export function getRepeatRuleDays(rule: RepeatRule): readonly RepeatWeekday[] | 
   return rule.days;
 }
 
+const WEEKDAY_FULL_NAMES = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'] as const;
 const WEEKDAY_SHORT_NAMES = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'] as const;
 // Weeks read Monday-first in labels and pickers.
 export const DISPLAY_WEEKDAY_ORDER: readonly RepeatWeekday[] = [1, 2, 3, 4, 5, 6, 0];
 
 export function getWeekdayShortName(day: RepeatWeekday) {
   return WEEKDAY_SHORT_NAMES[day];
+}
+
+export function getWeekdayFullName(day: RepeatWeekday) {
+  return WEEKDAY_FULL_NAMES[day];
 }
 
 /**

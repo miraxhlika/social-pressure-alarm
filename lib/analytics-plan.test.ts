@@ -10,6 +10,7 @@ import {
   type AnalyticsEvent,
   type SetupStep,
 } from './analytics-plan.ts';
+import { FUNNEL_STEP } from './first-setup-plan.ts';
 
 function assertEquals<T>(actual: T, expected: T) {
   if (JSON.stringify(actual) !== JSON.stringify(expected)) {
@@ -107,4 +108,10 @@ Deno.test('the setup funnel knows every setup step, in order', async () => {
   for (const [step, position] of Object.entries(order)) {
     assertEquals(sql.includes(`(${position}, '${step}')`), true);
   }
+});
+
+Deno.test('the pages of setup move forward through the funnel', async () => {
+  const sql = await readMigration();
+  const positions = Object.values(FUNNEL_STEP).map((step) => Number(sql.match(`\\((\\d+), '${step}'\\)`)?.[1]));
+  assertEquals(positions.every((position, index) => position > (positions[index - 1] ?? 0)), true);
 });

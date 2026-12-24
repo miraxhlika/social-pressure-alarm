@@ -32,7 +32,8 @@ export type AnalyticsPayloadMap = {
   };
   onboarding_completed: {
     mode: 'local' | 'optional_sign_in';
-    cameraPermission: 'granted' | 'denied' | 'undetermined';
+    /** Only sent by versions whose setup asked about the camera. */
+    cameraPermission?: 'granted' | 'denied' | 'undetermined';
     notificationPermission: 'granted' | 'provisional' | 'denied' | 'undetermined';
   };
   use_case_selected: {
