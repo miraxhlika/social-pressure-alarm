@@ -1,3 +1,8 @@
+import type { Href, ImperativeRouter } from 'expo-router';
+
+import { trackAnalyticsEvent } from '@/lib/analytics';
+import { readOnboardingStep, type OnboardingStatus, type OnboardingStep } from '@/lib/first-setup-plan';
+import { getNotificationPermissionState } from '@/lib/notifications';
 import {
   readDeviceStorageValue,
   readScopedStorageValue,
@@ -6,13 +11,9 @@ import {
 
 const ONBOARDING_STORAGE_KEY = 'social-pressure-alarm/onboarding';
 
-export type OnboardingStatus = 'pending' | 'active' | 'completed' | 'skipped';
-export type OnboardingStep = 'welcome' | 'how' | 'permissions';
-
 export type OnboardingState = {
   status: OnboardingStatus;
   currentStep: OnboardingStep;
-  returnToPermissionsAfterSettings: boolean;
   updatedAt: string | null;
 };
 
@@ -20,7 +21,6 @@ function createDefaultOnboardingState(): OnboardingState {
   return {
     status: 'pending',
     currentStep: 'welcome',
-    returnToPermissionsAfterSettings: false,
     updatedAt: null,
   };
 }
@@ -31,18 +31,6 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 
 function normalizeOnboardingStatus(value: unknown): OnboardingStatus {
   return value === 'active' || value === 'completed' || value === 'skipped' ? value : 'pending';
-}
-
-function normalizeOnboardingStep(value: unknown): OnboardingStep {
-  if (value === 'welcome' || value === 'how' || value === 'permissions') {
-    return value;
-  }
-
-  return 'welcome';
-}
-
-function normalizeBoolean(value: unknown) {
-  return value === true;
 }
 
 function normalizeOptionalIsoString(value: unknown) {
@@ -73,8 +61,7 @@ export async function readOnboardingState() {
 
     const normalizedState = {
       status,
-      currentStep: normalizeOnboardingStep(parsed.currentStep),
-      returnToPermissionsAfterSettings: normalizeBoolean(parsed.returnToPermissionsAfterSettings),
+      currentStep: readOnboardingStep(parsed.currentStep),
       updatedAt: normalizeOptionalIsoString(parsed.updatedAt),
     };
 
@@ -90,13 +77,11 @@ export async function readOnboardingState() {
 
 export async function writeOnboardingState(
   status: OnboardingStatus,
-  currentStep?: OnboardingStep,
-  options?: { returnToPermissionsAfterSettings?: boolean }
+  currentStep: OnboardingStep = 'welcome'
 ) {
   const nextState: OnboardingState = {
     status,
-    currentStep: currentStep ?? normalizeOnboardingStep(null),
-    returnToPermissionsAfterSettings: options?.returnToPermissionsAfterSettings ?? false,
+    currentStep,
     updatedAt: new Date().toISOString(),
   };
 
@@ -109,14 +94,28 @@ export async function markOnboardingActive(currentStep: OnboardingStep = 'welcom
   return writeOnboardingState('active', currentStep);
 }
 
-export async function markOnboardingReturningFromSettings() {
-  return writeOnboardingState('active', 'permissions', { returnToPermissionsAfterSettings: true });
-}
-
 export async function markOnboardingCompleted() {
   return writeOnboardingState('completed');
 }
 
 export async function markOnboardingSkipped() {
   return writeOnboardingState('skipped');
+}
+
+/** Every way of finishing setup ends here, so it is counted once. Skipping it is not finishing. */
+export async function finishOnboarding({ isSignedIn }: { isSignedIn: boolean }) {
+  await markOnboardingCompleted();
+  await trackAnalyticsEvent('onboarding_completed', {
+    mode: isSignedIn ? 'optional_sign_in' : 'local',
+    notificationPermission: await getNotificationPermissionState().catch(() => 'undetermined' as const),
+  });
+}
+
+/** Sign-in and the full form open on top of setup. This takes it away too, so nobody can swipe back to it. */
+export function leaveSetup(router: ImperativeRouter, href: Href) {
+  if (router.canDismiss()) {
+    router.dismissAll();
+  }
+
+  router.replace(href);
 }

@@ -87,10 +87,10 @@ import {
 import { createChecklistItemId, normalizeChecklistItems } from '@/lib/checkpoint-completion';
 import { createMadeCode, printSticker, shareSticker } from '@/lib/code-sticker';
 import { isMadeCode } from '@/lib/code-sticker-plan';
+import { getRoutineStartTime, readPrefillRepeatDays, readPrefillTime } from '@/lib/first-setup-plan';
 import { haptics } from '@/lib/haptics';
 import {
   CHECKPOINT_TEMPLATES,
-  FIRST_CHECKPOINT_TEMPLATES,
   FIRST_RUN_GRACE_SECONDS,
   formatGracePeriodLabel,
   getCheckpointTemplate,
@@ -107,12 +107,13 @@ import {
   scheduleAlarmNotificationAsync,
 } from '@/lib/notifications';
 import { NotificationSoundId, getNotificationSoundOption } from '@/lib/notification-sounds';
-import { markOnboardingCompleted } from '@/lib/onboarding';
+import { finishOnboarding, leaveSetup } from '@/lib/onboarding';
 import {
   PROOF_CODE_BARCODE_TYPES,
   QR_BARCODE_TYPES,
   SCANNER_DISTANCE_HINT,
 } from '@/lib/scanner-camera';
+import { readPendingCircleInvite } from '@/lib/social/pending-invite';
 import {
   SOCIAL_CIRCLES_CACHE_MAX_AGE_MS,
   getCachedMySocialCircles,
@@ -163,7 +164,7 @@ type FormErrors = {
   schedule?: string;
 };
 
-type CreateStep = 0 | 1 | 2;
+type CreateStep = 1 | 2;
 
 const REPEAT_OPTIONS: { value: RepeatSchedule; label: string; help: string }[] = [
   { value: 'once', label: 'One-time', help: 'Runs once' },
@@ -174,7 +175,7 @@ const REPEAT_OPTIONS: { value: RepeatSchedule; label: string; help: string }[] =
 
 // Starting point the first time someone switches to custom days.
 const DEFAULT_CUSTOM_REPEAT_DAYS: RepeatWeekday[] = [1, 3, 5];
-const SETUP_STEP_BY_CREATE_STEP = { 0: 'routine', 1: 'schedule', 2: 'proof_code' } as const;
+const SETUP_STEP_BY_CREATE_STEP = { 1: 'schedule', 2: 'proof_code' } as const;
 const WEEKDAY_TOGGLE_LETTERS: Record<RepeatWeekday, string> = { 0: 'S', 1: 'M', 2: 'T', 3: 'W', 4: 'T', 5: 'F', 6: 'S' };
 const WEEKDAY_FULL_NAMES: Record<RepeatWeekday, string> = {
   0: 'Sunday',
@@ -262,31 +263,10 @@ function formatScheduleDateLabel(date: Date, now = new Date()) {
   });
 }
 
-function createFirstRunTime(useCaseType: UseCaseType = 'custom') {
+function createFirstRunTime(useCaseType: UseCaseType) {
   const nextTime = new Date();
-
-  switch (useCaseType) {
-    case 'wake_up':
-      nextTime.setHours(7, 0, 0, 0);
-      break;
-    case 'leave_home':
-      nextTime.setHours(8, 0, 0, 0);
-      break;
-    case 'study_start':
-    case 'deep_work':
-      nextTime.setHours(9, 0, 0, 0);
-      break;
-    case 'workout':
-      nextTime.setHours(18, 0, 0, 0);
-      break;
-    case 'medication':
-      nextTime.setHours(9, 0, 0, 0);
-      break;
-    default:
-      nextTime.setHours(nextTime.getHours() + 1, 0, 0, 0);
-      break;
-  }
-
+  const { hour, minute } = getRoutineStartTime(useCaseType, nextTime);
+  nextTime.setHours(hour, minute, 0, 0);
   return nextTime;
 }
 
@@ -397,6 +377,8 @@ export default function CreateAlarmScreen() {
     prefillUseCaseType?: string;
     prefillLabel?: string;
     prefillRepeatSchedule?: string;
+    prefillRepeatDays?: string;
+    prefillTime?: string;
     prefillGracePeriodSeconds?: string;
     prefillCircleId?: string;
     returnTo?: string;
@@ -442,9 +424,7 @@ export default function CreateAlarmScreen() {
   const [scannerPurpose, setScannerPurpose] = useState<ScannerPurpose>('link');
   const [scannerMessage, setScannerMessage] = useState('');
   const [isScannerEnabled, setIsScannerEnabled] = useState(true);
-  const [activeStep, setActiveStep] = useState<CreateStep>(
-    params.onboardingMode === 'convert_demo' && !params.prefillUseCaseType ? 0 : 1
-  );
+  const [activeStep, setActiveStep] = useState<CreateStep>(1);
   const [expandedField, setExpandedField] = useState<ExpandedField>(null);
   const [sourceAlarm, setSourceAlarm] = useState<Alarm | null>(null);
   const [savedCodePresets, setSavedCodePresets] = useState<CheckpointPreset[]>([]);
@@ -474,7 +454,8 @@ export default function CreateAlarmScreen() {
   const [nameFocusRequest, setNameFocusRequest] = useState(0);
   const isEditMode = params.mode === 'edit' && typeof params.alarmId === 'string';
   const isReuseMode = params.mode === 'reuse' && typeof params.alarmId === 'string';
-  const isOnboardingConversion = params.onboardingMode === 'convert_demo';
+  // Opened from the first setup screen, which waits underneath in case someone goes back.
+  const isFromSetup = params.onboardingMode === 'first_setup';
   const returnTo = useMemo(() => normalizeReturnToParam(params.returnTo), [params.returnTo]);
   const selectedTemplate = getCheckpointTemplate(useCaseType);
   const parsedGracePeriod = Number.parseInt(gracePeriodSeconds, 10);
@@ -506,38 +487,23 @@ export default function CreateAlarmScreen() {
   let footerButtonLabel = 'Link a proof code';
   let footerHelperCopy = '';
 
-  if (activeStep === 0) {
-    footerButtonLabel = 'Choose a starting point';
-    footerHelperCopy = 'Pick the routine you want to follow through on.';
-  } else if (activeStep === 2) {
+  if (activeStep === 2) {
     if (!hasLinkedProofCode) {
       footerButtonLabel = 'Link a code';
       footerHelperCopy = 'Scan a QR code or barcode at the real place or object.';
     } else {
-      footerButtonLabel = isSaving
-        ? isOnboardingConversion
-          ? 'Starting practice…'
-          : 'Saving…'
-        : isEditMode
-          ? 'Save changes'
-          : isOnboardingConversion
-            ? 'Start practice check-in'
-            : 'Save checkpoint';
-      footerHelperCopy = isOnboardingConversion
-        ? 'Your regular schedule starts after this check-in.'
-        : firstReminderCopy;
+      footerButtonLabel = isSaving ? 'Saving…' : isEditMode ? 'Save changes' : 'Save checkpoint';
+      footerHelperCopy = firstReminderCopy;
     }
   } else if (shouldSaveFromDetailsStep) {
-    footerButtonLabel = isOnboardingConversion
-      ? (isSaving ? 'Starting practice…' : 'Start practice check-in')
-      : (isSaving ? 'Saving…' : isEditMode ? 'Save changes' : 'Save checkpoint');
+    footerButtonLabel = isSaving ? 'Saving…' : isEditMode ? 'Save changes' : 'Save checkpoint';
     footerHelperCopy =
       notificationPermissionState === 'denied'
         ? 'Notifications are blocked in Settings. Turn them on before saving.'
         : notificationPermissionState === 'undetermined'
           ? 'You’ll be asked to allow notifications when you save.'
           : firstReminderCopy;
-  } else if (activeStep === 1) {
+  } else {
     footerHelperCopy =
       notificationPermissionState === 'undetermined'
         ? 'Choose a code next. We’ll ask about notifications when you save.'
@@ -636,14 +602,14 @@ export default function CreateAlarmScreen() {
   );
 
   const getOneTimeScheduleError = useCallback(() => {
-    if (repeatSchedule !== 'once' || isOnboardingConversion) {
+    if (repeatSchedule !== 'once') {
       return undefined;
     }
 
     return combineDateAndTime(scheduleDate, time).getTime() <= Date.now()
       ? 'That time has already passed. Pick a later time or date.'
       : undefined;
-  }, [isOnboardingConversion, repeatSchedule, scheduleDate, time]);
+  }, [repeatSchedule, scheduleDate, time]);
 
   useEffect(() => {
     let isMounted = true;
@@ -706,22 +672,24 @@ export default function CreateAlarmScreen() {
       void readNotificationPreferences()
         .then((preferences) => setGlobalSoundId(preferences.soundId ?? 'default'))
         .catch(() => null);
-      setIsFirstCheckpoint(store.lifetimeAlarmCreations === 0 && store.successHistory.length === 0);
+      setIsFirstCheckpoint(isFromSetup || (store.lifetimeAlarmCreations === 0 && store.successHistory.length === 0));
       setErrors({});
 
       if (!params.alarmId || (!isEditMode && !isReuseMode)) {
         const prefilledTemplate = getCheckpointTemplateDefaults(params.prefillUseCaseType);
         const prefilledGracePeriod = Number.parseInt(params.prefillGracePeriodSeconds ?? '', 10);
-        const shouldGuideFirstRun = isOnboardingConversion || store.lifetimeAlarmCreations === 0;
-        const hasPrefillUseCase =
-          typeof params.prefillUseCaseType === 'string' && params.prefillUseCaseType.length > 0;
+        const shouldGuideFirstRun = isFromSetup || store.lifetimeAlarmCreations === 0;
+        const prefilledTime = readPrefillTime(params.prefillTime);
+        const prefilledDays = readPrefillRepeatDays(params.prefillRepeatDays);
+        const prefilledRepeat = prefilledDays ? canonicalizeRepeatDays(prefilledDays) : null;
 
         setSourceAlarm(null);
         setUseCaseType(prefilledTemplate.useCaseType);
         replaceName(typeof params.prefillLabel === 'string' ? params.prefillLabel : prefilledTemplate.label);
         setEnteredPlace(null);
         setNotes('');
-        setCompletionMethod(prefilledTemplate.completionMethod);
+        // Setup saves without a code, so its full form starts that way too.
+        setCompletionMethod(isFromSetup ? 'confirm' : prefilledTemplate.completionMethod);
         setChecklistItems([]);
         setSoundId(undefined);
         setExpectedQrPayload('');
@@ -730,16 +698,27 @@ export default function CreateAlarmScreen() {
         setSelectedSavedCodePresetId(null);
         applySocialSettingsToForm(undefined);
         setSelectedCircleId(params.prefillCircleId ?? null);
-        setRepeatSchedule(normalizeRepeatScheduleParam(params.prefillRepeatSchedule, prefilledTemplate.repeatSchedule));
+        setRepeatSchedule(
+          prefilledRepeat?.repeatSchedule ??
+            normalizeRepeatScheduleParam(params.prefillRepeatSchedule, prefilledTemplate.repeatSchedule)
+        );
+        if (prefilledRepeat?.repeatDays) {
+          setRepeatDays(prefilledRepeat.repeatDays);
+        }
         setGracePeriodSeconds(
           Number.isFinite(prefilledGracePeriod) && prefilledGracePeriod >= 15
             ? String(prefilledGracePeriod)
             : String(shouldGuideFirstRun ? FIRST_RUN_GRACE_SECONDS : prefilledTemplate.gracePeriodSeconds)
         );
-        setTime(shouldGuideFirstRun ? createFirstRunTime(prefilledTemplate.useCaseType) : createInitialTime());
+        const nextTime = shouldGuideFirstRun ? createFirstRunTime(prefilledTemplate.useCaseType) : createInitialTime();
+        if (prefilledTime) {
+          nextTime.setHours(prefilledTime.hour, prefilledTime.minute, 0, 0);
+        }
+        setTime(nextTime);
         setPickedScheduleDate(null);
-        setActiveStep(shouldGuideFirstRun && !hasPrefillUseCase ? 0 : 1);
-        setExpandedField(shouldGuideFirstRun ? 'schedule' : null);
+        setActiveStep(1);
+        // Someone from setup has just picked the days.
+        setExpandedField(shouldGuideFirstRun && !isFromSetup ? 'schedule' : null);
         return;
       }
 
@@ -805,7 +784,7 @@ export default function CreateAlarmScreen() {
     void loadFormData();
   }, [
     isEditMode,
-    isOnboardingConversion,
+    isFromSetup,
     isReuseMode,
     applySocialSettingsToForm,
     replaceName,
@@ -813,7 +792,9 @@ export default function CreateAlarmScreen() {
     params.prefillCircleId,
     params.prefillGracePeriodSeconds,
     params.prefillLabel,
+    params.prefillRepeatDays,
     params.prefillRepeatSchedule,
+    params.prefillTime,
     params.prefillUseCaseType,
   ]);
 
@@ -868,26 +849,6 @@ export default function CreateAlarmScreen() {
     setNameFocusRequest((currentRequest) => currentRequest + 1);
   }, []);
 
-  const handleSelectFirstUseCase = useCallback(async (nextUseCaseType: UseCaseType) => {
-    const defaults = getCheckpointTemplateDefaults(nextUseCaseType);
-    setUseCaseType(defaults.useCaseType);
-    setLabel(defaults.label);
-    setEnteredPlace(null);
-    setCompletionMethod(defaults.completionMethod);
-    setChecklistItems([]);
-    setRepeatSchedule(defaults.repeatSchedule === 'once' ? 'daily' : defaults.repeatSchedule);
-    setGracePeriodSeconds(String(FIRST_RUN_GRACE_SECONDS));
-    setTime(createFirstRunTime(defaults.useCaseType));
-    setPickedScheduleDate(null);
-    setErrors({});
-    setActiveStep(1);
-    setExpandedField('schedule');
-    await trackAnalyticsEvent('use_case_selected', {
-      source: 'onboarding',
-      useCaseType: defaults.useCaseType,
-    });
-  }, []);
-
   const validateDetailsStep = useCallback(() => {
     const nextErrors: FormErrors = {};
 
@@ -927,21 +888,6 @@ export default function CreateAlarmScreen() {
     setErrors((currentErrors) => ({ ...currentErrors, expectedQrPayload: undefined }));
     handleReturnToDetailsStep();
   }, [handleReturnToDetailsStep]);
-
-  const handleReturnFromDetailsStep = useCallback(() => {
-    if (isOnboardingConversion || isFirstCheckpoint) {
-      setActiveStep(0);
-      setExpandedField(null);
-      return;
-    }
-
-    if (router.canGoBack()) {
-      router.back();
-      return;
-    }
-
-    router.replace(returnTo);
-  }, [isFirstCheckpoint, isOnboardingConversion, returnTo, router]);
 
   // Only intercept an actual attempt to leave an unfinished link-code step.
   // Once saving starts, the success redirect must be allowed to remove this screen.
@@ -1336,11 +1282,7 @@ export default function CreateAlarmScreen() {
         return;
       }
 
-      // Avoid a permission-state re-render while leaving for practice — that flash
-      // is what makes the create form reappear after the OS dialog.
-      if (!isOnboardingConversion) {
-        setNotificationPermissionState(nextNotificationPermissionState);
-      }
+      setNotificationPermissionState(nextNotificationPermissionState);
 
       if (!newAlarmIdRef.current) {
         newAlarmIdRef.current = `${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
@@ -1380,24 +1322,12 @@ export default function CreateAlarmScreen() {
         lastOutcome: undefined,
       };
 
-      // A practice clear is already happening in the foreground, so it does not
-      // need (and must not create) a local notification with a past trigger.
-      // Its immediate scheduledFor makes the alarm live; a successful clear
-      // schedules the first real recurring notification in RingingScreen.
-      const scheduled = isOnboardingConversion
-        ? {
-            notificationIds: [] as string[],
-            notificationRegistrations: [],
-            scheduledFor: new Date().toISOString(),
-            strategyKey: undefined,
-            omittedKinds: [],
-          }
-        : await scheduleAlarmNotificationAsync(
-            baseAlarm,
-            repeatSchedule === 'once'
-              ? { scheduledFor: combineDateAndTime(scheduleDate, time).toISOString() }
-              : undefined
-          );
+      const scheduled = await scheduleAlarmNotificationAsync(
+        baseAlarm,
+        repeatSchedule === 'once'
+          ? { scheduledFor: combineDateAndTime(scheduleDate, time).toISOString() }
+          : undefined
+      );
       scheduledNotificationIds = scheduled.notificationIds;
 
       if (isEditMode && sourceAlarm?.notificationIds) {
@@ -1406,7 +1336,6 @@ export default function CreateAlarmScreen() {
 
       const nextAlarm: Alarm = {
         ...baseAlarm,
-        isPracticeRun: isOnboardingConversion,
         notificationIds: scheduled.notificationIds,
         notificationRegistrations: scheduled.notificationRegistrations,
         scheduledFor: scheduled.scheduledFor,
@@ -1417,11 +1346,6 @@ export default function CreateAlarmScreen() {
         await updateAlarm(nextAlarm);
       } else {
         await saveNewAlarm(nextAlarm);
-        if (isOnboardingConversion) {
-          await trackAnalyticsEvent('demo_checkpoint_created', {
-            useCaseType,
-          });
-        }
         await trackAnalyticsEvent('recurring_checkpoint_saved', {
           useCaseType,
           repeatSchedule,
@@ -1434,17 +1358,9 @@ export default function CreateAlarmScreen() {
         });
       }
 
-      if (isOnboardingConversion && !isEditMode) {
-        await markOnboardingCompleted();
-        if (!navigation.isFocused()) return;
-        didNavigateAway = true;
-        router.replace({
-          pathname: '/ringing',
-          params: {
-            alarmId: nextAlarm.id,
-          },
-        });
-        return;
+      if (isFromSetup) {
+        await trackAnalyticsEvent('use_case_selected', { source: 'onboarding', useCaseType });
+        await finishOnboarding({ isSignedIn: Boolean(user) }).catch(() => null);
       }
 
       const exactAlarmAccess = await getExactAlarmAccessState();
@@ -1471,9 +1387,15 @@ export default function CreateAlarmScreen() {
         });
       }
 
-      if (!navigation.isFocused()) return;
+      // Closing this form while it saves uncovers setup, which still has to make way for Today.
+      if (!isFromSetup && !navigation.isFocused()) return;
       didNavigateAway = true;
-      if (returnTo === '/' || returnTo === '/alarms') {
+      if (isFromSetup) {
+        leaveSetup(
+          router,
+          (await readPendingCircleInvite()) ? '/circles' : { pathname: '/', params: { savedCheckpoint: nextAlarm.id } }
+        );
+      } else if (returnTo === '/' || returnTo === '/alarms') {
         router.replace({ pathname: returnTo, params: { savedCheckpoint: nextAlarm.id } });
       } else {
         router.replace(returnTo);
@@ -1507,7 +1429,7 @@ export default function CreateAlarmScreen() {
     getOneTimeScheduleError,
     gracePeriodSeconds,
     isEditMode,
-    isOnboardingConversion,
+    isFromSetup,
     isReuseMode,
     isScanCompletion,
     label,
@@ -1528,10 +1450,10 @@ export default function CreateAlarmScreen() {
     sourceAlarm,
     time,
     useCaseType,
+    user,
   ]);
 
-  const hasStartStep = isOnboardingConversion || isFirstCheckpoint;
-  const isSettingUp = hasStartStep && !isEditMode;
+  const isSettingUp = isFirstCheckpoint && !isEditMode;
 
   useEffect(() => {
     if (isSettingUp) {
@@ -1539,16 +1461,10 @@ export default function CreateAlarmScreen() {
     }
   }, [activeStep, isSettingUp]);
 
-  const totalSteps = hasStartStep ? (isScanCompletion ? 3 : 2) : isScanCompletion ? 2 : 1;
-  const currentStepNumber = hasStartStep
-    ? Math.min(activeStep + 1, totalSteps)
-    : activeStep === 2
-      ? totalSteps
-      : 1;
+  const totalSteps = isScanCompletion ? 2 : 1;
   const hasCheckpointName = label.trim().length > 0;
-  const stepProgressLabel = activeStep === 0 ? 'Routine' : activeStep === 2 ? 'Proof code' : 'Schedule';
-  const stepStageName = activeStep === 0 ? 'Next · Schedule'
-    : activeStep === 2 ? (hasLinkedProofCode ? 'Code linked' : 'Choose a code')
+  const stepProgressLabel = activeStep === 2 ? 'Proof code' : 'Schedule';
+  const stepStageName = activeStep === 2 ? (hasLinkedProofCode ? 'Code linked' : 'Choose a code')
     : isScanCompletion ? 'Next · Proof code'
     : hasCheckpointName && canSaveCheckpoint ? 'Ready to save' : 'Details';
 
@@ -1568,7 +1484,7 @@ export default function CreateAlarmScreen() {
 
   const stepProgress = (
     <CreateStepProgress
-      current={currentStepNumber}
+      current={activeStep}
       label={stepProgressLabel}
       stageName={stepStageName}
       total={totalSteps}
@@ -1584,12 +1500,12 @@ export default function CreateAlarmScreen() {
   }
 
   return (
-    <View style={styles.createRoot} pointerEvents={isSaving && isOnboardingConversion ? 'none' : 'auto'}>
+    <View style={styles.createRoot}>
       <AppScreen
         key={activeStep}
         contentStyle={styles.screenContent}
         footer={
-          activeStep === 0 || (activeStep === 2 && shouldShowCameraFallback && scannerPurpose !== 'test' && !hasLinkedProofCode) ? null : (
+          activeStep === 2 && shouldShowCameraFallback && scannerPurpose !== 'test' && !hasLinkedProofCode ? null : (
             <View style={styles.bottomFooter}>
               {keyboardVisible ? (
                 <FlowFooterButton label="Done" onPress={dismissKeyboard} />
@@ -1632,51 +1548,21 @@ export default function CreateAlarmScreen() {
         scrollRef={scrollViewRef}>
       <FlowTopBar
         leftAccessibilityLabel={
-          activeStep === 0
-            ? 'Close first checkpoint setup'
-            : activeStep === 1
-              ? isOnboardingConversion || isFirstCheckpoint
-                ? 'Back to starting point'
-                : 'Close create checkpoint'
-              : 'Back to create checkpoint'
+          activeStep === 2
+            ? 'Back to create checkpoint'
+            : isFromSetup
+              ? 'Back to first checkpoint'
+              : 'Close create checkpoint'
         }
-        leftIcon={activeStep === 0 || (activeStep === 1 && !(isOnboardingConversion || isFirstCheckpoint)) ? 'close' : 'chevron-back'}
-        onLeftPress={
-          activeStep === 0 ? handleCancel : activeStep === 1 ? handleReturnFromDetailsStep : handleReturnToDetailsStep
-        }
-        subtitle={
-          activeStep === 0
-            ? 'One routine to follow through on.'
-            : activeStep === 1
-              ? isOnboardingConversion
-                ? isScanCompletion
-                  ? 'Link a code, then try checking in.'
-                  : 'Try checking in before your first reminder.'
-                : isEditMode
-                  ? undefined
-                  : undefined
-              : isOnboardingConversion
-                ? 'Link a code, then try checking in.'
-                : 'Choose the code that proves completion.'
-        }
-        title={
-          activeStep === 0
-            ? 'Start with one'
-            : activeStep === 1
-              ? isEditMode
-                ? 'Edit checkpoint'
-                : isOnboardingConversion
-                  ? 'First checkpoint'
-                  : 'New checkpoint'
-              : 'Proof code'
-        }
+        leftIcon={activeStep === 1 && !isFromSetup ? 'close' : 'chevron-back'}
+        onLeftPress={activeStep === 1 ? handleCancel : handleReturnToDetailsStep}
+        subtitle={activeStep === 2 ? 'Choose the code that proves completion.' : undefined}
+        title={activeStep === 2 ? 'Proof code' : isEditMode ? 'Edit checkpoint' : 'New checkpoint'}
       />
 
       {totalSteps > 1 && activeStep !== 1 ? stepProgress : null}
 
-      {activeStep === 0 ? (
-        <FirstUseCaseStep colors={colors} onSelect={(nextUseCaseType) => void handleSelectFirstUseCase(nextUseCaseType)} />
-      ) : activeStep === 1 ? (
+      {activeStep === 1 ? (
         <CreateDetailsStep
           scrollRef={scrollViewRef}
           releaseScrollRef={releaseScroll}
@@ -1690,8 +1576,7 @@ export default function CreateAlarmScreen() {
           formattedTime={formattedTime}
           gracePeriodSeconds={gracePeriodSeconds}
           gracePreviewSeconds={gracePreviewSeconds}
-          guidedFirstRun={(isOnboardingConversion || isFirstCheckpoint) && !params.prefillCircleId}
-          startsPractice={isOnboardingConversion}
+          guidedFirstRun={isFirstCheckpoint && !params.prefillCircleId}
           isForCircle={Boolean(params.prefillCircleId)}
           label={label}
           key={nameRevision}
@@ -1744,7 +1629,7 @@ export default function CreateAlarmScreen() {
             setUseCaseType(defaults.useCaseType);
             setRepeatSchedule(defaults.repeatSchedule === 'once' ? 'daily' : defaults.repeatSchedule);
             setGracePeriodSeconds(
-              String(isOnboardingConversion || isFirstCheckpoint ? FIRST_RUN_GRACE_SECONDS : defaults.gracePeriodSeconds)
+              String(isFirstCheckpoint ? FIRST_RUN_GRACE_SECONDS : defaults.gracePeriodSeconds)
             );
             // Follow the new routine's suggestion unless this checkpoint already has its own way to finish.
             if (
@@ -1833,54 +1718,6 @@ export default function CreateAlarmScreen() {
   );
 }
 
-/** The time each routine starts from, so the list reads as places in the day. */
-function getFirstRunMinutes(useCaseType: UseCaseType) {
-  const time = createFirstRunTime(useCaseType);
-  return time.getHours() * 60 + time.getMinutes();
-}
-
-function FirstUseCaseStep({
-  colors,
-  onSelect,
-}: {
-  colors: ReturnType<typeof getAppColors>;
-  onSelect: (value: UseCaseType) => void;
-}) {
-  return (
-    <View style={styles.firstUseCaseLayout}>
-      <Text style={[styles.firstUseCaseIntro, { color: colors.textSoft }]}>
-        Pick a starting point. You can change everything.
-      </Text>
-      <View style={[styles.firstUseCaseList, { borderTopColor: colors.line }]}>
-        {[...FIRST_CHECKPOINT_TEMPLATES, {
-          ...getCheckpointTemplate('custom'), title: 'Write my own', description: 'Start with a blank name and choose how to check in.',
-        }].map((template) => (
-          <Pressable
-            accessibilityLabel={`${template.title}. ${template.description}`}
-            accessibilityRole="button"
-            key={template.id}
-            onPress={() => onSelect(template.id)}
-            style={({ pressed }) => [
-              styles.firstUseCaseCard,
-              { borderBottomColor: colors.line },
-              pressed && styles.pressed,
-            ]}>
-            <TimeGlyph active={template.id !== 'custom'} minutes={getFirstRunMinutes(template.id)} size={44} />
-            <View style={styles.firstUseCaseCopy}>
-              <Text style={[styles.firstUseCaseTitle, { color: colors.text }]}>{template.title}</Text>
-              <Text style={[styles.firstUseCaseDescription, { color: colors.textSoft }]}>{template.description}</Text>
-            </View>
-            <Ionicons color={colors.muted} name="chevron-forward" size={18} />
-          </Pressable>
-        ))}
-      </View>
-      <Text style={[styles.firstUseCaseNoteText, { color: colors.textSoft }]}>
-        Each one reminds you, then gives you a few minutes to check in.
-      </Text>
-    </View>
-  );
-}
-
 function CreateDetailsStep({
   scrollRef,
   releaseScrollRef,
@@ -1896,7 +1733,6 @@ function CreateDetailsStep({
   gracePreviewSeconds,
   globalSoundId,
   guidedFirstRun = false,
-  startsPractice,
   isForCircle,
   hasLinkedProofCode,
   label,
@@ -1958,7 +1794,6 @@ function CreateDetailsStep({
   gracePreviewSeconds: number;
   globalSoundId: NotificationSoundId;
   guidedFirstRun?: boolean;
-  startsPractice: boolean;
   /** Opened to add a checkpoint to a circle: show who sees it first. */
   isForCircle: boolean;
   hasLinkedProofCode: boolean;
@@ -2118,14 +1953,6 @@ function CreateDetailsStep({
           <View style={styles.stepProgressBlock}>{stepProgress}</View>
         </DisclosureContent>
         <View style={styles.detailsLayout}>
-          {startsPractice ? (
-            <View style={[styles.guidedBanner, { backgroundColor: colors.card }]}>
-              <Text style={[styles.guidedBannerText, { color: colors.text }]}>
-                Practice once now without affecting your score. Your regular schedule starts after practice.
-              </Text>
-            </View>
-          ) : null}
-
           <View style={styles.nameSection}>
             <AppInput
               autoCapitalize="sentences"
@@ -2235,7 +2062,7 @@ function CreateDetailsStep({
               setIsTimePickerVisible(false);
               onQuickTimeSelect(nextTime);
             }}
-            title={startsPractice ? 'Usual time' : 'Time'}
+            title="Time"
             value={time}
             visible={isTimePickerVisible}
           />
@@ -3645,7 +3472,6 @@ function CreateStepProgress({
       accessible
       accessibilityLabel={`Step ${current} of ${total}. ${label}. ${stageName}`}
       accessibilityRole="progressbar"
-      accessibilityValue={{ min: 1, max: total, now: current }}
       style={styles.stepProgress}>
       <View style={styles.stepProgressMarks}>
         {Array.from({ length: total }, (_, index) => (
@@ -3719,57 +3545,6 @@ const styles = StyleSheet.create({
     ...TextPresets.body,
     fontSize: 15,
     lineHeight: 20,
-  },
-  firstUseCaseLayout: {
-    gap: Spacing.lg,
-    paddingBottom: Spacing.xl,
-  },
-  firstUseCaseIntro: {
-    ...TextPresets.body,
-    fontSize: 17,
-    lineHeight: 24,
-  },
-  firstUseCaseList: {
-    borderTopWidth: StyleSheet.hairlineWidth,
-  },
-  firstUseCaseCard: {
-    alignItems: 'center',
-    borderBottomWidth: StyleSheet.hairlineWidth,
-    flexDirection: 'row',
-    gap: Spacing.lg,
-    minHeight: 88,
-    paddingVertical: Spacing.lg,
-  },
-  firstUseCaseCopy: {
-    flex: 1,
-    gap: 4,
-    minWidth: 0,
-  },
-  firstUseCaseTitle: {
-    ...TextPresets.label,
-    fontSize: 18,
-    letterSpacing: -0.3,
-    lineHeight: 24,
-  },
-  firstUseCaseDescription: {
-    ...TextPresets.body,
-    fontSize: 15,
-    lineHeight: 20,
-  },
-  firstUseCaseNoteText: {
-    ...TextPresets.body,
-    fontSize: 14,
-    lineHeight: 20,
-  },
-  guidedBanner: {
-    borderCurve: 'continuous',
-    borderRadius: Radius.md,
-    padding: Spacing.lg,
-  },
-  guidedBannerText: {
-    ...TextPresets.body,
-    fontSize: 15,
-    lineHeight: 21,
   },
   fieldCard: {
     borderBottomWidth: StyleSheet.hairlineWidth,

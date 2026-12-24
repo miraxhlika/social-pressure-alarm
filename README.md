@@ -113,6 +113,7 @@ The app sends anonymous usage events to the `usage_events` table, mainly to see 
 - `supabase/migrations/20261222120000_usage_events.sql` adds the table, the `record_usage_events` function the app calls, and the `setup_funnel` view. Until it is applied, phones keep their latest 250 events and try again later.
 - `supabase/migrations/20261223090000_usage_events_retention.sql` schedules a daily job that deletes events six months after they arrive. `setup_funnel` therefore covers the last six months.
 - Open `setup_funnel` in the Supabase dashboard to see, per app version, how many people reached each setup step and how many stopped there. The app itself can't read any of this.
+- Setup is one screen, so a new install reports `welcome`, `schedule` and `saved`, plus `account` or `proof_code` if someone signs in or links a code. `how`, `permissions` and `routine` only come from older versions.
 - Development builds only log events. Start Metro with `EXPO_PUBLIC_SEND_USAGE=1` to send them.
 
 ## Crash reports
