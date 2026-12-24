@@ -1183,7 +1183,9 @@ export default function AccountScreen() {
         <FeedbackMessage colors={dataFeedbackColors} message={dataFeedback.message} />
       ) : null}
       <Text style={[styles.localFooter, { color: colors.textSoft }]}>
-        Checkpoints stay on this device unless you turn on sync.
+        {user
+          ? 'Checkpoints are kept on this device and in your account.'
+          : 'Checkpoints stay on this device unless you sign in.'}
       </Text>
 
       {helpRows.length > 0 ? (
