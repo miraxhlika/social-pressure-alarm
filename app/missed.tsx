@@ -519,7 +519,7 @@ export default function MissedScreen() {
 
       <GentleReveal delayMs={0} distance={10} style={[styles.hero, largeText && styles.heroStacked]}>
         <View style={styles.heroCopy}>
-          <Text accessibilityRole="header" style={[styles.title, { color: colors.text }]}>{state.alarm.label}</Text>
+          <Text accessibilityRole="header" maxFontSizeMultiplier={1.6} style={[styles.title, { color: colors.text }]}>{state.alarm.label}</Text>
           <Text style={[styles.subtitle, { color: colors.textSoft }]}>Missed {missedAtLabel}.</Text>
           {nextRunLabel ? (
             <Text style={[styles.subtitle, { color: colors.textSoft }]}>Next run {nextRunLabel}.</Text>
