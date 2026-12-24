@@ -5,6 +5,7 @@ import { pgcrypto } from 'npm:@electric-sql/pglite@0.4.6/contrib/pgcrypto';
 
 const MIGRATIONS = new URL('../migrations/', import.meta.url);
 const BLOCK_MIGRATION = '20261225100000_block_and_report.sql';
+const REPORT_ALERT_MIGRATION = '20261226090000_report_alerts.sql';
 
 type Row = Record<string, unknown>;
 type Role = 'anon' | 'authenticated' | 'service_role';
@@ -307,6 +308,7 @@ const seeded = await createDatabase();
 await seed(seeded);
 const beforeMigration = (await seeded.clone()) as PGlite;
 await applyMigration(seeded, BLOCK_MIGRATION);
+await applyMigration(seeded, REPORT_ALERT_MIGRATION);
 
 function test(name: string, run: (db: PGlite) => Promise<void>) {
   Deno.test({
@@ -684,6 +686,35 @@ test('a report sent twice is one report, with what the reporter saw', async (db)
   assertEquals(reports[1].details, null);
   const unknownReason = await getError(as(db, 'ana', REPORT, [reportId(3), PEOPLE.bruno, 'rude', null, null, null]));
   assert(unknownReason?.includes('content_reports_reason_check'), `Received ${unknownReason}`);
+});
+
+test('the alert job finds each open report once, and still can after a failed send', async (db) => {
+  for (const index of [1, 2, 3]) {
+    await as(db, 'ana', REPORT, [reportId(index), PEOPLE.bruno, 'spam', null, null, null]);
+  }
+  await db.query(`update content_reports set status = 'dismissed', handled_at = now() where id = $1`, [reportId(3)]);
+  const findWaiting = async () =>
+    await inRole(
+      db,
+      'service_role',
+      '',
+      async (tx) =>
+        (
+          await tx.query<Row>(
+            `select id from content_reports where status = 'open' and owner_alerted_at is null order by id`
+          )
+        ).rows
+    );
+
+  assertEquals(await findWaiting(), [{ id: reportId(1) }, { id: reportId(2) }]);
+  await inRole(db, 'service_role', '', async (tx) =>
+    await tx.query('update content_reports set owner_alerted_at = now() where id = $1', [reportId(1)])
+  );
+  assertEquals(await findWaiting(), [{ id: reportId(2) }]);
+  assertEquals((await read(db, 'select * from open_reports')).length, 2, 'An alerted report still has to be handled');
+
+  const peek = await attempt(db, 'authenticated', PEOPLE.ana, 'select owner_alerted_at from content_reports');
+  assertEquals('code' in peek && peek.code, '42501');
 });
 
 test('a report never copies what the reporter couldn’t see', async (db) => {
