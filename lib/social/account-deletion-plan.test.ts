@@ -56,6 +56,7 @@ Deno.test('only the given accounts are cleared from the phone', () => {
     'social-pressure-alarm/store/user-2',
     'social-pressure-alarm/onboarding',
     'social-pressure-alarm/usage-sharing',
+    'social-pressure-alarm/new-user-since',
     'sb-project-auth-token',
     'other/user-1',
   ];

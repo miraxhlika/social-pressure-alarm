@@ -69,7 +69,7 @@ Deno.test('a ringing checkpoint wins over an upcoming one, then the earliest win
 });
 
 Deno.test('badge reflects how the checkpoint is completed', () => {
-  assertEquals(getCheckpointActivityBadge(makeAlarm()), { kind: 'confirm', label: 'Hold to confirm' });
+  assertEquals(getCheckpointActivityBadge(makeAlarm()), { kind: 'confirm', label: 'Open to check in' });
   assertEquals(getCheckpointActivityBadge(makeAlarm({ completionMethod: 'scan', proofCodeType: 'qr' })), {
     kind: 'scan',
     label: 'QR Scan',
@@ -99,7 +99,7 @@ Deno.test('payload carries the window, place hint, and links', () => {
     alarmId: 'alarm-1',
     title: 'Checkpoint',
     badgeKind: 'confirm',
-    badgeLabel: 'Hold to confirm',
+    badgeLabel: 'Open to check in',
     placeHint: 'Bathroom cabinet',
     firesAtMs: NOW,
     deadlineMs: NOW + 300 * 1000,
@@ -127,4 +127,34 @@ Deno.test('app and widget compile identical CheckpointActivityAttributes', () =>
   if (moduleCopy !== widgetCopy) {
     throw new Error('CheckpointActivityAttributes.swift differs between the module and the widget target');
   }
+});
+
+function readSwift(path: string) {
+  return Deno.readTextFileSync(new URL(`../${path}`, import.meta.url));
+}
+
+const MODULE_SWIFT = 'modules/checkpoint-live-activity/ios/CheckpointLiveActivityModule.swift';
+const WIDGET_SWIFT = 'targets/checkpoint-live-activity/CheckpointLiveActivityWidget.swift';
+
+Deno.test('the Lock Screen never asks for a hold, which only works in the app', () => {
+  for (const path of [
+    MODULE_SWIFT,
+    WIDGET_SWIFT,
+    'modules/checkpoint-live-activity/ios/CheckpointActivityAttributes.swift',
+    'targets/checkpoint-live-activity/CheckpointActivityAttributes.swift',
+  ]) {
+    assertEquals([path, readSwift(path).includes('Hold to confirm')], [path, false]);
+  }
+});
+
+Deno.test('the caption stays true when the card is not redrawn at the deadline', () => {
+  assertEquals(readSwift(WIDGET_SWIFT).includes('Check in by \\(state.deadline'), false);
+});
+
+Deno.test('the module and the widget agree on how soon iOS can redraw the card', () => {
+  const moduleRule = readSwift(MODULE_SWIFT).match(/firesAt\.timeIntervalSince\(Date\(\)\) > ([\d* ]+) \?/)?.[1];
+  const widgetRule = readSwift(WIDGET_SWIFT).match(/minimumStaleDelay: TimeInterval = ([\d* ]+)\n/)?.[1];
+
+  assertEquals(moduleRule, '2 * 60');
+  assertEquals(widgetRule, moduleRule);
 });

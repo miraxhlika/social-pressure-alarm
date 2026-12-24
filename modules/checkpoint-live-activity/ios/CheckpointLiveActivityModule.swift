@@ -9,7 +9,7 @@ struct CheckpointActivityPayload: Record {
   @Field var alarmId: String = ""
   @Field var title: String = ""
   @Field var badgeKind: String = "confirm"
-  @Field var badgeLabel: String = "Hold to confirm"
+  @Field var badgeLabel: String = "Open to check in"
   @Field var placeHint: String = ""
   @Field var firesAtMs: Double = 0
   @Field var deadlineMs: Double = 0
@@ -90,10 +90,12 @@ enum CheckpointActivityController {
       deadline: deadline
     )
     // Going stale makes the system re-render the widget, which is how the UI
-    // moves on at `firesAt` or `deadline` without the app running. iOS never
-    // does it sooner than two minutes after an update, so the widget has an
-    // `imminent` layout that needs no re-render.
-    let staleDate = Date() < firesAt ? firesAt : deadline
+    // moves on at `firesAt` or `deadline` without the app running. There is only
+    // one such moment per update, and iOS never honors it sooner than two minutes
+    // after the update. When `firesAt` is closer than that, the widget shows its
+    // `imminent` layout, which stays true past `firesAt`, so `deadline` is the
+    // one to spend it on.
+    let staleDate = firesAt.timeIntervalSince(Date()) > 2 * 60 ? firesAt : deadline
     let content = ActivityContent(state: state, staleDate: staleDate, relevanceScore: 100)
 
     var existing: CheckpointActivity?

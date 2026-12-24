@@ -1272,6 +1272,10 @@ async function reconcileAlarmSchedules(store: AlarmStore, runtimeStore: AlarmRun
       throw error;
     }
 
+    if (scheduled.evictedIds.length > 0) {
+      nextRuntimeStore = withoutReminders(nextRuntimeStore, scheduled.evictedIds);
+    }
+
     nextRuntimeStore.alarms[alarm.id] = {
       notificationIds: scheduled.notificationIds,
       notificationRegistrations: scheduled.notificationRegistrations,
@@ -1786,6 +1790,30 @@ export async function readAlarmStore(): Promise<AlarmStore> {
   return hydrateAlarmRuntimeForCurrentUser();
 }
 
+function withoutReminders(runtimeStore: AlarmRuntimeStore, notificationIds: readonly string[]): AlarmRuntimeStore {
+  return {
+    ...runtimeStore,
+    alarms: Object.fromEntries(
+      Object.entries(runtimeStore.alarms).map(([alarmId, metadata]) => [
+        alarmId,
+        {
+          ...metadata,
+          notificationIds: metadata.notificationIds?.filter((id) => !notificationIds.includes(id)),
+          notificationRegistrations: metadata.notificationRegistrations?.filter(
+            (registration) => !notificationIds.includes(registration.identifier)
+          ),
+        },
+      ])
+    ),
+  };
+}
+
+/** Drops reminders that were cancelled to make room for another checkpoint. */
+export async function forgetReminders(notificationIds: readonly string[]) {
+  const { runtimeStore } = await readLocalAlarmState();
+  await writeRuntimeStore(withoutReminders(runtimeStore, notificationIds));
+}
+
 export async function getAlarms() {
   const store = await readAlarmStore();
   return sortAlarms(store.alarms);
@@ -2197,9 +2225,11 @@ export async function resolveAlarm(
     const registered = await registerReminders(updatedAlarm).catch(() => null);
 
     if (registered) {
+      // Read again: making room may have dropped another checkpoint's reminders.
+      const { runtimeStore: latestRuntimeStore } = await readLocalAlarmState();
       nextRuntimeStore = {
-        ...nextRuntimeStore,
-        alarms: { ...nextRuntimeStore.alarms, [updatedAlarm.id]: registered },
+        ...latestRuntimeStore,
+        alarms: { ...latestRuntimeStore.alarms, [updatedAlarm.id]: registered },
       };
       await writeRuntimeStore(nextRuntimeStore);
     }

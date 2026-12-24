@@ -116,7 +116,7 @@ export function getCheckpointActivityBadge(
     return { kind: 'scan', label: alarm.proofCodeType === 'barcode' ? 'Barcode Scan' : 'QR Scan' };
   }
 
-  return { kind: 'confirm', label: 'Hold to confirm' };
+  return { kind: 'confirm', label: 'Open to check in' };
 }
 
 /** `/ringing` itself sends a checkpoint that isn't due yet to its details. */

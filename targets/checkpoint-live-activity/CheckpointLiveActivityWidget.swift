@@ -8,8 +8,8 @@ private let dial = DialPalette.tropical
 // MARK: - Phase
 
 /// Live Activities have no timeline, so the widget works out its phase from
-/// the clock each time it renders. The app sets the stale date to the next
-/// boundary (`firesAt`, then `deadline`), which makes the system re-render.
+/// the clock each time it renders. The app sets one stale date, at which the
+/// system re-renders: `firesAt`, or `deadline` once `firesAt` is near or past.
 private enum CheckpointPhase {
   case upcoming
   /// Due so soon that the re-render at `firesAt` may come late. Everything
@@ -20,6 +20,7 @@ private enum CheckpointPhase {
 }
 
 /// iOS marks an activity stale no sooner than this after its last update.
+/// CheckpointLiveActivityModule.swift picks the stale date by the same rule.
 private let minimumStaleDelay: TimeInterval = 2 * 60
 
 private extension CheckpointActivityAttributes.ContentState {
@@ -119,7 +120,9 @@ private struct PhaseCaption: View {
     case .imminent:
       Text("Due \(state.firesAt, style: .time)")
     case .live:
-      Text("Check in by \(state.deadline, style: .time)")
+      Text("Window \(state.firesAt, style: .time) to \(state.deadline, style: .time)")
+        .lineLimit(1)
+        .minimumScaleFactor(0.75)
     case .closed:
       Text("Window closed")
     }
@@ -199,7 +202,9 @@ private struct LockScreenBanner: View {
         }
       }
 
-      FinishLine(state: state)
+      if phase != .closed {
+        FinishLine(state: state)
+      }
 
       GraceProgressBar(state: state, phase: phase)
     }
@@ -260,7 +265,9 @@ struct CheckpointLiveActivityWidget: Widget {
 
         DynamicIslandExpandedRegion(.bottom) {
           VStack(alignment: .leading, spacing: 8) {
-            FinishLine(state: state)
+            if phase != .closed {
+              FinishLine(state: state)
+            }
             GraceProgressBar(state: state, phase: phase)
           }
           .padding(.horizontal, 4)
@@ -271,8 +278,8 @@ struct CheckpointLiveActivityWidget: Widget {
           .accessibilityElement(children: .ignore)
           .accessibilityLabel(state.title)
       } compactTrailing: {
-        // ActivityKit may keep the same view across firesAt. A labeled deadline
-        // remains accurate through the whole window, even without a refresh.
+        // ActivityKit may keep the same view across firesAt, so before it this
+        // names the deadline. The countdown ends at 0:00 without a refresh.
         let clock = state.deadline.formatted(
           date: .omitted,
           time: Calendar.current.component(.second, from: state.deadline) == 0 ? .shortened : .standard
@@ -280,6 +287,11 @@ struct CheckpointLiveActivityWidget: Widget {
         Group {
           if phase == .closed {
             Text("Closed")
+          } else if phase == .live {
+            // A timer takes all the width it is offered, so it needs a fixed one.
+            CountdownText(state: state, phase: phase)
+              .multilineTextAlignment(.trailing)
+              .frame(width: 52, alignment: .trailing)
           } else {
             Text("By \(clock)")
               .accessibilityLabel("Check in by \(clock)")

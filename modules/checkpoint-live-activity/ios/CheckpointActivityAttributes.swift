@@ -14,7 +14,7 @@ struct CheckpointActivityAttributes: ActivityAttributes {
     var title: String
     /// `scan`, `checklist`, or `confirm`. Picks the badge glyph.
     var badgeKind: String
-    /// `QR Scan`, `Barcode Scan`, `Checklist`, or `Hold to confirm`.
+    /// `QR Scan`, `Barcode Scan`, `Checklist`, or `Open to check in`.
     var badgeLabel: String
     /// Saved place or object, e.g. "Bathroom cabinet". Empty when unset.
     var placeHint: String

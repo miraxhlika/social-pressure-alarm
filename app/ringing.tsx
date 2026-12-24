@@ -1591,7 +1591,7 @@ export default function RingingScreen() {
           </Pressable>
           <GlassSurface camera material="control" style={styles.scannerTitleWrap}>
             <View style={styles.scannerTitleRow}>
-              <Text style={styles.scannerTitle}>Scan code</Text>
+              <Text maxFontSizeMultiplier={1.3} style={styles.scannerTitle}>Scan code</Text>
               <View
                 style={[
                   styles.scannerTimerBadge,
@@ -1605,6 +1605,7 @@ export default function RingingScreen() {
                   },
                 ]}>
                 <Text
+                  maxFontSizeMultiplier={1.3}
                   style={[
                     styles.scannerTimerText,
                     {
@@ -1620,7 +1621,11 @@ export default function RingingScreen() {
                 </Text>
               </View>
             </View>
-            <Text accessibilityLiveRegion="polite" numberOfLines={1} style={styles.scannerSubtitle}>
+            <Text
+              accessibilityLiveRegion="polite"
+              maxFontSizeMultiplier={1.3}
+              numberOfLines={1}
+              style={styles.scannerSubtitle}>
               {completionMessage ?? `${placeObjectLabel} · ${cameraStatusLabel}`}
             </Text>
           </GlassSurface>

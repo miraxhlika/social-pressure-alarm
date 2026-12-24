@@ -124,6 +124,7 @@ import { useAppDialog } from '@/providers/app-dialog-provider';
 import { useSocialSession } from '@/providers/social-session-provider';
 import {
   Alarm,
+  AlarmNotificationKind,
   AlarmSocialSettings,
   AlarmProofCodeType,
   ChecklistItem,
@@ -1447,16 +1448,24 @@ export default function CreateAlarmScreen() {
       }
 
       const exactAlarmAccess = await getExactAlarmAccessState();
-      if (scheduled.omittedKinds.length > 0 || exactAlarmAccess === 'inexact') {
-        const omittedCopy = scheduled.omittedKinds.length > 0
-          ? ` Optional ${scheduled.omittedKinds.join(' and ')} reminders were omitted because the device notification limit was reached.`
-          : '';
-        const timingCopy = exactAlarmAccess === 'inexact'
-          ? ' Android exact alarm access is off, so the reminder may be delayed. You can enable it from Account → Notifications.'
-          : '';
+      const omittedKinds: AlarmNotificationKind[] = scheduled.omittedKinds;
+      const missingExtras = [
+        omittedKinds.includes('urgency') ? 'last call' : null,
+        omittedKinds.includes('readiness') ? 'evening prep' : null,
+      ].filter((name) => name !== null);
+      const warnings = [
+        exactAlarmAccess === 'inexact'
+          ? 'Exact timing is off, so reminders may arrive late. Turn it on in Settings, under Notifications.'
+          : null,
+        missingExtras.length > 0
+          ? `Your phone’s notification limit is reached, so this checkpoint has no ${missingExtras.join(' or ')}.`
+          : null,
+      ].filter((warning) => warning !== null);
+
+      if (warnings.length > 0) {
         await alert({
           title: 'Checkpoint saved with a warning',
-          description: `${timingCopy}${omittedCopy}`.trim(),
+          description: warnings.join(' '),
           icon: 'notifications-outline',
           tone: 'warning',
         });
@@ -2837,10 +2846,10 @@ function LinkCodeStep({
               <View style={styles.testScanCopy}>
                 <Text style={[styles.testScanTitle, { color: colors.text }]}>Walk to your code</Text>
                 <Text style={[styles.testScanDescription, { color: colors.textSoft }]}>
-                  {walking ? 'Start where you’ll hear the alarm. Walk to the code and scan it there.'
+                  {walking ? 'Start where you’ll get the reminder. Walk to the code and scan it there.'
                     : proofCodeVerifiedAt ? 'This code matched on this device.'
                     : isMade ? 'Print your sticker and place it where the routine happens.'
-                    : 'Try reaching the linked code before the alarm starts.'}
+                    : 'Try reaching the linked code before the first reminder.'}
                 </Text>
               </View>
               <StatusPill label={proofCodeVerifiedAt ? 'Matched' : 'Untested'} tone={proofCodeVerifiedAt ? 'success' : 'default'} />
