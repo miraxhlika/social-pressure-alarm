@@ -70,7 +70,7 @@ export function FlowTopBar({
             {leftIcon ? (
               <Ionicons color={colors.text} name={leftIcon} size={20} />
             ) : (
-              <Text style={[styles.topBarActionText, { color: colors.text }]}>{leftLabel}</Text>
+              <Text maxFontSizeMultiplier={1.6} style={[styles.topBarActionText, { color: colors.text }]}>{leftLabel}</Text>
             )}
           </Pressable>
         ) : null}
@@ -113,7 +113,7 @@ export function FlowTopBar({
             {rightIcon ? (
               <Ionicons color={rightForeground} name={rightIcon} size={rightIsPrimary ? 22 : 20} />
             ) : (
-              <Text style={[styles.topBarActionText, { color: rightForeground }]}>{rightLabel}</Text>
+              <Text maxFontSizeMultiplier={1.6} style={[styles.topBarActionText, { color: rightForeground }]}>{rightLabel}</Text>
             )}
           </Pressable>
         ) : null}
