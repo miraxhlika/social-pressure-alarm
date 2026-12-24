@@ -32,6 +32,7 @@ import Animated, {
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { scheduleOnRN } from 'react-native-worklets';
 
+import { PersonSheet, PersonSheetOpener, PersonSheetTarget } from '@/components/person-sheet';
 import { OutcomePreview } from '@/components/ui/outcome-preview';
 import { getInitials, CircleSeat, CircleTable, PersonDisc, SeatStatus } from '@/components/ui/circle-table';
 import { AppButton } from '@/components/ui/app-button';
@@ -65,6 +66,7 @@ import {
 import { useColorScheme } from '@/hooks/use-color-scheme';
 import { trackAnalyticsEvent } from '@/lib/analytics';
 import { haptics } from '@/lib/haptics';
+import { formatDoneLate } from '@/lib/late-log-plan';
 import {
   SOCIAL_CIRCLES_CACHE_MAX_AGE_MS,
   createSocialCircle,
@@ -97,6 +99,7 @@ import {
 } from '@/lib/social/pending-invite';
 import { sendCircleNudge, sendCircleNudgeReply } from '@/lib/social/push';
 import { getSocialQueueSummary } from '@/lib/social/queue';
+import { PersonOutcome, describePersonOutcome, getCircleRunner, getServerMessage } from '@/lib/social/safety-plan';
 import { CircleInvitePreview, SocialCircleSummary, SocialFeedItem } from '@/lib/social/types';
 import { useAppDialog } from '@/providers/app-dialog-provider';
 import { useMaterialPreferences } from '@/providers/material-preferences';
@@ -106,7 +109,7 @@ import { CompletionMethod, QueuedAlarmEvent } from '@/types/alarm';
 const AnimatedPressable = Animated.createAnimatedComponent(Pressable);
 
 function getErrorMessage(error: unknown, fallback: string) {
-  return error instanceof Error ? error.message : fallback;
+  return getServerMessage(error) ?? (error instanceof Error ? error.message : fallback);
 }
 
 function formatMemberCount(count: number) {
@@ -145,7 +148,10 @@ type CircleActivityItem = EventReactionState & {
   outcome: 'confirmed' | 'missed';
   completionMethod?: CompletionMethod;
   checklistItemCount?: number;
+  /** Only on a miss. */
+  doneLateAt?: string;
   person: string;
+  handle: string;
   checkpointLabel: string;
   resolvedAt: string;
   canSendNudge: boolean;
@@ -235,6 +241,7 @@ function buildCircleActivityFeed(
       completionMethod: event.sharePayload.completionMethod,
       checklistItemCount: event.sharePayload.checklistItemCount,
       person: 'You',
+      handle: '',
       checkpointLabel: event.alarmLabel,
       resolvedAt: event.resolvedAt,
       canSendNudge: false,
@@ -256,10 +263,16 @@ function buildCircleActivityFeed(
       outcome: item.outcome,
       completionMethod: item.sharePayload.completionMethod,
       checklistItemCount: item.sharePayload.checklistItemCount,
+      doneLateAt: item.outcome === 'missed' ? item.sharePayload.doneLateAt : undefined,
       person: item.isOwnEvent ? 'You' : item.actorDisplayName,
+      handle: item.actorHandle,
       checkpointLabel: item.alarmLabel,
       resolvedAt: item.resolvedAt,
-      canSendNudge: item.outcome === 'missed' && !item.isOwnEvent,
+      // Nothing to nudge about once it is done. A nudge already sent stays, with its reply.
+      canSendNudge:
+        item.outcome === 'missed' &&
+        !item.isOwnEvent &&
+        (!item.sharePayload.doneLateAt || item.nudges.viewerHasNudged),
       canCheer: item.outcome === 'confirmed' && !item.isOwnEvent,
       nudges: item.nudges,
       reactions: item.reactions,
@@ -470,6 +483,8 @@ export default function CirclesScreen() {
   const { reduceMotion } = useMaterialPreferences();
   const insets = useSafeAreaInsets();
   const { alert } = useAppDialog();
+  const [personTarget, setPersonTarget] = useState<PersonSheetTarget | null>(null);
+  const personOpenerRef = useRef<PersonSheetOpener | null>(null);
   const [sheetError, setSheetError] = useState('');
   const copyFeedbackTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
@@ -943,6 +958,31 @@ export default function CirclesScreen() {
     }
   };
 
+  const handleOpenPerson = (item: CircleActivityItem, opener: PersonSheetOpener) => {
+    haptics.selection();
+    personOpenerRef.current = opener;
+    setPersonTarget({
+      id: item.actorId,
+      displayName: item.person,
+      handle: item.handle,
+      circleId: item.circleId,
+      circleName: item.circleName,
+      circleRunner: getCircleRunner(circles.find((circle) => circle.id === item.circleId), item.actorId),
+      alarmEventId: item.id,
+    });
+  };
+
+  // The server has already hidden them, so this only catches the screen up.
+  const handlePersonDone = (outcome: PersonOutcome, person: PersonSheetTarget) => {
+    setActivityItems((currentItems) =>
+      currentItems.filter(
+        (item) => item.actorId !== person.id || (outcome === 'removed' && item.circleId !== person.circleId)
+      )
+    );
+    flashStatusFeedback(describePersonOutcome(person.displayName, outcome));
+    void loadCircles({ force: true });
+  };
+
   const handleReplyToNudge = async (item: CircleActivityItem) => {
     setReplyingEventId(item.id);
 
@@ -1350,6 +1390,7 @@ export default function CirclesScreen() {
                           isNudging={nudgingEventId === item.id}
                           item={item}
                           key={item.id}
+                          onOpenPerson={handleOpenPerson}
                           onSendNudge={handleSendNudge}
                           isReplying={replyingEventId === item.id}
                           onReplyToNudge={handleReplyToNudge}
@@ -1620,6 +1661,12 @@ export default function CirclesScreen() {
           </Animated.View>
         </KeyboardAvoidingView>
       </Modal>
+      <PersonSheet
+        onClose={() => setPersonTarget(null)}
+        onDone={handlePersonDone}
+        openerRef={personOpenerRef}
+        target={personTarget}
+      />
     </>
   );
 }
@@ -1872,6 +1919,7 @@ function CircleActivityCard({
   isNudging,
   isReplying,
   item,
+  onOpenPerson,
   onReplyToNudge,
   onSendNudge,
   onToggleCheer,
@@ -1882,6 +1930,7 @@ function CircleActivityCard({
   isNudging: boolean;
   isReplying: boolean;
   item: CircleActivityItem;
+  onOpenPerson: (item: CircleActivityItem, opener: PersonSheetOpener) => void;
   onReplyToNudge: (item: CircleActivityItem) => void;
   onSendNudge: (item: CircleActivityItem, messageKey: NudgeMessageKey) => void;
   onToggleCheer: (item: CircleActivityItem, reactionType: CircleReactionType) => void;
@@ -1925,7 +1974,20 @@ function CircleActivityCard({
                 {item.checkpointLabel}
               </Text>
             </Text>
+            {item.isOwnEvent || item.isPending ? null : (
+              <AppIconButton
+                accessibilityLabel={`More options for ${item.person}`}
+                icon="ellipsis-horizontal"
+                onPress={(event) => onOpenPerson(item, event.currentTarget)}
+                style={styles.activityMore}
+                variant="ghost"
+              />
+            )}
           </View>
+
+          {item.doneLateAt ? (
+            <Text style={[styles.activityMeta, { color: colors.textSoft }]}>{formatDoneLate(item.doneLateAt)}</Text>
+          ) : null}
 
           <Text style={[styles.activityMeta, { color: colors.textSoft }]}>
             {formatActivityTime(item.resolvedAt)}
@@ -2363,9 +2425,16 @@ const styles = StyleSheet.create({
   },
   activityTitle: {
     ...TextPresets.body,
+    flex: 1,
     fontSize: 17,
     letterSpacing: -0.2,
     lineHeight: 23,
+  },
+  // A full-size target that lines its dots up with the first line and the edge, and adds no height.
+  activityMore: {
+    marginBottom: -11,
+    marginRight: -12,
+    marginTop: -10,
   },
   activityRow: {
     alignItems: 'flex-start',

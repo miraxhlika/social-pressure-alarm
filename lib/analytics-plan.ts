@@ -32,7 +32,8 @@ export type AnalyticsPayloadMap = {
   };
   onboarding_completed: {
     mode: 'local' | 'optional_sign_in';
-    cameraPermission: 'granted' | 'denied' | 'undetermined';
+    /** Only sent by versions whose setup asked about the camera. */
+    cameraPermission?: 'granted' | 'denied' | 'undetermined';
     notificationPermission: 'granted' | 'provisional' | 'denied' | 'undetermined';
   };
   use_case_selected: {
@@ -62,7 +63,7 @@ export type AnalyticsPayloadMap = {
   };
   first_miss: CheckpointPayload;
   miss_recovery_action: CheckpointPayload & {
-    action: 'reschedule' | 'edit' | 'retry' | 'grace_pass';
+    action: 'reschedule' | 'edit' | 'retry' | 'grace_pass' | 'log_late';
   };
   invite_sent: Record<string, never>;
   invite_accepted: Record<string, never>;

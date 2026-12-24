@@ -6,7 +6,8 @@ import {
 } from '@/types/alarm';
 import { sortFailureHistory, sortSuccessHistory } from '@/lib/checkpoint-streak';
 import { normalizeSharedCompletionDetails } from '@/lib/checkpoint-completion';
-import { getSocialSession, getSupabaseClient } from '@/lib/social/client';
+import { readLateLog } from '@/lib/late-log-plan';
+import { getSocialSessionForSync, getSupabaseClient } from '@/lib/social/client';
 
 type AlarmEventProgressRow = {
   alarm_id: string;
@@ -64,6 +65,7 @@ function mapFailureEntry(row: AlarmEventProgressRow): FailureHistoryEntry | null
     label: row.alarm_label,
     scheduledFor: row.scheduled_for ?? undefined,
     failedAt: row.resolved_at,
+    ...readLateLog(row.metadata),
   };
 }
 
@@ -110,7 +112,7 @@ export function buildAccountProgressState(rows: AlarmEventProgressRow[]): Accoun
 
 export async function listMyAlarmEventHistory(limitCount = MAX_HISTORY_ENTRIES) {
   const client = getSupabaseClient();
-  const session = await getSocialSession();
+  const session = await getSocialSessionForSync();
 
   if (!client || !session?.user) {
     return [] as AlarmEventProgressRow[];
@@ -121,7 +123,8 @@ export async function listMyAlarmEventHistory(limitCount = MAX_HISTORY_ENTRIES) 
     .select('alarm_id, alarm_label, outcome, resolved_at, scheduled_for, metadata')
     .eq('user_id', session.user.id)
     .order('resolved_at', { ascending: false })
-    .limit(Math.max(1, Math.min(500, Math.trunc(limitCount))));
+    .limit(Math.max(1, Math.min(500, Math.trunc(limitCount))))
+    .retry(false);
 
   if (error) {
     throw error;

@@ -1,5 +1,5 @@
 import type { GracePassEvent } from '@/lib/grace-pass-sync';
-import { getSocialSession, getSupabaseClient } from '@/lib/social/client';
+import { getSocialSessionForSync, getSupabaseClient } from '@/lib/social/client';
 
 type GracePassEventRow = {
   kind: 'earned' | 'used';
@@ -14,7 +14,7 @@ const MISSING_TABLE_CODES = ['PGRST205', '42P01'];
 
 async function getGracePassContext() {
   const client = getSupabaseClient();
-  const session = await getSocialSession();
+  const session = await getSocialSessionForSync();
   return client && session?.user ? { client, userId: session.user.id } : null;
 }
 
@@ -30,7 +30,8 @@ export async function listMyGracePassEvents(): Promise<GracePassEvent[]> {
     .select('kind, occurred_at, alarm_id, missed_at')
     .eq('user_id', context.userId)
     .order('occurred_at', { ascending: false })
-    .limit(MAX_GRACE_PASS_EVENTS);
+    .limit(MAX_GRACE_PASS_EVENTS)
+    .retry(false);
 
   if (error) {
     throw error;

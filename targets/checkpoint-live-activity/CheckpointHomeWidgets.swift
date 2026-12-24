@@ -108,7 +108,7 @@ private func streakText(_ streak: Int) -> String {
   streak > 0 ? "\(streak) in a row" : "No streak yet"
 }
 
-/// "Rings in 2 hr, 5 min" while upcoming; "Closes in 4:12" while ringing.
+/// "Due in 2 hr, 5 min" while upcoming; "Closes in 4:12" while the window is open.
 private struct CountdownLine: View {
   let checkpoint: ResolvedCheckpoint
   let phase: ResolvedCheckpoint.Phase
@@ -116,7 +116,7 @@ private struct CountdownLine: View {
 
   var body: some View {
     HStack(spacing: 4) {
-      Text(phase == .ringing ? "Closes in" : "Rings in")
+      Text(phase == .ringing ? "Closes in" : "Due in")
         .foregroundStyle(palette.inkSoft)
       Text(phase == .ringing ? checkpoint.deadline : checkpoint.firesAt, style: phase == .ringing ? .timer : .relative)
         .monospacedDigit()

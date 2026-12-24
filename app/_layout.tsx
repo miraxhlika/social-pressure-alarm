@@ -16,6 +16,8 @@ import { useAlarmRuntime } from '@/hooks/use-alarm-runtime';
 import { useColorScheme } from '@/hooks/use-color-scheme';
 import { useSocialRuntime } from '@/hooks/use-social-runtime';
 import { readLocalAlarmStore } from '@/lib/alarms';
+import { getOnboardingGate } from '@/lib/first-setup-plan';
+import { markNewUserSince } from '@/lib/new-user-since';
 import { markOnboardingCompleted, readOnboardingState } from '@/lib/onboarding';
 import { syncCrashReports } from '@/lib/crash-reports';
 import { readCircleInviteUrl } from '@/lib/social/invite-link';
@@ -98,15 +100,16 @@ function AppNavigation() {
           store.successHistory.length > 0 ||
           store.failureHistory.length > 0;
 
-        if (onboardingState.status === 'pending' && hasExistingUsage) {
-          await markOnboardingCompleted();
-          return;
+        const gate = getOnboardingGate({ hasExistingUsage, rootSegment, status: onboardingState.status });
+
+        // Reminders start with a last call for people who are new here.
+        if ((onboardingState.status === 'pending' || onboardingState.status === 'active') && !hasExistingUsage) {
+          await markNewUserSince().catch(() => null);
         }
 
-        if (
-          (onboardingState.status === 'pending' || onboardingState.status === 'active') &&
-          rootSegment !== 'onboarding'
-        ) {
+        if (gate === 'complete') {
+          await markOnboardingCompleted();
+        } else if (gate === 'open') {
           router.replace('/onboarding');
         }
       } finally {
@@ -176,6 +179,12 @@ function AppNavigation() {
             />
             <Stack.Screen
               name="circle/[id]"
+              options={{
+                animation: reduceMotion ? 'none' : 'slide_from_right',
+              }}
+            />
+            <Stack.Screen
+              name="blocked"
               options={{
                 animation: reduceMotion ? 'none' : 'slide_from_right',
               }}

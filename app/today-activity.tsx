@@ -27,6 +27,7 @@ import {
 import { ALARM_RUNTIME_CACHE_MAX_AGE_MS, hydrateAlarmRuntimeForCurrentUser, readAlarmStore } from '@/lib/alarms';
 import { getCompletionMethodLabel } from '@/lib/checkpoint-completion';
 import { haptics } from '@/lib/haptics';
+import { formatDoneLate } from '@/lib/late-log-plan';
 import { useMaterialPreferences } from '@/providers/material-preferences';
 import { AlarmStore } from '@/types/alarm';
 import { useGoBack } from '@/hooks/use-go-back';
@@ -77,7 +78,11 @@ function getTodayActivityEvents(store: AlarmStore): TodayActivityEvent[] {
     .filter((entry) => isSameLocalDay(getFailureOccurrenceTimestamp(entry)))
     .map<TodayActivityEvent>((entry) => ({
       alarmId: entry.alarmId,
-      description: entry.gracedAt ? 'Missed, then a Grace Pass was used' : 'No check-in received in time',
+      description: entry.doneLateAt
+        ? `${formatDoneLate(entry.doneLateAt)}${entry.gracedAt ? ' · Pass used' : ''}`
+        : entry.gracedAt
+          ? 'Missed, then a Grace Pass was used'
+          : 'No check-in received in time',
       id: `miss-${entry.alarmId}-${entry.failedAt}`,
       occurredAt: getFailureOccurrenceTimestamp(entry),
       statusLabel: entry.gracedAt ? 'Forgiven' : 'Missed',

@@ -35,6 +35,7 @@ import { Plot, PlotStatus } from '@/components/ui/plot';
 import { dockSpring, homeRevealTiming, pressInTiming, settleTiming } from '@/constants/motion';
 import { AppColors, Fonts, Gutter, Radius, Spacing, TabularType, TextPresets, getAppColors } from '@/constants/theme';
 import { useColorScheme } from '@/hooks/use-color-scheme';
+import { useReturnToApp } from '@/hooks/use-return-to-app';
 import { useSavedCheckpoint } from '@/hooks/use-saved-checkpoint';
 import { useSnoozedUntil } from '@/hooks/use-snoozed-until';
 import {
@@ -47,6 +48,7 @@ import {
   ALARM_RUNTIME_CACHE_MAX_AGE_MS,
   formatAlarmRuntimeTime,
   hydrateAlarmRuntimeForCurrentUser,
+  readLocalAlarmStore,
   spendGracePassForMissedCheckpoint,
 } from '@/lib/alarms';
 import { trackAnalyticsEvent } from '@/lib/analytics';
@@ -55,6 +57,7 @@ import { ComebackMoment, getComebackMoment } from '@/lib/comeback-plan';
 import { getAlarmPhaseLabel, getPrimaryAlarm } from '@/lib/dashboard';
 import { canCheckInEarly } from '@/lib/early-check-in';
 import { haptics } from '@/lib/haptics';
+import { formatDoneLate } from '@/lib/late-log-plan';
 import {
   getNotificationPermissionState,
   isNotificationPermissionEnabled,
@@ -63,7 +66,7 @@ import { ProgressSummary, getProgressSummary } from '@/lib/progress';
 import { DayMark, getWeekMarks } from '@/lib/week-marks';
 import { useAppDialog } from '@/providers/app-dialog-provider';
 import { useMaterialPreferences } from '@/providers/material-preferences';
-import { Alarm, FailureHistoryEntry, SuccessHistoryEntry } from '@/types/alarm';
+import { Alarm, AlarmStore, FailureHistoryEntry, SuccessHistoryEntry } from '@/types/alarm';
 
 /** How long a checkpoint picked out on the rim stays in the middle of the dial. */
 const SELECTION_MS = 6000;
@@ -95,6 +98,8 @@ type TimelineItem = {
   destination: 'ringing' | 'checkpoint' | 'missed';
   /** A miss a Grace Pass was used on. Shown, but not counted against the day. */
   isForgiven?: boolean;
+  /** Logged after the window closed. Still a miss, but there is nothing left to recover. */
+  isDoneLate?: boolean;
 };
 
 type HeroMood = 'calm' | 'soon' | 'live' | 'cleared' | 'missed';
@@ -139,7 +144,7 @@ function formatDueDistance(timestamp: string | number | Date, now = new Date()) 
   const distanceMs = new Date(timestamp).getTime() - now.getTime();
 
   if (distanceMs <= 0) {
-    return 'Ringing now';
+    return 'Due now';
   }
 
   const totalMinutes = Math.max(1, Math.round(distanceMs / 60000));
@@ -174,7 +179,8 @@ function getHeroPresentation(
   alarm: Alarm | null,
   phaseLabel: string,
   now = new Date(),
-  snoozedUntil?: number
+  snoozedUntil?: number,
+  doneLateAt?: string
 ) {
   if (!alarm) {
     return {
@@ -198,6 +204,17 @@ function getHeroPresentation(
     };
   }
 
+  if (phaseLabel === 'Missed' && doneLateAt) {
+    return {
+      badgeLabel: 'Missed',
+      countdownReadout: formatDoneLate(doneLateAt),
+      dayHeadline: null,
+      detail: '',
+      isFutureDay: false,
+      mood: 'calm' as HeroMood,
+    };
+  }
+
   if (phaseLabel === 'Missed') {
     return {
       badgeLabel: 'Missed',
@@ -218,7 +235,7 @@ function getHeroPresentation(
 
     return {
       badgeLabel: snoozeLabel ? 'Snoozed' : 'Live',
-      countdownReadout: snoozeLabel ?? 'Ringing now',
+      countdownReadout: snoozeLabel ?? 'Due now',
       dayHeadline: null,
       detail: task,
       isFutureDay: false,
@@ -389,6 +406,14 @@ function getUniqueTodayMisses(failureHistory: FailureHistoryEntry[]) {
   return [...entriesByKey.values()];
 }
 
+/** When this checkpoint's current run was logged late, such as a one-time checkpoint that stays on the dial. */
+function getDoneLateAt(alarm: Alarm, failureHistory: FailureHistoryEntry[]) {
+  const runAt = alarm.scheduledFor ? new Date(alarm.scheduledFor).getTime() : null;
+  return failureHistory.find(
+    (entry) => entry.alarmId === alarm.id && new Date(getFailureOccurrenceTimestamp(entry)).getTime() === runAt
+  )?.doneLateAt;
+}
+
 function getTodayTimeline(
   successHistory: SuccessHistoryEntry[],
   failureHistory: FailureHistoryEntry[],
@@ -417,9 +442,16 @@ function getTodayTimeline(
     id: `miss-${entry.alarmId}-${entry.failedAt}`,
     alarmId: entry.alarmId,
     title: entry.label,
-    detail: entry.gracedAt ? 'Covered by a Grace Pass' : hasRetried(entry) ? 'Missed, then tried again' : 'Missed',
+    detail: entry.doneLateAt
+      ? `${formatDoneLate(entry.doneLateAt)}${entry.gracedAt ? ' · Pass used' : ''}`
+      : entry.gracedAt
+        ? 'Covered by a Grace Pass'
+        : hasRetried(entry)
+          ? 'Missed, then tried again'
+          : 'Missed',
     statusLabel: entry.gracedAt ? 'Forgiven' : 'Missed',
     isForgiven: Boolean(entry.gracedAt),
+    isDoneLate: Boolean(entry.doneLateAt),
     tone: 'danger',
     sortAt: new Date(getFailureOccurrenceTimestamp(entry)).getTime(),
     timeLabel: formatTimelineTime(getFailureOccurrenceTimestamp(entry)),
@@ -540,8 +572,10 @@ function SpringPressable({
 }) {
   const { reduceMotion } = useMaterialPreferences();
   const scale = useSharedValue(1);
+  const opacity = useSharedValue(1);
 
   const animatedStyle = useAnimatedStyle(() => ({
+    opacity: opacity.get(),
     transform: [{ scale: scale.get() }],
   }));
 
@@ -552,11 +586,14 @@ function SpringPressable({
       accessibilityRole="button"
       onPress={onPress}
       onPressIn={() => {
-        if (!reduceMotion) {
+        if (reduceMotion) {
+          opacity.set(0.7);
+        } else {
           scale.set(withTiming(scaleTo, pressInTiming));
         }
       }}
       onPressOut={() => {
+        opacity.set(1);
         if (!reduceMotion) {
           scale.set(withSpring(1, dockSpring));
         }
@@ -717,7 +754,7 @@ export default function TodayScreen() {
     return () => clearInterval(interval);
   }, []);
 
-  const loadHome = useCallback(async () => {
+  const loadHome = useCallback(async ({ isReturn = false } = {}) => {
     const requestId = loadHomeRequestRef.current + 1;
     loadHomeRequestRef.current = requestId;
 
@@ -725,9 +762,9 @@ export default function TodayScreen() {
       setIsLoading(true);
     }
 
-    try {
+    const showStore = async (loadStore: Promise<AlarmStore>) => {
       const [store, notificationPermissionState, offeredComebacks] = await Promise.all([
-        hydrateAlarmRuntimeForCurrentUser({ maxAgeMs: ALARM_RUNTIME_CACHE_MAX_AGE_MS }),
+        loadStore,
         getNotificationPermissionState(),
         readOfferedComebacks(),
       ]);
@@ -745,8 +782,20 @@ export default function TodayScreen() {
           notificationsEnabled: isNotificationPermissionEnabled(notificationPermissionState),
         });
       }
+    };
+
+    try {
+      if (isReturn) {
+        // A Done on the Lock Screen is usually saved by now, so it can show before the account is read.
+        await showStore(readLocalAlarmStore());
+      }
+
+      await showStore(
+        hydrateAlarmRuntimeForCurrentUser(isReturn ? {} : { maxAgeMs: ALARM_RUNTIME_CACHE_MAX_AGE_MS })
+      );
     } catch (error) {
-      if (loadHomeRequestRef.current === requestId) {
+      // What is on screen is still right when only the refresh failed.
+      if (loadHomeRequestRef.current === requestId && !(isReturn && hasLoadedHomeRef.current)) {
         setLoadError(
           error instanceof Error ? error.message : 'Today could not be loaded right now.'
         );
@@ -763,6 +812,13 @@ export default function TodayScreen() {
     useCallback(() => {
       setNowTick(Date.now());
       void loadHome();
+    }, [loadHome])
+  );
+
+  useReturnToApp(
+    useCallback(() => {
+      setNowTick(Date.now());
+      void loadHome({ isReturn: true });
     }, [loadHome])
   );
 
@@ -809,15 +865,20 @@ export default function TodayScreen() {
   const nowDate = useMemo(() => new Date(nowTick), [nowTick]);
   const primaryAlarm = useMemo(() => getPrimaryAlarm(state.alarms), [state.alarms]);
   const focusedPhaseLabel = getAlarmPhaseLabel(primaryAlarm);
+  const primaryDoneLateAt = useMemo(
+    () => (primaryAlarm ? getDoneLateAt(primaryAlarm, state.failureHistory) : undefined),
+    [primaryAlarm, state.failureHistory]
+  );
   const hero = useMemo(
     () =>
       getHeroPresentation(
         primaryAlarm,
         focusedPhaseLabel,
         nowDate,
-        primaryAlarm ? snoozedUntil.get(primaryAlarm.id) : undefined
+        primaryAlarm ? snoozedUntil.get(primaryAlarm.id) : undefined,
+        primaryDoneLateAt
       ),
-    [primaryAlarm, focusedPhaseLabel, nowDate, snoozedUntil]
+    [primaryAlarm, primaryDoneLateAt, focusedPhaseLabel, nowDate, snoozedUntil]
   );
 
   const weeklyReliability = getWeeklyReliabilityCopy(state.progressSummary);
@@ -871,7 +932,7 @@ export default function TodayScreen() {
     hero.isFutureDay &&
     todayTimeline.length > 0 &&
     todayTimeline.every((item) => item.tone === 'success' || item.tone === 'danger');
-  const hasMissedToday = todayTimeline.some(canRecover);
+  const hasMissedToday = todayTimeline.some(countsAsMissed);
 
   const { height: windowHeight, width: windowWidth } = useWindowDimensions();
   const dialSize = Math.min(windowWidth - Gutter * 2 + Spacing.lg, 400);
@@ -1009,7 +1070,7 @@ export default function TodayScreen() {
 
       {!isLoading && !loadError && state.alarms.length > 0 && !state.notificationsEnabled ? (
         <FlowListRow
-          description="Checkpoints can’t alert you until notifications are on."
+          description="Checkpoints can’t remind you until notifications are on."
           leading={<Ionicons color={colors.danger} name="notifications-off-outline" size={22} />}
           onPress={() => router.push('/account')}
           title="Reminders are off"
@@ -1192,6 +1253,7 @@ function UpcomingCheckpointCard({ alarm, onPress }: { alarm: Alarm; onPress: () 
       ? 'Tomorrow'
       : scheduled.toLocaleDateString([], { day: 'numeric', month: 'short', weekday: 'short' })
     : 'Next run';
+  const isLargeText = useWindowDimensions().fontScale >= 1.4;
 
   return (
     <View style={[styles.rowShell, { borderTopColor: colors.line }]}>
@@ -1201,7 +1263,7 @@ function UpcomingCheckpointCard({ alarm, onPress }: { alarm: Alarm; onPress: () 
         style={styles.row}>
         <TimeGlyph minutes={alarm.hour * 60 + alarm.minute} />
         <View style={styles.rowCopy}>
-          <Text numberOfLines={1} style={[styles.rowTitle, { color: colors.text }]}>
+          <Text numberOfLines={isLargeText ? 2 : 1} style={[styles.rowTitle, { color: colors.text }]}>
             {alarm.label}
           </Text>
           <Text style={[styles.rowDetail, { color: colors.textSoft }]}>{dateLabel}</Text>
@@ -1221,12 +1283,18 @@ const TIMELINE_PLOT: Record<TimelineItem['tone'], PlotStatus> = {
   warning: 'live',
 };
 
-/** A miss that still counts and can be acted on. */
-function canRecover(item: TimelineItem) {
+/** A miss that still counts, so the day isn't simply done. */
+function countsAsMissed(item: TimelineItem) {
   return item.destination === 'missed' && !item.isForgiven;
 }
 
+/** A miss that still counts and can be acted on. */
+function canRecover(item: TimelineItem) {
+  return countsAsMissed(item) && !item.isDoneLate;
+}
+
 function getTimelineColor(item: TimelineItem, colors: AppColors) {
+  if (item.isDoneLate) return colors.textSoft;
   if (item.tone === 'danger') return colors.danger;
   return item.tone === 'warning' ? colors.warning : colors.textSoft;
 }
@@ -1235,29 +1303,37 @@ function TimelineRow({ item, onPress }: { item: TimelineItem; onPress: () => voi
   const colors = getAppColors(useColorScheme());
   const showRecover = canRecover(item);
   const isPast = item.tone === 'success' || item.tone === 'danger';
+  const isLargeText = useWindowDimensions().fontScale >= 1.4;
 
   return (
     <View style={[styles.rowShell, { borderTopColor: colors.line }]}>
       <SpringPressable
         accessibilityHint={showRecover ? 'Opens ways to recover from this miss' : undefined}
-        accessibilityLabel={`${item.title}. ${item.detail}. ${item.timeLabel}`}
+        accessibilityLabel={
+          item.isDoneLate
+            ? `${item.title}. Missed at ${item.timeLabel}. ${item.detail}`
+            : `${item.title}. ${item.detail}. ${item.timeLabel}`
+        }
         onPress={onPress}
         style={styles.row}>
         <View style={styles.rowPlot}>
           <Plot size={20} status={TIMELINE_PLOT[item.tone]} />
         </View>
         <View style={styles.rowCopy}>
-          <Text numberOfLines={1} style={[styles.rowTitle, { color: colors.text }]}>
+          <Text numberOfLines={isLargeText ? 2 : 1} style={[styles.rowTitle, { color: colors.text }]}>
             {item.title}
           </Text>
           <Text
-            numberOfLines={1}
+            numberOfLines={isLargeText || item.isDoneLate ? 2 : 1}
             style={[styles.rowDetail, { color: item.isForgiven ? colors.textSoft : getTimelineColor(item, colors) }]}>
             {item.detail}
-            {showRecover ? (
+            {showRecover && !isLargeText ? (
               <Text style={[styles.rowAction, { color: colors.accent }]}>{'   Recover'}</Text>
             ) : null}
           </Text>
+          {showRecover && isLargeText ? (
+            <Text style={[styles.rowDetail, styles.rowAction, { color: colors.accent }]}>Recover</Text>
+          ) : null}
         </View>
         <ClockText color={isPast ? colors.textSoft : colors.text} maxFontSizeMultiplier={1.4} size={24}>
           {item.timeLabel}

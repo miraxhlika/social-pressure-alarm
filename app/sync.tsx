@@ -10,6 +10,9 @@ import { Spacing, TextPresets, getAppColors, Gutter } from '@/constants/theme';
 import { useColorScheme } from '@/hooks/use-color-scheme';
 import { hydrateAlarmRuntimeForCurrentUser } from '@/lib/alarms';
 import { trackAnalyticsEvent } from '@/lib/analytics';
+import { legalLinks, openLegalLink } from '@/lib/legal-links';
+import { finishOnboarding, leaveSetup, markOnboardingActive } from '@/lib/onboarding';
+import { readPendingCircleInvite } from '@/lib/social/pending-invite';
 import { writeScopedStorageValue } from '@/lib/storage';
 import { useAppDialog } from '@/providers/app-dialog-provider';
 import { useSocialSession } from '@/providers/social-session-provider';
@@ -26,16 +29,18 @@ export default function SyncScreen() {
   const { authProviderInFlight, configured, continueWithApple, continueWithGoogle } = useSocialSession();
   const supportsAppleSignIn = Platform.OS === 'ios';
   const isSyncing = Boolean(authProviderInFlight);
-  const nextRoute =
-    params.next === 'first-checkpoint'
-      ? ({ pathname: '/create', params: { onboardingMode: 'convert_demo' } } as const)
-      : ('/circles' as const);
+  const isSettingUp = params.next === 'first-checkpoint';
 
   useEffect(() => {
-    if (params.next === 'first-checkpoint') {
+    if (isSettingUp) {
       void trackAnalyticsEvent('setup_step_viewed', { step: 'account' });
     }
-  }, [params.next]);
+  }, [isSettingUp]);
+
+  const openFirstCheckpoint = async () => {
+    await markOnboardingActive('setup');
+    leaveSetup(router, '/onboarding');
+  };
 
   const handleEnableSync = async (provider: 'apple' | 'google') => {
     if (!configured) {
@@ -54,8 +59,16 @@ export default function SyncScreen() {
       } else {
         await continueWithGoogle();
       }
-      await hydrateAlarmRuntimeForCurrentUser();
-      router.replace(nextRoute);
+      const store = await hydrateAlarmRuntimeForCurrentUser();
+
+      if (!isSettingUp) {
+        router.replace('/circles');
+      } else if (store.alarms.length > 0) {
+        await finishOnboarding({ isSignedIn: true });
+        leaveSetup(router, (await readPendingCircleInvite()) ? '/circles' : '/');
+      } else {
+        await openFirstCheckpoint();
+      }
     } catch (error) {
       await alert({
         description: error instanceof Error ? error.message : 'Sync could not be enabled right now.',
@@ -69,8 +82,8 @@ export default function SyncScreen() {
   const handleKeepLocalOnly = async () => {
     await writeScopedStorageValue(SYNC_CHOICE_STORAGE_KEY, 'local-only');
 
-    if (params.next === 'first-checkpoint') {
-      router.replace({ pathname: '/create', params: { onboardingMode: 'convert_demo' } });
+    if (isSettingUp) {
+      await openFirstCheckpoint();
       return;
     }
 
@@ -78,16 +91,22 @@ export default function SyncScreen() {
     goBack();
   };
 
+  const handleOpenLink = async (address: string) => {
+    try {
+      await openLegalLink(address);
+    } catch {
+      await alert({ title: 'Couldn’t open that', description: `You can find it at ${address}`, tone: 'warning' });
+    }
+  };
+
   return (
     <AppScreen contentStyle={styles.content}>
-      {params.next !== 'first-checkpoint' ? (
-        <FlowTopBar
-          leftAccessibilityLabel="Go back"
-          leftIcon="chevron-back"
-          onLeftPress={isSyncing ? undefined : goBack}
-          title="Sync"
-        />
-      ) : null}
+      <FlowTopBar
+        leftAccessibilityLabel="Go back"
+        leftIcon="chevron-back"
+        onLeftPress={isSyncing ? undefined : goBack}
+        title="Sync"
+      />
       <DayDial size={176} style={styles.dial} />
       <View style={styles.header}>
         <Text accessibilityRole="header" style={[styles.title, { color: colors.text }]}>Keep a copy</Text>
@@ -119,8 +138,38 @@ export default function SyncScreen() {
           onPress={() => void handleKeepLocalOnly()}
           variant="ghost"
         />
+        {legalLinks.termsUrl && legalLinks.privacyUrl ? (
+          <Text style={[styles.legal, { color: colors.textSoft }]}>
+            By continuing you agree to the{' '}
+            <LegalLink address={legalLinks.termsUrl} label="Terms of use" onOpen={handleOpenLink} /> and{' '}
+            <LegalLink address={legalLinks.privacyUrl} label="Privacy policy" onOpen={handleOpenLink} />.
+          </Text>
+        ) : null}
       </View>
     </AppScreen>
+  );
+}
+
+function LegalLink({
+  address,
+  label,
+  onOpen,
+}: {
+  address: string;
+  label: string;
+  onOpen: (address: string) => Promise<void>;
+}) {
+  const colors = getAppColors(useColorScheme());
+
+  return (
+    <Text
+      accessibilityRole="link"
+      onPress={() => {
+        void onOpen(address);
+      }}
+      style={[styles.legalLink, { color: colors.text }]}>
+      {label}
+    </Text>
   );
 }
 
@@ -152,5 +201,15 @@ const styles = StyleSheet.create({
   actions: {
     gap: Spacing.sm,
     marginTop: 'auto',
+  },
+  // Spaced out, because the links in it have to be tapped.
+  legal: {
+    ...TextPresets.body,
+    fontSize: 15,
+    lineHeight: 26,
+    textAlign: 'center',
+  },
+  legalLink: {
+    textDecorationLine: 'underline',
   },
 });

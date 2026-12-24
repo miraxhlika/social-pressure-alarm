@@ -1,5 +1,6 @@
 import { createClient, type SupabaseClient } from 'https://esm.sh/@supabase/supabase-js@2';
 
+import { getBlockedIds } from '../_shared/blocks.ts';
 import { resolveNudgeMessage, resolveNudgeReply } from './nudge-messages.ts';
 
 type AlertAction = 'missed_checkpoint' | 'nudge' | 'nudge_reply' | 'cheer';
@@ -183,7 +184,10 @@ async function getEligibleMissedAlertRecipientIds(event: AlarmEventRow) {
     throw error;
   }
 
-  const memberIds = ((memberships ?? []) as { user_id: string }[]).map((membership) => membership.user_id);
+  const blockedIds = await getBlockedIds(admin, event.user_id);
+  const memberIds = ((memberships ?? []) as { user_id: string }[])
+    .map((membership) => membership.user_id)
+    .filter((userId) => !blockedIds.has(userId));
   const profileById = await getProfilesById(memberIds);
 
   return memberIds.filter((userId) => {
@@ -300,6 +304,11 @@ async function handleNudge(alarmEventId: string, callerId: string, messageKey: s
     throw new Error('Function is missing Supabase environment configuration.');
   }
 
+  // The same answer as for a miss that is gone, so it doesn't reveal a block.
+  if ((await getBlockedIds(admin, callerId)).has(event.user_id)) {
+    return jsonResponse({ error: 'That shared miss is no longer available.' }, 404);
+  }
+
   const { data: memberships, error: membershipError } = await admin
     .from('circle_memberships')
     .select('user_id, notifications_enabled')
@@ -383,13 +392,19 @@ async function handleNudgeReply(alarmEventId: string, callerId: string, replyKey
     throw new Error('Function is missing Supabase environment configuration.');
   }
 
-  const { data, error } = await admin
+  const blockedIds = await getBlockedIds(admin, callerId);
+  let unanswered = admin
     .from('circle_nudges')
     .update({ replied_at: new Date().toISOString(), reply_key: reply.key })
     .eq('alarm_event_id', alarmEventId)
     .eq('recipient_user_id', callerId)
-    .is('reply_key', null)
-    .select('circle_id, sender_user_id');
+    .is('reply_key', null);
+
+  if (blockedIds.size > 0) {
+    unanswered = unanswered.not('sender_user_id', 'in', `(${[...blockedIds].join(',')})`);
+  }
+
+  const { data, error } = await unanswered.select('circle_id, sender_user_id');
 
   if (error) {
     throw error;
@@ -473,6 +488,10 @@ async function handleCheer(alarmEventId: string, callerId: string) {
 
   if (event.user_id === callerId) {
     return jsonResponse({ delivered: 0, reason: 'own_event' });
+  }
+
+  if ((await getBlockedIds(admin, callerId)).has(event.user_id)) {
+    return jsonResponse({ delivered: 0, reason: 'not_shared_clear' });
   }
 
   // The caller's reaction row is the authorization: RLS only lets circle members insert it.

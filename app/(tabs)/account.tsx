@@ -3,7 +3,7 @@ import { type ReactNode, useCallback, useEffect, useLayoutEffect, useRef, useSta
 import { Ionicons } from '@expo/vector-icons';
 import { useCameraPermissions } from 'expo-camera';
 import type { User } from '@supabase/supabase-js';
-import { useRouter } from 'expo-router';
+import { useFocusEffect, useRouter } from 'expo-router';
 import { AccessibilityInfo, AppState, I18nManager, Linking, Platform, Pressable, Share, StyleSheet, Switch, Text, View, useWindowDimensions } from 'react-native';
 import Animated, { useAnimatedStyle, useSharedValue, withTiming } from 'react-native-reanimated';
 
@@ -12,7 +12,7 @@ import { AppCard } from '@/components/ui/app-card';
 import { AppInput } from '@/components/ui/app-input';
 import { AppScreen } from '@/components/ui/app-screen';
 import { FlowTopBar } from '@/components/ui/flow-primitives';
-import { getNotificationSoundOption } from '@/lib/notification-sounds';
+import { getReminderSummary } from '@/lib/notification-preferences-plan';
 import { SoundscapePicker } from '@/components/soundscape-picker';
 import { LoadingBlock } from '@/components/ui/loading-block';
 import { StateCard } from '@/components/ui/state-card';
@@ -23,6 +23,7 @@ import { useColorScheme } from '@/hooks/use-color-scheme';
 import { readAlarmStore, readLocalAlarmStore, resetAlarmStore } from '@/lib/alarms';
 import { readUsageSharingPreference, saveUsageSharingPreference } from '@/lib/analytics';
 import { syncCrashReports } from '@/lib/crash-reports';
+import { legalLinks, openLegalLink } from '@/lib/legal-links';
 import { clearDayOffRecords } from '@/lib/day-off';
 import {
   ExactAlarmAccessState,
@@ -44,6 +45,7 @@ import {
   cancelAllCheckpointNotificationsAsync,
   ensureNotificationPermissionsAsync,
   getNotificationPermissionState,
+  isNotificationPermissionEnabled,
   readNotificationPreferences,
   saveNotificationPreferences,
   syncNotificationStrategyAsync,
@@ -61,7 +63,7 @@ import {
 } from '@/lib/social/profile-defaults';
 import { registerSignedInDevicePushToken } from '@/lib/social/push';
 import { resetSocialSyncState } from '@/lib/social/queue';
-import { getActiveStorageScope } from '@/lib/storage';
+import { GUEST_STORAGE_SCOPE, getActiveStorageScope } from '@/lib/storage';
 import { useAppDialog } from '@/providers/app-dialog-provider';
 import { useMaterialPreferences } from '@/providers/material-preferences';
 import { useSocialSession } from '@/providers/social-session-provider';
@@ -158,8 +160,11 @@ function getFeedbackColors(tone: FormFeedbackTone, colors: ReturnType<typeof get
   };
 }
 
-function getNotificationPermissionLabel(state: NotificationPermissionState) {
+/** Nothing until the phone has answered, so a row never says "Not set" by mistake. */
+function getNotificationPermissionLabel(state: NotificationPermissionState | null) {
   switch (state) {
+    case null:
+      return undefined;
     case 'granted':
       return 'Allowed';
     case 'provisional':
@@ -185,11 +190,15 @@ function getNotificationPermissionTone(state: NotificationPermissionState) {
 }
 
 function getCameraPermissionLabel(permission: ReturnType<typeof useCameraPermissions>[0]) {
-  if (permission?.granted) {
+  if (!permission) {
+    return undefined;
+  }
+
+  if (permission.granted) {
     return 'Allowed';
   }
 
-  if (permission?.canAskAgain === false) {
+  if (permission.canAskAgain === false) {
     return 'Blocked';
   }
 
@@ -222,7 +231,7 @@ export default function AccountScreen() {
   const [hasAttemptedProfileSubmit, setHasAttemptedProfileSubmit] = useState(false);
   const [profileFeedback, setProfileFeedback] = useState<FormFeedback | null>(null);
   const [notificationPermissionState, setNotificationPermissionState] =
-    useState<NotificationPermissionState>('undetermined');
+    useState<NotificationPermissionState | null>(null);
   const [exactAlarmAccessState, setExactAlarmAccessState] = useState<ExactAlarmAccessState>('unsupported');
   const [liveActivityAvailability, setLiveActivityAvailability] =
     useState<LiveActivityAvailability>('unsupported');
@@ -233,11 +242,15 @@ export default function AccountScreen() {
   const [savedReminderPreferences, setSavedReminderPreferences] = useState(DEFAULT_NOTIFICATION_PREFERENCES);
   const [isReminderPreferencesLoading, setIsReminderPreferencesLoading] = useState(true);
   const [isReminderPreferencesSubmitting, setIsReminderPreferencesSubmitting] = useState(false);
+  const reminderScopeRef = useRef<string | null>(null);
+  const hasUnsavedRemindersRef = useRef(false);
   const [reminderFeedback, setReminderFeedback] = useState<FormFeedback | null>(null);
   const [dataFeedback, setDataFeedback] = useState<FormFeedback | null>(null);
   const [isExportingData, setIsExportingData] = useState(false);
   const [isDeletingData, setIsDeletingData] = useState(false);
   const [isDeletingAccount, setIsDeletingAccount] = useState(false);
+  const isDataActionRunningRef = useRef(false);
+  const isDataBusy = isExportingData || isDeletingData || isDeletingAccount;
   const [deviceFeedback, setDeviceFeedback] = useState<FormFeedback | null>(null);
   const [activeSettingsPanel, setActiveSettingsPanel] = useState<SettingsPanel>(null);
   const suggestedDisplayName = createSuggestedDisplayName(user);
@@ -291,45 +304,65 @@ export default function AccountScreen() {
   const notificationPermissionLabel = getNotificationPermissionLabel(notificationPermissionState);
   const cameraPermissionLabel = getCameraPermissionLabel(cameraPermission);
 
-  const loadReminderSettings = useCallback(async () => {
-    setIsReminderPreferencesLoading(true);
+  const refreshPermissionStates = useCallback(async () => {
+    const [permissionState, exactAlarmState] = await Promise.all([
+      getNotificationPermissionState(),
+      getExactAlarmAccessState(),
+    ]);
 
+    setNotificationPermissionState(permissionState);
+    setExactAlarmAccessState(exactAlarmState);
+    setLiveActivityAvailability(getLiveActivityAvailability());
+
+    // The only warnings say that notifications are blocked.
+    if (isNotificationPermissionEnabled(permissionState)) {
+      setReminderFeedback((current) => (current?.tone === 'warning' ? null : current));
+    }
+    // The setters never change. Without them here, React Compiler skips this screen.
+  }, [setExactAlarmAccessState, setLiveActivityAvailability, setNotificationPermissionState, setReminderFeedback]);
+
+  const loadReminderSettings = useCallback(async () => {
     try {
-      const [storedPreferences, permissionState, exactAlarmState, liveActivityPreference, usagePreference] = await Promise.all([
+      const [storedPreferences, scope, liveActivityPreference, usagePreference] = await Promise.all([
         readNotificationPreferences(),
-        getNotificationPermissionState(),
-        getExactAlarmAccessState(),
+        getActiveStorageScope(),
         readLiveActivityPreference(),
         readUsageSharingPreference(),
+        refreshPermissionStates(),
       ]);
 
-      setReminderPreferences(storedPreferences);
-      setSavedReminderPreferences(storedPreferences);
-      setNotificationPermissionState(permissionState);
-      setExactAlarmAccessState(exactAlarmState);
-      // Re-read on every return to the app so an iOS Settings change shows up.
-      setLiveActivityAvailability(getLiveActivityAvailability());
       setLiveActivitiesEnabled(liveActivityPreference);
       setSharesUsage(usagePreference);
-      setReminderFeedback(null);
+
+      // Switches that aren't saved yet stay as they are, unless someone else is signed in now.
+      if (reminderScopeRef.current !== scope || !hasUnsavedRemindersRef.current) {
+        reminderScopeRef.current = scope;
+        setReminderPreferences(storedPreferences);
+        setSavedReminderPreferences(storedPreferences);
+        setReminderFeedback(null);
+      }
     } finally {
       setIsReminderPreferencesLoading(false);
     }
-  }, []);
+  }, [refreshPermissionStates]);
 
-  useEffect(() => {
-    void loadReminderSettings();
-  }, [loadReminderSettings]);
+  // Another screen can turn on the last call or change who is signed in.
+  useFocusEffect(
+    useCallback(() => {
+      void loadReminderSettings();
+    }, [loadReminderSettings])
+  );
 
   useEffect(() => {
     const subscription = AppState.addEventListener('change', (state) => {
       if (state === 'active') {
-        void loadReminderSettings();
+        // A permission prompt also ends here, in the middle of saving.
+        void refreshPermissionStates();
       }
     });
 
     return () => subscription.remove();
-  }, [loadReminderSettings]);
+  }, [refreshPermissionStates]);
 
   const handleSaveProfile = async () => {
     setHasAttemptedProfileSubmit(true);
@@ -378,6 +411,7 @@ export default function AccountScreen() {
     try {
       await cancelAllCheckpointNotificationsAsync();
       await signOut();
+      void loadReminderSettings().catch(() => null);
       await syncWeeklyReviewReminderAsync(undefined, { requestPermissions: false }).catch(() => null);
       setActiveSettingsPanel(null);
     } catch (error) {
@@ -498,6 +532,21 @@ export default function AccountScreen() {
     }
   };
 
+  /** Keeps a second tap from starting again, also while a question is still open. */
+  const runDataAction = async (action: () => Promise<void>) => {
+    if (isDataActionRunningRef.current) {
+      return;
+    }
+
+    isDataActionRunningRef.current = true;
+
+    try {
+      await action();
+    } finally {
+      isDataActionRunningRef.current = false;
+    }
+  };
+
   const handleExportData = async () => {
     setIsExportingData(true);
     setDataFeedback(null);
@@ -564,6 +613,9 @@ export default function AccountScreen() {
     try {
       if (user) {
         await clearMyRemoteCheckpointData();
+      } else if ((await getActiveStorageScope()) !== GUEST_STORAGE_SCOPE) {
+        // Signed in, but the session can't be renewed offline. The account's copy would come back later.
+        throw new Error('Your account can’t be reached, so nothing was deleted. Check your connection and try again.');
       }
       await Promise.all([resetAlarmStore(), resetSocialSyncState(), clearDayOffRecords(), clearMissReasons()]);
       await loadReminderSettings();
@@ -675,6 +727,10 @@ export default function AccountScreen() {
   const hasUnsavedReminderChanges =
     JSON.stringify(reminderPreferences) !== JSON.stringify(savedReminderPreferences);
 
+  useEffect(() => {
+    hasUnsavedRemindersRef.current = hasUnsavedReminderChanges;
+  }, [hasUnsavedReminderChanges]);
+
   const handleSaveReminderPreferences = async () => {
     const wantsOptionalReminder =
       reminderPreferences.urgencyRemindersEnabled ||
@@ -722,6 +778,25 @@ export default function AccountScreen() {
       setIsReminderPreferencesSubmitting(false);
     }
   };
+
+  const handleOpenHelp = async (address: string) => {
+    try {
+      await openLegalLink(address);
+    } catch {
+      void alert({
+        title: 'Couldn’t open that',
+        description: `You can find it at ${address}`,
+        tone: 'warning',
+      });
+    }
+  };
+
+  // Store builds leave out what isn't set. Test builds show what is still missing.
+  const helpRows = [
+    { address: legalLinks.privacyUrl, subtitle: 'What is kept, and who can see it', title: 'Privacy policy' },
+    { address: legalLinks.termsUrl, subtitle: 'The rules for using the app and circles', title: 'Terms of use' },
+    { address: legalLinks.supportEmail, subtitle: legalLinks.supportEmail ?? 'By email', title: 'Contact us' },
+  ].filter(({ address }) => address || isRingTestAvailable);
 
   return (
     <AppScreen hasDock contentStyle={styles.flowContent} keyboardAware>
@@ -852,6 +927,13 @@ export default function AccountScreen() {
             </AppCard>
           </View>
         ) : null}
+        {user ? (
+          <SettingsRow
+            subtitle="People you don’t see or hear from"
+            title="Blocked people"
+            onPress={() => router.push('/blocked')}
+          />
+        ) : null}
       </GlassSurface>
 
       <SettingsSectionLabel>App permissions</SettingsSectionLabel>
@@ -859,7 +941,7 @@ export default function AccountScreen() {
         <SettingsRow
           isExpanded={activeSettingsPanel === 'notifications'}
           hidesSubtitle
-          subtitle="Alarm alerts and reminders"
+          subtitle="Checkpoint reminders and circle alerts"
           title="Notifications"
           value={exactAlarmAccessState === 'inexact' ? 'Check timing' : notificationPermissionLabel}
           onPress={() => {
@@ -875,7 +957,11 @@ export default function AccountScreen() {
           <View style={styles.settingsDetailSlot}>
             <AppCard tone="transparent" variant="inline" style={styles.settingsDetailCard}>
               <SettingsPanelHeader
-                action={<StatusPill label={notificationPermissionLabel} tone={getNotificationPermissionTone(notificationPermissionState)} />}
+                action={
+                  notificationPermissionState && notificationPermissionLabel ? (
+                    <StatusPill label={notificationPermissionLabel} tone={getNotificationPermissionTone(notificationPermissionState)} />
+                  ) : undefined
+                }
                 title="Notifications"
                 description={
                   notificationPermissionState === 'granted' || notificationPermissionState === 'provisional'
@@ -885,7 +971,7 @@ export default function AccountScreen() {
                     : 'Without notifications, checkpoints can’t remind you.'
                 }
               />
-              {notificationPermissionState !== 'granted' ? (
+              {notificationPermissionState && notificationPermissionState !== 'granted' ? (
                 <AppButton
                   label={notificationPermissionState === 'undetermined' ? 'Turn on notifications' : 'Open Settings'}
                   onPress={handleRequestNotificationAccess}
@@ -901,7 +987,7 @@ export default function AccountScreen() {
               ) : null}
               {Platform.OS === 'android' && exactAlarmAccessState === 'inexact' ? (
                 <AppButton
-                  label="Allow exact alarm timing"
+                  label="Allow exact timing"
                   onPress={() => {
                     void openExactAlarmSettingsAsync();
                   }}
@@ -947,7 +1033,11 @@ export default function AccountScreen() {
           <View style={styles.settingsDetailSlot}>
             <AppCard tone="transparent" variant="inline" style={styles.settingsDetailCard}>
               <SettingsPanelHeader
-                action={<StatusPill label={cameraPermissionLabel} tone={cameraPermission?.granted ? 'success' : 'warning'} />}
+                action={
+                  cameraPermissionLabel ? (
+                    <StatusPill label={cameraPermissionLabel} tone={cameraPermission?.granted ? 'success' : 'warning'} />
+                  ) : undefined
+                }
                 title="Camera"
                 description={
                   cameraPermission?.granted
@@ -974,7 +1064,7 @@ export default function AccountScreen() {
       <GlassSurface style={styles.settingsList}>
         <SettingsRow
           isExpanded={activeSettingsPanel === 'reminders'}
-          subtitle={`${getNotificationSoundOption(savedReminderPreferences.soundId ?? 'default').label} · Last call and weekly review`}
+          subtitle={isReminderPreferencesLoading ? 'Sound and extra reminders' : getReminderSummary(savedReminderPreferences)}
           title="Reminders"
           onPress={() => setActiveSettingsPanel(activeSettingsPanel === 'reminders' ? null : 'reminders')}
         />
@@ -1065,30 +1155,29 @@ export default function AccountScreen() {
           />
         </View>
         <SettingsRow
+          disabled={isDataBusy}
           hidesSubtitle
           subtitle="Save or transfer your data"
           title="Export data"
           value={isExportingData ? 'Working' : undefined}
-          onPress={handleExportData}
+          onPress={() => void runDataAction(handleExportData)}
         />
         <SettingsRow
           destructive
+          disabled={isDataBusy}
           subtitle={user ? 'Checkpoints and history. Your account stays.' : 'Permanently delete your data'}
           title="Delete data"
           value={isDeletingData ? 'Working' : undefined}
-          onPress={handleDeleteData}
+          onPress={() => void runDataAction(handleDeleteData)}
         />
         {user ? (
           <SettingsRow
             destructive
+            disabled={isDataBusy}
             subtitle="Your account and everything in it"
             title="Delete account"
             value={isDeletingAccount ? 'Working' : undefined}
-            onPress={() => {
-              if (!isDeletingAccount) {
-                void handleDeleteAccount();
-              }
-            }}
+            onPress={() => void runDataAction(handleDeleteAccount)}
           />
         ) : null}
       </GlassSurface>
@@ -1097,8 +1186,31 @@ export default function AccountScreen() {
         <FeedbackMessage colors={dataFeedbackColors} message={dataFeedback.message} />
       ) : null}
       <Text style={[styles.localFooter, { color: colors.textSoft }]}>
-        Checkpoints stay on this device unless you turn on sync.
+        {user
+          ? 'Checkpoints are kept on this device and in your account.'
+          : 'Checkpoints stay on this device unless you sign in.'}
       </Text>
+
+      {helpRows.length > 0 ? (
+        <>
+          <SettingsSectionLabel>Help and privacy</SettingsSectionLabel>
+          <GlassSurface style={styles.settingsList}>
+            {helpRows.map(({ address, subtitle, title }) => (
+              <SettingsRow
+                key={title}
+                subtitle={subtitle}
+                title={title}
+                value={address ? undefined : 'Not set yet'}
+                onPress={() => {
+                  if (address) {
+                    void handleOpenHelp(address);
+                  }
+                }}
+              />
+            ))}
+          </GlassSurface>
+        </>
+      ) : null}
 
       {isRingTestAvailable ? (
         <>
@@ -1119,7 +1231,11 @@ export default function AccountScreen() {
 function SettingsSectionLabel({ children }: { children: ReactNode }) {
   const colors = getAppColors(useColorScheme());
 
-  return <Text style={[styles.sectionLabel, { color: colors.textSoft }]}>{children}</Text>;
+  return (
+    <Text accessibilityRole="header" style={[styles.sectionLabel, { color: colors.textSoft }]}>
+      {children}
+    </Text>
+  );
 }
 
 function SettingsPanelHeader({
@@ -1146,6 +1262,7 @@ function SettingsPanelHeader({
 
 function SettingsRow({
   destructive = false,
+  disabled = false,
   hidesSubtitle = false,
   isExpanded,
   onPress,
@@ -1154,6 +1271,7 @@ function SettingsRow({
   value,
 }: {
   destructive?: boolean;
+  disabled?: boolean;
   /** Keeps the explanation for screen readers when the title says enough on its own. */
   hidesSubtitle?: boolean;
   isExpanded?: boolean;
@@ -1173,7 +1291,8 @@ function SettingsRow({
     <Pressable
       accessibilityRole="button"
       accessibilityLabel={`${title}. ${subtitle}${value ? `. ${value}` : ''}`}
-      accessibilityState={typeof isExpanded === 'boolean' ? { expanded: isExpanded } : undefined}
+      accessibilityState={{ disabled, expanded: isExpanded }}
+      disabled={disabled}
       onPress={() => {
         haptics.selection();
         onPress();
@@ -1182,6 +1301,7 @@ function SettingsRow({
         styles.settingsRow,
         { borderTopColor: colors.line },
         pressed ? styles.rowPressed : null,
+        disabled && styles.rowDisabled,
       ]}>
       <View style={styles.settingsCopy}>
         <Text style={[styles.settingsTitle, { color: destructive ? colors.danger : colors.text }]}>{title}</Text>
@@ -1437,6 +1557,9 @@ const styles = StyleSheet.create({
     marginTop: -StyleSheet.hairlineWidth,
     minHeight: 56,
     paddingVertical: Spacing.md,
+  },
+  rowDisabled: {
+    opacity: 0.5,
   },
   rowPressed: {
     opacity: 0.88,
