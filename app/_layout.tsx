@@ -16,6 +16,7 @@ import { useAlarmRuntime } from '@/hooks/use-alarm-runtime';
 import { useColorScheme } from '@/hooks/use-color-scheme';
 import { useSocialRuntime } from '@/hooks/use-social-runtime';
 import { readLocalAlarmStore } from '@/lib/alarms';
+import { markNewUserSince } from '@/lib/new-user-since';
 import { markOnboardingCompleted, readOnboardingState } from '@/lib/onboarding';
 import { syncCrashReports } from '@/lib/crash-reports';
 import { readCircleInviteUrl } from '@/lib/social/invite-link';
@@ -101,6 +102,11 @@ function AppNavigation() {
         if (onboardingState.status === 'pending' && hasExistingUsage) {
           await markOnboardingCompleted();
           return;
+        }
+
+        // Reminders start with a last call for people who are new here.
+        if ((onboardingState.status === 'pending' || onboardingState.status === 'active') && !hasExistingUsage) {
+          await markNewUserSince().catch(() => null);
         }
 
         if (

@@ -2,7 +2,7 @@ import { Linking, Platform } from 'react-native';
 import * as Notifications from 'expo-notifications';
 
 import { Alarm, AlarmNotificationKind, AlarmNotificationRegistration } from '@/types/alarm';
-import { createNextAlarmDateForSchedule, formatAlarmTime } from '@/lib/alarms';
+import { createNextAlarmDateForSchedule, forgetReminders, formatAlarmTime } from '@/lib/alarms';
 import {
   getRepeatRule,
   getRepeatRuleDays,
@@ -14,7 +14,9 @@ import { getHeldDays, getHeldRuns } from '@/lib/held-reminders';
 import {
   getNotificationAlarmId,
   getNotificationIdsForAlarms,
+  getOptionalNotificationsToEvict,
   getOrphanedNotificationIds,
+  orderOptionalNotifications,
 } from '@/lib/notification-identity';
 import {
   NOTIFICATION_ACTION_IDS,
@@ -33,13 +35,24 @@ import {
 import {
   ANDROID_CUSTOM_SOUND_CHANNELS,
   DEFAULT_ALARM_CHANNEL_ID,
-  NotificationSoundId,
   getAndroidChannelIdForSound,
   getNotificationSoundFileName,
-  normalizeNotificationSoundId,
   resolveNotificationSoundId,
 } from '@/lib/notification-sounds';
-import { readScopedStorageValue, writeScopedStorageValue } from '@/lib/storage';
+import { readAccountCreatedAt, readNewUserSince } from '@/lib/new-user-since';
+import {
+  type NotificationPreferences,
+  normalizeNotificationPreferences,
+  resolveNotificationPreferences,
+} from '@/lib/notification-preferences-plan';
+import {
+  GUEST_STORAGE_SCOPE,
+  readScopedStorageValue,
+  readScopedStorageValueForScope,
+  writeScopedStorageValue,
+} from '@/lib/storage';
+
+export { DEFAULT_NOTIFICATION_PREFERENCES, type NotificationPreferences } from '@/lib/notification-preferences-plan';
 
 const ALARM_CHANNEL_ID = DEFAULT_ALARM_CHANNEL_ID;
 const SOCIAL_PUSH_CHANNEL_ID = 'social-pressure-social-alerts';
@@ -58,14 +71,6 @@ type NotificationPlanItem = {
   weekday?: number;
 };
 
-export type NotificationPreferences = {
-  urgencyRemindersEnabled: boolean;
-  eveningReadinessRemindersEnabled: boolean;
-  weeklyReviewRemindersEnabled: boolean;
-  /** Global soundscape. A checkpoint's own `soundId` overrides it. */
-  soundId?: NotificationSoundId;
-};
-
 export type NotificationPermissionState = 'granted' | 'provisional' | 'denied' | 'undetermined';
 
 export class NotificationPermissionRequiredError extends Error {
@@ -78,13 +83,6 @@ export class NotificationPermissionRequiredError extends Error {
 export function isNotificationPermissionRequiredError(error: unknown) {
   return error instanceof NotificationPermissionRequiredError;
 }
-
-export const DEFAULT_NOTIFICATION_PREFERENCES: NotificationPreferences = {
-  urgencyRemindersEnabled: false,
-  eveningReadinessRemindersEnabled: false,
-  weeklyReviewRemindersEnabled: false,
-  soundId: 'terracotta-chime',
-};
 
 Notifications.setNotificationHandler({
   handleNotification: async () => ({
@@ -182,32 +180,6 @@ export async function configureNotificationsAsync() {
   }
 }
 
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null;
-}
-
-function normalizeNotificationPreferences(value: unknown): NotificationPreferences {
-  if (!isRecord(value)) {
-    return DEFAULT_NOTIFICATION_PREFERENCES;
-  }
-
-  return {
-    urgencyRemindersEnabled:
-      typeof value.urgencyRemindersEnabled === 'boolean'
-        ? value.urgencyRemindersEnabled
-        : DEFAULT_NOTIFICATION_PREFERENCES.urgencyRemindersEnabled,
-    eveningReadinessRemindersEnabled:
-      typeof value.eveningReadinessRemindersEnabled === 'boolean'
-        ? value.eveningReadinessRemindersEnabled
-        : DEFAULT_NOTIFICATION_PREFERENCES.eveningReadinessRemindersEnabled,
-    weeklyReviewRemindersEnabled:
-      typeof value.weeklyReviewRemindersEnabled === 'boolean'
-        ? value.weeklyReviewRemindersEnabled
-        : DEFAULT_NOTIFICATION_PREFERENCES.weeklyReviewRemindersEnabled,
-    soundId: normalizeNotificationSoundId(value.soundId) ?? DEFAULT_NOTIFICATION_PREFERENCES.soundId,
-  };
-}
-
 function getWeeklyReviewNotificationId(rawValue: string | null) {
   return rawValue && rawValue.trim().length > 0 ? rawValue.trim() : null;
 }
@@ -258,17 +230,19 @@ async function scheduleLocalNotificationAsync(
 }
 
 export async function readNotificationPreferences() {
-  const storedValue = await readScopedStorageValue(NOTIFICATION_PREFERENCES_STORAGE_KEY);
+  const { scope, value: scoped } = await readScopedStorageValue(NOTIFICATION_PREFERENCES_STORAGE_KEY);
 
-  if (!storedValue.value) {
-    return DEFAULT_NOTIFICATION_PREFERENCES;
+  if (scoped !== null) {
+    return resolveNotificationPreferences({ scoped, guest: null, newUserSince: null, accountCreatedAt: null });
   }
 
-  try {
-    return normalizeNotificationPreferences(JSON.parse(storedValue.value));
-  } catch {
-    return DEFAULT_NOTIFICATION_PREFERENCES;
-  }
+  const [guest, newUserSince, accountCreatedAt] = await Promise.all([
+    readScopedStorageValueForScope(NOTIFICATION_PREFERENCES_STORAGE_KEY, GUEST_STORAGE_SCOPE),
+    readNewUserSince(),
+    scope === GUEST_STORAGE_SCOPE ? null : readAccountCreatedAt(scope),
+  ]);
+
+  return resolveNotificationPreferences({ scoped, guest: guest.value, newUserSince, accountCreatedAt });
 }
 
 export async function saveNotificationPreferences(preferences: NotificationPreferences) {
@@ -637,18 +611,33 @@ export async function reconcileAlarmNotificationPlanAsync(
   const otherScheduledCount = allScheduled.length - alarmScheduled.length;
   const desired = buildAlarmNotificationPlan(alarm, preferences, scheduledFor);
   const primary = desired.filter((item) => !item.optional);
-  const optional = desired.filter((item) => item.optional);
+  const optional = orderOptionalNotifications(
+    desired.filter((item) => item.optional),
+    alarmScheduled
+  );
   const weeklyReviewReserve =
     preferences.weeklyReviewRemindersEnabled &&
     !allScheduled.some((notification) => notification.identifier === WEEKLY_REVIEW_NOTIFICATION_ID)
       ? 1
       : 0;
-  const available = Platform.OS === 'ios'
-    ? Math.max(0, IOS_PENDING_NOTIFICATION_LIMIT - otherScheduledCount - weeklyReviewReserve)
+  let available = Platform.OS === 'ios'
+    ? IOS_PENDING_NOTIFICATION_LIMIT - otherScheduledCount - weeklyReviewReserve
     : Infinity;
+
+  // A checkpoint's own reminder matters more than a last call or evening prep for another one.
+  const evictedIds =
+    primary.length > available
+      ? getOptionalNotificationsToEvict(allScheduled, alarm.id, primary.length - available)
+      : [];
+  available += evictedIds.length;
 
   if (primary.length > available) {
     throw new Error('This device has no remaining notification capacity for another active checkpoint.');
+  }
+
+  if (evictedIds.length > 0) {
+    await cancelAlarmNotificationAsync(evictedIds);
+    await forgetReminders(evictedIds).catch(() => null);
   }
 
   const selected = [...primary, ...optional.slice(0, Math.max(0, available - primary.length))];
@@ -656,6 +645,20 @@ export async function reconcileAlarmNotificationPlanAsync(
   const selectedIdentifiers = new Set(selected.map((item) => item.identifier));
   const existingByIdentifier = new Map(alarmScheduled.map((request) => [request.identifier, request]));
   const registrations: AlarmNotificationRegistration[] = [];
+  const cancelReplaced = () =>
+    cancelAlarmNotificationAsync(
+      alarmScheduled
+        .filter((request) => !selectedIdentifiers.has(request.identifier))
+        .map((request) => request.identifier)
+    );
+  // iOS drops whatever goes over its limit, so near it the old reminders have to go first.
+  const isNearLimit =
+    Platform.OS === 'ios' &&
+    allScheduled.length - evictedIds.length + selected.length > IOS_PENDING_NOTIFICATION_LIMIT;
+
+  if (isNearLimit) {
+    await cancelReplaced();
+  }
 
   for (const item of selected) {
     const existing = existingByIdentifier.get(item.identifier);
@@ -690,13 +693,12 @@ export async function reconcileAlarmNotificationPlanAsync(
     });
   }
 
-  await Promise.all(
-    alarmScheduled
-      .filter((request) => !selectedIdentifiers.has(request.identifier))
-      .map((request) => Notifications.cancelScheduledNotificationAsync(request.identifier))
-  );
+  if (!isNearLimit) {
+    await cancelReplaced();
+  }
 
   return {
+    evictedIds,
     notificationIds: registrations.map((registration) => registration.identifier),
     notificationRegistrations: registrations,
     omittedKinds: [...new Set(omittedKinds)],

@@ -47,3 +47,47 @@ export function getOrphanedNotificationIds(
     })
     .map((notification) => notification.identifier);
 }
+
+/** Which reminders to give up first when there isn't room for all of them. */
+const OPTIONAL_KINDS_BY_IMPORTANCE = ['urgency', 'readiness'];
+
+/**
+ * The last calls and evening preps to cancel so another checkpoint's own reminders fit. Evening
+ * preps go first. Within a kind, one checkpoint loses all of them before the next one loses any.
+ */
+export function getOptionalNotificationsToEvict(
+  scheduled: NotificationIdentity[],
+  alarmId: string,
+  needed: number
+) {
+  const getRank = (notification: NotificationIdentity) =>
+    OPTIONAL_KINDS_BY_IMPORTANCE.indexOf(String(notification.content?.data?.kind));
+
+  return scheduled
+    .filter((notification) => {
+      const otherAlarmId = getNotificationAlarmId(notification);
+      return otherAlarmId !== null && otherAlarmId !== alarmId && getRank(notification) >= 0;
+    })
+    .sort((left, right) => getRank(right) - getRank(left) || (left.identifier < right.identifier ? 1 : -1))
+    .slice(0, Math.max(0, needed))
+    .map((notification) => notification.identifier);
+}
+
+/**
+ * Most important first. Within a kind, the ones already scheduled lead, so a checkpoint that lost
+ * some keeps the rest instead of swapping one for another each time the app opens.
+ */
+export function orderOptionalNotifications<T extends { identifier: string; kind: string }>(
+  optional: T[],
+  scheduled: NotificationIdentity[]
+) {
+  const scheduledIds = new Set(scheduled.map((notification) => notification.identifier));
+  // A dated reminder for the checkpoint itself isn't in the list, so it ranks before the extras.
+  const getRank = (item: T) => OPTIONAL_KINDS_BY_IMPORTANCE.indexOf(item.kind);
+
+  return [...optional].sort(
+    (left, right) =>
+      getRank(left) - getRank(right) ||
+      Number(scheduledIds.has(right.identifier)) - Number(scheduledIds.has(left.identifier))
+  );
+}
