@@ -328,6 +328,7 @@ export default function CheckpointDetailsScreen() {
         ...state.failures.map((entry) => ({
           at: new Date(getFailureOccurrenceTimestamp(entry)).getTime(),
           status: 'missed' as const,
+          isDoneLate: Boolean(entry.doneLateAt),
         })),
       ]
         .sort((left, right) => left.at - right.at)
@@ -709,7 +710,11 @@ export default function CheckpointDetailsScreen() {
         {attemptCount < 5 ? (
           <Text style={[styles.progressHelper, { color: colors.textSoft }]}>
             {attemptCount === 0 ? 'Nothing yet. They show up here after the first run.' :
-              `${state.successes.length} cleared, ${state.failures.length} missed`}
+              formatResultCounts(
+                state.successes.length,
+                state.failures.length,
+                state.failures.filter((entry) => entry.doneLateAt).length
+              )}
           </Text>
         ) : (
           <View style={[styles.rows, { borderBottomColor: colors.line }]}>
@@ -769,14 +774,20 @@ export default function CheckpointDetailsScreen() {
   );
 }
 
+/** Runs done late are some of the missed ones, so they come last and only when there are any. */
+function formatResultCounts(cleared: number, missed: number, doneLate: number) {
+  return `${cleared} cleared, ${missed} missed${doneLate > 0 ? `, ${doneLate} done late` : ''}`;
+}
+
 /** The last two weeks of runs, oldest first, in the marks they left on the dial. */
-function RunStrip({ runs }: { runs: { at: number; status: 'cleared' | 'missed' }[] }) {
+function RunStrip({ runs }: { runs: { at: number; status: 'cleared' | 'missed'; isDoneLate?: boolean }[] }) {
   const missed = runs.filter((run) => run.status === 'missed').length;
+  const doneLate = runs.filter((run) => run.isDoneLate).length;
 
   return (
     <View
       accessible
-      accessibilityLabel={`Last ${runs.length} runs. ${runs.length - missed} cleared, ${missed} missed.`}
+      accessibilityLabel={`Last ${runs.length} runs. ${formatResultCounts(runs.length - missed, missed, doneLate)}.`}
       style={styles.runStrip}>
       {runs.map((run) => (
         <Plot key={`${run.at}-${run.status}`} size={18} status={run.status} />

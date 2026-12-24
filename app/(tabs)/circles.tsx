@@ -65,6 +65,7 @@ import {
 import { useColorScheme } from '@/hooks/use-color-scheme';
 import { trackAnalyticsEvent } from '@/lib/analytics';
 import { haptics } from '@/lib/haptics';
+import { formatDoneLate } from '@/lib/late-log-plan';
 import {
   SOCIAL_CIRCLES_CACHE_MAX_AGE_MS,
   createSocialCircle,
@@ -145,6 +146,8 @@ type CircleActivityItem = EventReactionState & {
   outcome: 'confirmed' | 'missed';
   completionMethod?: CompletionMethod;
   checklistItemCount?: number;
+  /** Only on a miss. */
+  doneLateAt?: string;
   person: string;
   checkpointLabel: string;
   resolvedAt: string;
@@ -256,10 +259,15 @@ function buildCircleActivityFeed(
       outcome: item.outcome,
       completionMethod: item.sharePayload.completionMethod,
       checklistItemCount: item.sharePayload.checklistItemCount,
+      doneLateAt: item.outcome === 'missed' ? item.sharePayload.doneLateAt : undefined,
       person: item.isOwnEvent ? 'You' : item.actorDisplayName,
       checkpointLabel: item.alarmLabel,
       resolvedAt: item.resolvedAt,
-      canSendNudge: item.outcome === 'missed' && !item.isOwnEvent,
+      // Nothing to nudge about once it is done. A nudge already sent stays, with its reply.
+      canSendNudge:
+        item.outcome === 'missed' &&
+        !item.isOwnEvent &&
+        (!item.sharePayload.doneLateAt || item.nudges.viewerHasNudged),
       canCheer: item.outcome === 'confirmed' && !item.isOwnEvent,
       nudges: item.nudges,
       reactions: item.reactions,
@@ -1926,6 +1934,10 @@ function CircleActivityCard({
               </Text>
             </Text>
           </View>
+
+          {item.doneLateAt ? (
+            <Text style={[styles.activityMeta, { color: colors.textSoft }]}>{formatDoneLate(item.doneLateAt)}</Text>
+          ) : null}
 
           <Text style={[styles.activityMeta, { color: colors.textSoft }]}>
             {formatActivityTime(item.resolvedAt)}

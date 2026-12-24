@@ -79,6 +79,10 @@ export type FailureHistoryEntry = {
   gracedAt?: string;
   /** Exact occurrence started from this miss. Does not change historical scoring. */
   retryScheduledFor?: string;
+  /** When the person says they did it, after the window closed. Still a miss everywhere. */
+  doneLateAt?: string;
+  /** When `doneLateAt` was last set or removed. The newest change wins across phones. */
+  lateLoggedAt?: string;
 };
 
 export type SuccessHistoryEntry = {

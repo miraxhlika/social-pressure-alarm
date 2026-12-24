@@ -55,6 +55,7 @@ import { ComebackMoment, getComebackMoment } from '@/lib/comeback-plan';
 import { getAlarmPhaseLabel, getPrimaryAlarm } from '@/lib/dashboard';
 import { canCheckInEarly } from '@/lib/early-check-in';
 import { haptics } from '@/lib/haptics';
+import { formatDoneLate } from '@/lib/late-log-plan';
 import {
   getNotificationPermissionState,
   isNotificationPermissionEnabled,
@@ -95,6 +96,8 @@ type TimelineItem = {
   destination: 'ringing' | 'checkpoint' | 'missed';
   /** A miss a Grace Pass was used on. Shown, but not counted against the day. */
   isForgiven?: boolean;
+  /** Logged after the window closed. Still a miss, but there is nothing left to recover. */
+  isDoneLate?: boolean;
 };
 
 type HeroMood = 'calm' | 'soon' | 'live' | 'cleared' | 'missed';
@@ -174,7 +177,8 @@ function getHeroPresentation(
   alarm: Alarm | null,
   phaseLabel: string,
   now = new Date(),
-  snoozedUntil?: number
+  snoozedUntil?: number,
+  doneLateAt?: string
 ) {
   if (!alarm) {
     return {
@@ -195,6 +199,17 @@ function getHeroPresentation(
       detail: '',
       isFutureDay: false,
       mood: 'cleared' as HeroMood,
+    };
+  }
+
+  if (phaseLabel === 'Missed' && doneLateAt) {
+    return {
+      badgeLabel: 'Missed',
+      countdownReadout: formatDoneLate(doneLateAt),
+      dayHeadline: null,
+      detail: '',
+      isFutureDay: false,
+      mood: 'calm' as HeroMood,
     };
   }
 
@@ -389,6 +404,14 @@ function getUniqueTodayMisses(failureHistory: FailureHistoryEntry[]) {
   return [...entriesByKey.values()];
 }
 
+/** When this checkpoint's current run was logged late, such as a one-time checkpoint that stays on the dial. */
+function getDoneLateAt(alarm: Alarm, failureHistory: FailureHistoryEntry[]) {
+  const runAt = alarm.scheduledFor ? new Date(alarm.scheduledFor).getTime() : null;
+  return failureHistory.find(
+    (entry) => entry.alarmId === alarm.id && new Date(getFailureOccurrenceTimestamp(entry)).getTime() === runAt
+  )?.doneLateAt;
+}
+
 function getTodayTimeline(
   successHistory: SuccessHistoryEntry[],
   failureHistory: FailureHistoryEntry[],
@@ -417,9 +440,16 @@ function getTodayTimeline(
     id: `miss-${entry.alarmId}-${entry.failedAt}`,
     alarmId: entry.alarmId,
     title: entry.label,
-    detail: entry.gracedAt ? 'Covered by a Grace Pass' : hasRetried(entry) ? 'Missed, then tried again' : 'Missed',
+    detail: entry.doneLateAt
+      ? `${formatDoneLate(entry.doneLateAt)}${entry.gracedAt ? ' · Pass used' : ''}`
+      : entry.gracedAt
+        ? 'Covered by a Grace Pass'
+        : hasRetried(entry)
+          ? 'Missed, then tried again'
+          : 'Missed',
     statusLabel: entry.gracedAt ? 'Forgiven' : 'Missed',
     isForgiven: Boolean(entry.gracedAt),
+    isDoneLate: Boolean(entry.doneLateAt),
     tone: 'danger',
     sortAt: new Date(getFailureOccurrenceTimestamp(entry)).getTime(),
     timeLabel: formatTimelineTime(getFailureOccurrenceTimestamp(entry)),
@@ -809,15 +839,20 @@ export default function TodayScreen() {
   const nowDate = useMemo(() => new Date(nowTick), [nowTick]);
   const primaryAlarm = useMemo(() => getPrimaryAlarm(state.alarms), [state.alarms]);
   const focusedPhaseLabel = getAlarmPhaseLabel(primaryAlarm);
+  const primaryDoneLateAt = useMemo(
+    () => (primaryAlarm ? getDoneLateAt(primaryAlarm, state.failureHistory) : undefined),
+    [primaryAlarm, state.failureHistory]
+  );
   const hero = useMemo(
     () =>
       getHeroPresentation(
         primaryAlarm,
         focusedPhaseLabel,
         nowDate,
-        primaryAlarm ? snoozedUntil.get(primaryAlarm.id) : undefined
+        primaryAlarm ? snoozedUntil.get(primaryAlarm.id) : undefined,
+        primaryDoneLateAt
       ),
-    [primaryAlarm, focusedPhaseLabel, nowDate, snoozedUntil]
+    [primaryAlarm, primaryDoneLateAt, focusedPhaseLabel, nowDate, snoozedUntil]
   );
 
   const weeklyReliability = getWeeklyReliabilityCopy(state.progressSummary);
@@ -871,7 +906,7 @@ export default function TodayScreen() {
     hero.isFutureDay &&
     todayTimeline.length > 0 &&
     todayTimeline.every((item) => item.tone === 'success' || item.tone === 'danger');
-  const hasMissedToday = todayTimeline.some(canRecover);
+  const hasMissedToday = todayTimeline.some(countsAsMissed);
 
   const { height: windowHeight, width: windowWidth } = useWindowDimensions();
   const dialSize = Math.min(windowWidth - Gutter * 2 + Spacing.lg, 400);
@@ -1221,12 +1256,18 @@ const TIMELINE_PLOT: Record<TimelineItem['tone'], PlotStatus> = {
   warning: 'live',
 };
 
-/** A miss that still counts and can be acted on. */
-function canRecover(item: TimelineItem) {
+/** A miss that still counts, so the day isn't simply done. */
+function countsAsMissed(item: TimelineItem) {
   return item.destination === 'missed' && !item.isForgiven;
 }
 
+/** A miss that still counts and can be acted on. */
+function canRecover(item: TimelineItem) {
+  return countsAsMissed(item) && !item.isDoneLate;
+}
+
 function getTimelineColor(item: TimelineItem, colors: AppColors) {
+  if (item.isDoneLate) return colors.textSoft;
   if (item.tone === 'danger') return colors.danger;
   return item.tone === 'warning' ? colors.warning : colors.textSoft;
 }
@@ -1240,7 +1281,11 @@ function TimelineRow({ item, onPress }: { item: TimelineItem; onPress: () => voi
     <View style={[styles.rowShell, { borderTopColor: colors.line }]}>
       <SpringPressable
         accessibilityHint={showRecover ? 'Opens ways to recover from this miss' : undefined}
-        accessibilityLabel={`${item.title}. ${item.detail}. ${item.timeLabel}`}
+        accessibilityLabel={
+          item.isDoneLate
+            ? `${item.title}. Missed at ${item.timeLabel}. ${item.detail}`
+            : `${item.title}. ${item.detail}. ${item.timeLabel}`
+        }
         onPress={onPress}
         style={styles.row}>
         <View style={styles.rowPlot}>
@@ -1251,7 +1296,7 @@ function TimelineRow({ item, onPress }: { item: TimelineItem; onPress: () => voi
             {item.title}
           </Text>
           <Text
-            numberOfLines={1}
+            numberOfLines={item.isDoneLate ? 2 : 1}
             style={[styles.rowDetail, { color: item.isForgiven ? colors.textSoft : getTimelineColor(item, colors) }]}>
             {item.detail}
             {showRecover ? (

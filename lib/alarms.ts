@@ -49,6 +49,13 @@ import {
   getUnsyncedGracePassEvents,
   mergeGracePassBanks,
 } from '@/lib/grace-pass-sync';
+import {
+  applyLateLogs,
+  canChangeLateLog,
+  getUnsyncedLateLogs,
+  mergeLateLog,
+  setLateLog,
+} from '@/lib/late-log-plan';
 import { endCheckpointActivity, syncCheckpointLiveActivity } from '@/lib/live-activity';
 import { readDoneTaps } from '@/lib/lock-screen-done';
 import { planLockScreenClears } from '@/lib/lock-screen-done-plan';
@@ -62,6 +69,7 @@ import {
   upsertMyRemoteAlarms,
 } from '@/lib/social/alarms';
 import { listMyGracePassEvents, uploadGracePassEvents } from '@/lib/social/grace-passes';
+import { uploadLateLogs } from '@/lib/social/late-logs';
 import { getMyAccountProgressState } from '@/lib/social/progress';
 import {
   enqueueAlarmEvent,
@@ -98,6 +106,9 @@ let hydrateAlarmRuntimeRequest: {
   promise: Promise<AlarmStore>;
   scope: string;
 } | null = null;
+
+/** Late times saved since the app opened, by miss. See `writeLocalAlarmState`. */
+const savedLateLogs = new Map<string, FailureHistoryEntry>();
 
 type CachedHydratedAlarmStoreOptions = {
   maxAgeMs?: number;
@@ -407,6 +418,8 @@ function normalizeFailureEntry(rawEntry: unknown): FailureHistoryEntry | null {
     failedAt,
     gracedAt: getOptionalIsoString(rawEntry.gracedAt),
     retryScheduledFor: getOptionalIsoString(rawEntry.retryScheduledFor),
+    doneLateAt: getOptionalIsoString(rawEntry.doneLateAt),
+    lateLoggedAt: getOptionalIsoString(rawEntry.lateLoggedAt),
   };
 }
 
@@ -960,7 +973,7 @@ async function readLocalAlarmStateForScope(scope: string) {
 async function migrateAlarmRuntimeMetadata(
   store: AlarmStore,
   runtimeStore: AlarmRuntimeStore,
-  writeState: (store: AlarmStore, runtimeStore: AlarmRuntimeStore) => Promise<void>
+  writeState: (store: AlarmStore, runtimeStore: AlarmRuntimeStore) => Promise<unknown>
 ) {
   let nextRuntimeStore = runtimeStore;
   let didMigrateRuntimeMetadata = false;
@@ -1002,8 +1015,14 @@ async function migrateAlarmRuntimeMetadata(
   };
 }
 
-async function writeLocalAlarmState(store: AlarmStore, runtimeStore: AlarmRuntimeStore) {
+async function writeLocalAlarmState(storeToWrite: AlarmStore, runtimeStore: AlarmRuntimeStore) {
   const scope = await getActiveStorageScope();
+  // A load reads the store, waits for the network, then writes. A late time saved in between
+  // isn't in what it read, so it is put back here, with nothing to wait for before the write.
+  const store =
+    savedLateLogs.size > 0
+      ? { ...storeToWrite, failureHistory: applyLateLogs(storeToWrite.failureHistory, [...savedLateLogs.values()]) }
+      : storeToWrite;
   await writeLocalAlarmStateForScope(scope, store, runtimeStore);
   hydratedAlarmStoreCache = {
     scope,
@@ -1016,6 +1035,7 @@ async function writeLocalAlarmState(store: AlarmStore, runtimeStore: AlarmRuntim
   // Every create, edit, delete, clear, miss, and hydration lands here, so the
   // Home Screen and Lock Screen widgets always see the latest checkpoint list.
   syncWidgetSnapshot(store);
+  return store;
 }
 
 async function writeLocalAlarmStateForScope(scope: string, store: AlarmStore, runtimeStore: AlarmRuntimeStore) {
@@ -1383,12 +1403,14 @@ function mergeProgressHistories(
       // The event history doesn't carry grace; keep it even when the remote copy of the same miss wins.
       const gracedAt = entry.gracedAt ?? existingEntry?.gracedAt;
       const retryScheduledFor = entry.retryScheduledFor ?? existingEntry?.retryScheduledFor;
-      failureHistoryByKey.set(historyKey, { ...entry, gracedAt, retryScheduledFor });
-    } else if (entry.gracedAt || entry.retryScheduledFor) {
+      const lateLog = mergeLateLog(entry, existingEntry);
+      failureHistoryByKey.set(historyKey, { ...entry, gracedAt, retryScheduledFor, ...lateLog });
+    } else if (entry.gracedAt || entry.retryScheduledFor || entry.lateLoggedAt) {
       failureHistoryByKey.set(historyKey, {
         ...existingEntry,
         gracedAt: existingEntry.gracedAt ?? entry.gracedAt,
         retryScheduledFor: existingEntry.retryScheduledFor ?? entry.retryScheduledFor,
+        ...mergeLateLog(existingEntry, entry),
       });
     }
   }
@@ -1587,8 +1609,7 @@ async function hydrateAlarmRuntimeForCurrentUserUncached() {
 
   if (!shouldSyncRemoteAlarms()) {
     const reconciledState = await reconcileAlarmOutcomesAndSchedules(localState.store, localState.runtimeStore);
-    await writeLocalAlarmState(reconciledState.store, reconciledState.runtimeStore);
-    return reconciledState.store;
+    return writeLocalAlarmState(reconciledState.store, reconciledState.runtimeStore);
   }
 
   const activeScope = await getActiveStorageScope();
@@ -1676,12 +1697,18 @@ async function hydrateAlarmRuntimeForCurrentUserUncached() {
     });
 
     const reconciledState = await reconcileAlarmOutcomesAndSchedules(mergedStore, nextRuntimeStore);
-    await writeLocalAlarmState(reconciledState.store, reconciledState.runtimeStore);
+    const savedStore = await writeLocalAlarmState(reconciledState.store, reconciledState.runtimeStore);
 
     if (remoteGracePassEvents) {
       // Anything that fails to upload is still missing next time, so it is tried again then.
       void uploadGracePassEvents(
         getUnsyncedGracePassEvents(reconciledState.store, remoteGracePassEvents)
+      ).catch(() => null);
+    }
+
+    if (remoteProgress) {
+      void uploadLateLogs(
+        getUnsyncedLateLogs(savedStore.failureHistory, remoteProgress.failureHistory)
       ).catch(() => null);
     }
 
@@ -1695,11 +1722,10 @@ async function hydrateAlarmRuntimeForCurrentUserUncached() {
       void flushAlarmEventQueue();
     }
 
-    return reconciledState.store;
+    return savedStore;
   } catch {
     const reconciledState = await reconcileAlarmOutcomesAndSchedules(localState.store, nextRuntimeStore);
-    await writeLocalAlarmState(reconciledState.store, reconciledState.runtimeStore);
-    return reconciledState.store;
+    return writeLocalAlarmState(reconciledState.store, reconciledState.runtimeStore);
   }
 }
 
@@ -2213,6 +2239,38 @@ export async function spendGracePassForMissedCheckpoint(alarmId: string) {
   }
 
   return nextStore;
+}
+
+/**
+ * Records that a missed checkpoint was done after its window closed, or removes that with `null`.
+ * It stays a miss. Returns the miss as it was saved.
+ */
+export async function logMissLate(missed: FailureHistoryEntry, doneLateAt: Date | null) {
+  const { store, runtimeStore } = await readLocalAlarmState();
+  const missKey = getFailureHistoryKey(missed);
+  const entry = store.failureHistory.find((candidate) => getFailureHistoryKey(candidate) === missKey);
+
+  if (!entry) {
+    throw new Error('This miss is no longer in your history.');
+  }
+
+  if (!canChangeLateLog(entry)) {
+    throw new Error(
+      entry.retryScheduledFor
+        ? 'You already tried this one again.'
+        : 'This can only be changed within 24 hours of the scheduled time.'
+    );
+  }
+
+  const savedEntry = setLateLog(entry, doneLateAt);
+  savedLateLogs.set(missKey, savedEntry);
+  await writeLocalAlarmState(store, runtimeStore);
+
+  if (shouldSyncRemoteAlarms()) {
+    void uploadLateLogs([savedEntry]).catch(() => null);
+  }
+
+  return savedEntry;
 }
 
 export function createNextAlarmDate(hour: number, minute: number, now = new Date()) {

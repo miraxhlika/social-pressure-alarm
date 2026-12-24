@@ -6,6 +6,7 @@ import {
 } from '@/types/alarm';
 import { sortFailureHistory, sortSuccessHistory } from '@/lib/checkpoint-streak';
 import { normalizeSharedCompletionDetails } from '@/lib/checkpoint-completion';
+import { readLateLog } from '@/lib/late-log-plan';
 import { getSocialSession, getSupabaseClient } from '@/lib/social/client';
 
 type AlarmEventProgressRow = {
@@ -64,6 +65,7 @@ function mapFailureEntry(row: AlarmEventProgressRow): FailureHistoryEntry | null
     label: row.alarm_label,
     scheduledFor: row.scheduled_for ?? undefined,
     failedAt: row.resolved_at,
+    ...readLateLog(row.metadata),
   };
 }
 

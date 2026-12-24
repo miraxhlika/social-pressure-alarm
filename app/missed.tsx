@@ -1,7 +1,19 @@
 import { Ionicons } from '@expo/vector-icons';
+import { DateTimePickerAndroid } from '@react-native-community/datetimepicker';
 import { useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router';
 import { ReactNode, useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Pressable, StyleProp, StyleSheet, Text, View, ViewStyle, useWindowDimensions } from 'react-native';
+import {
+  AccessibilityInfo,
+  Platform,
+  Pressable,
+  StyleProp,
+  StyleSheet,
+  Text,
+  View,
+  ViewStyle,
+  useWindowDimensions,
+  type ViewInstance,
+} from 'react-native';
 import Animated, {
   cancelAnimation,
   interpolate,
@@ -13,7 +25,9 @@ import Animated, {
 } from 'react-native-reanimated';
 
 import { MissReasonCard } from '@/components/miss-reason-card';
+import { AppButton } from '@/components/ui/app-button';
 import { AppScreen } from '@/components/ui/app-screen';
+import { DateTimeSheet } from '@/components/ui/date-time-sheet';
 import { EmptyState } from '@/components/ui/empty-state';
 import { DayDial, DayDialEvent } from '@/components/ui/day-dial';
 import { FlowTopBar } from '@/components/ui/flow-primitives';
@@ -27,6 +41,7 @@ import {
   formatScheduledFor,
   getAlarmById,
   hydrateAlarmRuntimeForCurrentUser,
+  logMissLate,
   readAlarmStore,
   rescheduleAlarm,
   restartAlarmNow,
@@ -38,6 +53,13 @@ import { formatGracePeriodLabel } from '@/lib/checkpoint-templates';
 import { rememberComebackOfferForMiss } from '@/lib/comeback';
 import { getComebackOfferKey } from '@/lib/comeback-plan';
 import { haptics } from '@/lib/haptics';
+import {
+  applyLateLogs,
+  canChangeLateLog,
+  formatDoneLate,
+  getWindowClosedAt,
+  resolveLateTime,
+} from '@/lib/late-log-plan';
 import { endCheckpointActivity } from '@/lib/live-activity';
 import {
   GracePassRecovery,
@@ -46,7 +68,7 @@ import {
   ProgressSummary,
 } from '@/lib/progress';
 import { listMySocialCircles } from '@/lib/social/circles';
-import { findCircleName, getOutcomeShareConfirmation } from '@/lib/social/settings';
+import { findCircleName, getOutcomeShareConfirmation, isOutcomeShared } from '@/lib/social/settings';
 import { useAppDialog } from '@/providers/app-dialog-provider';
 import { useMaterialPreferences } from '@/providers/material-preferences';
 import { Alarm, FailureHistoryEntry } from '@/types/alarm';
@@ -54,6 +76,8 @@ import { useGoBack } from '@/hooks/use-go-back';
 
 type MissedScreenState = {
   alarm: Alarm | null;
+  /** Within a day of the miss, and not tried again since. */
+  canLogLate: boolean;
   graceRecovery: GracePassRecovery | null;
   latestFailure: FailureHistoryEntry | null;
   progressSummary: ProgressSummary | null;
@@ -86,6 +110,10 @@ const RECOVERY_CONFIRMATION_COPY: Record<RecoveryAction, { title: string; detail
     detail: 'Your reminder is set.',
   },
 };
+
+function formatClockTime(date: Date) {
+  return date.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+}
 
 function getTomorrowRetryDate(alarm: Alarm) {
   const tomorrow = new Date();
@@ -206,8 +234,12 @@ export default function MissedScreen() {
   const [processingAction, setProcessingAction] = useState<RecoveryAction | null>(null);
   const [confirmedAction, setConfirmedAction] = useState<RecoveryAction | null>(null);
   const [gracePhase, setGracePhase] = useState<GracePassPhase>('idle');
+  const [isSavingLateTime, setIsSavingLateTime] = useState(false);
+  const [isLateTimeSheetVisible, setIsLateTimeSheetVisible] = useState(false);
+  const lateCardRef = useRef<ViewInstance>(null);
   const [state, setState] = useState<MissedScreenState>({
     alarm: null,
+    canLogLate: false,
     graceRecovery: null,
     latestFailure: null,
     progressSummary: null,
@@ -246,7 +278,7 @@ export default function MissedScreen() {
 
     if (!alarmId) {
       loadedMissedAlarmIdRef.current = null;
-      setState({ alarm: null, graceRecovery: null, latestFailure: null, progressSummary: null, shareConfirmation: 'Private. Not shared.' });
+      setState({ alarm: null, canLogLate: false, graceRecovery: null, latestFailure: null, progressSummary: null, shareConfirmation: 'Private. Not shared.' });
       setIsLoading(false);
       return;
     }
@@ -270,13 +302,18 @@ export default function MissedScreen() {
           void rememberComebackOfferForMiss(graceRecovery.failure).catch(() => null);
         }
 
-        setState({
+        setState((current) => ({
           alarm,
+          canLogLate: latestFailure !== null && canChangeLateLog(latestFailure),
           graceRecovery,
-          latestFailure,
+          // A late time saved while this was loading is newer than what was read.
+          latestFailure:
+            latestFailure && current.latestFailure
+              ? applyLateLogs([latestFailure], [current.latestFailure])[0]
+              : latestFailure,
           progressSummary: getProgressSummary(store),
           shareConfirmation: getOutcomeShareConfirmation(alarm?.socialSettings, 'missed', circleName),
-        });
+        }));
       }
     } finally {
       if (loadMissedRequestRef.current === requestId) {
@@ -469,8 +506,120 @@ export default function MissedScreen() {
     }
   }, [alert, gracePhase, state.alarm, state.graceRecovery?.eligible]);
 
+  const doneLateAt = state.latestFailure?.doneLateAt;
+  const canOfferLateLog = state.canLogLate && !doneLateAt;
+  const lateNote = [
+    state.latestFailure?.gracedAt || gracePhase === 'spent'
+      ? 'Your Grace Pass covers this miss.'
+      : 'It still counts as missed.',
+    isOutcomeShared(state.alarm?.socialSettings, 'missed') ? 'Your circle can see the time.' : null,
+  ]
+    .filter(Boolean)
+    .join(' ');
+
+  const saveLateTime = async (time: Date | null) => {
+    const { alarm, latestFailure } = state;
+
+    if (!alarm || !latestFailure || isSavingLateTime) {
+      return;
+    }
+
+    const isFirstTime = !latestFailure.doneLateAt;
+    setIsSavingLateTime(true);
+
+    try {
+      const savedFailure = await logMissLate(latestFailure, time);
+      if (isFirstTime) {
+        void trackAnalyticsEvent('miss_recovery_action', {
+          useCaseType: alarm.useCaseType,
+          repeatSchedule: alarm.repeatSchedule,
+          gracePeriodSeconds: alarm.gracePeriodSeconds,
+          action: 'log_late',
+        }).catch(() => null);
+      }
+      if (!isMountedRef.current) {
+        return;
+      }
+      setState((current) => ({ ...current, latestFailure: savedFailure }));
+      if (savedFailure.doneLateAt) {
+        haptics.success();
+      }
+      // After a change the sheet hands focus back to the card, which reads out the new time.
+      if (isFirstTime || !savedFailure.doneLateAt) {
+        AccessibilityInfo.announceForAccessibilityWithOptions(
+          savedFailure.doneLateAt
+            ? `${formatDoneLate(savedFailure.doneLateAt)}. ${lateNote}`
+            : 'Late time removed.',
+          { queue: true }
+        );
+      }
+    } catch (error) {
+      if (!isMountedRef.current) {
+        return;
+      }
+      haptics.error();
+      void alert({
+        title: 'Couldn’t save the time',
+        description: error instanceof Error ? error.message : 'Try again in a moment.',
+        tone: 'warning',
+      });
+    } finally {
+      if (isMountedRef.current) {
+        setIsSavingLateTime(false);
+      }
+    }
+  };
+
+  const windowClosedAt =
+    state.alarm && state.latestFailure
+      ? getWindowClosedAt(state.latestFailure, state.alarm.gracePeriodSeconds)
+      : null;
+  const windowClosedLabel = windowClosedAt ? formatClockTime(windowClosedAt) : '';
+  const pickLateTime = (picked: Date) =>
+    windowClosedAt && resolveLateTime(picked.getHours(), picked.getMinutes(), windowClosedAt, new Date());
+  const getLateTimeProblem = (picked: Date) =>
+    `${formatClockTime(picked)} doesn’t fit. Choose between ${windowClosedLabel}, when the window closed, and now.`;
+
+  const handleChangeLateTime = () => {
+    if (Platform.OS === 'android') {
+      DateTimePickerAndroid.open({
+        mode: 'time',
+        onChange: (event, picked) => {
+          if (event.type !== 'set' || !picked) {
+            return;
+          }
+          const pickedTime = pickLateTime(picked);
+          if (pickedTime) {
+            void saveLateTime(pickedTime);
+          } else {
+            void alert({ title: 'When did you do it?', description: getLateTimeProblem(picked) });
+          }
+        },
+        value: new Date(state.latestFailure?.doneLateAt ?? Date.now()),
+      });
+      return;
+    }
+
+    setIsLateTimeSheetVisible(true);
+  };
+
+  const handleConfirmLateTime = (picked: Date) => {
+    const pickedTime = pickLateTime(picked);
+
+    if (!pickedTime) {
+      // The sheet stays open, and its description already says what fits.
+      haptics.error();
+      AccessibilityInfo.announceForAccessibility(getLateTimeProblem(picked));
+      return;
+    }
+
+    setIsLateTimeSheetVisible(false);
+    void saveLateTime(pickedTime);
+  };
+
   const missKey = state.latestFailure ? getComebackOfferKey(state.latestFailure) : null;
-  const isBusy = processingAction !== null || confirmedAction !== null || gracePhase === 'spending';
+  const isBusy =
+    processingAction !== null || confirmedAction !== null || gracePhase === 'spending' || isSavingLateTime;
 
   if (isLoading) {
     return (
@@ -545,21 +694,43 @@ export default function MissedScreen() {
           {confirmedAction ? (
             <RecoveryConfirmationBanner action={confirmedAction} reduceMotion={reduceMotion} />
           ) : null}
-          <RecoveryRow
-            description={
-              confirmedAction === 'restart'
-                ? RECOVERY_CONFIRMATION_COPY.restart.detail
-                : processingAction === 'restart'
-                  ? 'Starting…'
-                  : `Opens a new ${formatGracePeriodLabel(state.alarm.gracePeriodSeconds)} window`
-            }
-            disabled={isBusy}
-            isConfirmed={confirmedAction === 'restart'}
-            isPrimary
-            onPress={handleRestartNow}
-            reduceMotion={reduceMotion}
-            title="Try again now"
-          />
+          {doneLateAt ? (
+            <LateLogCard
+              canChange={state.canLogLate}
+              copyRef={lateCardRef}
+              disabled={isBusy}
+              doneLateAt={doneLateAt}
+              note={lateNote}
+              onChangeTime={handleChangeLateTime}
+              onUndo={() => void saveLateTime(null)}
+            />
+          ) : (
+            <RecoveryRow
+              description={
+                confirmedAction === 'restart'
+                  ? RECOVERY_CONFIRMATION_COPY.restart.detail
+                  : processingAction === 'restart'
+                    ? 'Starting…'
+                    : `Opens a new ${formatGracePeriodLabel(state.alarm.gracePeriodSeconds)} window`
+              }
+              disabled={isBusy}
+              isConfirmed={confirmedAction === 'restart'}
+              isPrimary
+              onPress={handleRestartNow}
+              reduceMotion={reduceMotion}
+              title="Try again now"
+            />
+          )}
+          {canOfferLateLog ? (
+            <RecoveryRow
+              description={isSavingLateTime ? 'Saving…' : 'Adds the time. It still counts as missed.'}
+              disabled={isBusy}
+              isFirst
+              onPress={() => void saveLateTime(new Date())}
+              reduceMotion={reduceMotion}
+              title="I did it late"
+            />
+          ) : null}
           <RecoveryRow
             description={
               confirmedAction === 'adjust'
@@ -572,7 +743,7 @@ export default function MissedScreen() {
             }
             disabled={isBusy}
             isConfirmed={confirmedAction === 'adjust'}
-            isFirst
+            isFirst={!canOfferLateLog}
             onPress={handleAdjustCheckpoint}
             reduceMotion={reduceMotion}
             title="Adjust checkpoint"
@@ -605,7 +776,75 @@ export default function MissedScreen() {
       ) : null}
 
       <Text style={[styles.footnoteText, { color: colors.textSoft }]}>{state.shareConfirmation}</Text>
+
+      {doneLateAt && Platform.OS !== 'android' ? (
+        <DateTimeSheet
+          confirmLabel="Save time"
+          description={(picked) =>
+            pickLateTime(picked)
+              ? `Between ${windowClosedLabel}, when the window closed, and now.`
+              : getLateTimeProblem(picked)
+          }
+          mode="time"
+          onClose={() => setIsLateTimeSheetVisible(false)}
+          onConfirm={handleConfirmLateTime}
+          returnFocusRef={lateCardRef}
+          title="When did you do it?"
+          value={new Date(doneLateAt)}
+          visible={isLateTimeSheetVisible}
+        />
+      ) : null}
     </AppScreen>
+  );
+}
+
+/** Takes the place of the button and the row above it, at about their height, so the rest holds still. */
+function LateLogCard({
+  canChange,
+  copyRef,
+  disabled,
+  doneLateAt,
+  note,
+  onChangeTime,
+  onUndo,
+}: {
+  canChange: boolean;
+  copyRef: React.RefObject<ViewInstance | null>;
+  disabled: boolean;
+  doneLateAt: string;
+  note: string;
+  onChangeTime: () => void;
+  onUndo: () => void;
+}) {
+  const colors = getAppColors(useColorScheme());
+
+  return (
+    <GentleReveal distance={0} style={[styles.lateCard, { backgroundColor: colors.card }]}>
+      <View accessible ref={copyRef} style={styles.lateCopy}>
+        <Text style={[styles.recoveryTitle, { color: colors.text }]}>{formatDoneLate(doneLateAt)}</Text>
+        <Text style={[styles.recoveryDescription, { color: colors.textSoft }]}>{note}</Text>
+      </View>
+      {canChange ? (
+        <View style={styles.lateActions}>
+          <AppButton
+            accessibilityLabel={`Change the time, now ${formatClockTime(new Date(doneLateAt))}`}
+            disabled={disabled}
+            label="Change time"
+            onPress={onChangeTime}
+            size="compact"
+            variant="tonal"
+          />
+          <AppButton
+            accessibilityLabel="Undo, remove the late time"
+            disabled={disabled}
+            label="Undo"
+            onPress={onUndo}
+            size="compact"
+            variant="ghost"
+          />
+        </View>
+      ) : null}
+    </GentleReveal>
   );
 }
 
@@ -752,7 +991,7 @@ function RecoveryRow({
   if (!isPrimary) {
     return (
       <Pressable
-        accessibilityLabel={`${title}. ${description}.`}
+        accessibilityLabel={`${title}. ${description.replace(/\.$/, '')}.`}
         accessibilityRole="button"
         accessibilityState={{ disabled }}
         disabled={disabled}
@@ -874,6 +1113,21 @@ const styles = StyleSheet.create({
   },
   actionGroup: {
     gap: 0,
+  },
+  lateCard: {
+    borderCurve: 'continuous',
+    borderRadius: Radius.lg,
+    gap: Spacing.md,
+    marginVertical: Spacing.md,
+    padding: Spacing.lg,
+  },
+  lateCopy: {
+    gap: 3,
+  },
+  lateActions: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: Spacing.sm,
   },
   confirmationBanner: {
     alignItems: 'center',

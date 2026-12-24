@@ -73,6 +73,13 @@ npx supabase functions deploy delete-account
 
 Release an app version with **Delete account** only after the function is deployed.
 
+## Logging a miss late
+
+After a miss, **I did it late** adds the time the person did it. It stays a miss: streaks, percentages, badges, widgets and Grace Passes don't change, and the circle gets no notification. It can be added, changed or undone within 24 hours of the scheduled time, unless the checkpoint was tried again.
+
+- `lib/late-log-plan.ts` holds the rules. When two phones disagree, the newest change wins, including an undo.
+- `supabase/migrations/20261225090000_log_checkpoint_late.sql` adds the `log_checkpoint_late` function, which puts the time on the person's own missed event. Until it is applied, the time shows only on the phone, and each full load tries again.
+
 ## iOS Live Activities
 
 While a checkpoint is ringing, or within 15 minutes of ringing while the app is open, iOS 16.2+ shows its countdown on the Lock Screen and in the Dynamic Island. The countdown ticks natively in SwiftUI (`Text(timerInterval:)`), so the app does no background work.
