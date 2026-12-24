@@ -749,9 +749,9 @@ const styles = StyleSheet.create({
     fontSize: 16,
     lineHeight: 21,
   },
-  // Lines up with the words above: one index and the gap after it.
+  // Lines up with the words above: a 15 point index is 9 wide, then the gap after it.
   keyNote: {
-    marginLeft: 15 + Spacing.sm,
+    marginLeft: 9 + Spacing.sm,
     marginTop: -Spacing.xs,
   },
   rows: {
