@@ -43,6 +43,8 @@ type PeriodStats = {
   attempts: number;
   successes: number;
   failures: number;
+  /** How many of the failures were logged late. */
+  doneLate: number;
   completionRate: number;
   clearPoints: number[];
   missPoints: number[];
@@ -64,6 +66,7 @@ const EMPTY_PERIOD_STATS: PeriodStats = {
   attempts: 0,
   clearPoints: [0, 0, 0, 0, 0, 0, 0],
   completionRate: 0,
+  doneLate: 0,
   failures: 0,
   missPoints: [0, 0, 0, 0, 0, 0, 0],
   successes: 0,
@@ -172,6 +175,7 @@ function getPeriodStats(store: AlarmStore, range: PeriodRange): PeriodStats {
     attempts: stats.attempts,
     clearPoints,
     completionRate: stats.completionRate,
+    doneLate: failures.filter((entry) => entry.doneLateAt).length,
     failures: stats.failures,
     missPoints,
     successes: stats.successes,
@@ -418,6 +422,11 @@ export default function HistoryScreen() {
                   <Plot size={15} status={misses > 0 ? 'missed' : 'idle'} />
                   <Text style={[styles.keyText, { color: colors.text }]}>{misses} missed</Text>
                 </View>
+                {periodStats.doneLate > 0 ? (
+                  <Text style={[styles.keyText, styles.keyNote, { color: colors.textSoft }]}>
+                    {periodStats.doneLate} done late
+                  </Text>
+                ) : null}
               </View>
             </View>
             <Text
@@ -739,6 +748,11 @@ const styles = StyleSheet.create({
     ...TabularType,
     fontSize: 16,
     lineHeight: 21,
+  },
+  // Lines up with the words above: one index and the gap after it.
+  keyNote: {
+    marginLeft: 15 + Spacing.sm,
+    marginTop: -Spacing.xs,
   },
   rows: {
     borderBottomWidth: StyleSheet.hairlineWidth,
