@@ -1,6 +1,6 @@
 import { useFocusEffect } from 'expo-router';
 import { useCallback, useState } from 'react';
-import { StyleSheet, View } from 'react-native';
+import { StyleSheet, View, useWindowDimensions } from 'react-native';
 
 import { AppButton } from '@/components/ui/app-button';
 import { AppScreen } from '@/components/ui/app-screen';
@@ -35,6 +35,7 @@ export default function BlockedPeopleScreen() {
   const goBack = useGoBack('/account');
   const colors = getAppColors(useColorScheme());
   const { alert, confirm } = useAppDialog();
+  const isLargeText = useWindowDimensions().fontScale >= 1.4;
   /** Null until the list has loaded once. */
   const [people, setPeople] = useState<BlockedPerson[] | null>(null);
   const [hasLoadError, setHasLoadError] = useState(false);
@@ -119,28 +120,34 @@ export default function BlockedPeopleScreen() {
         />
       ) : (
         <View style={[styles.list, { borderBottomColor: colors.line }]}>
-          {people.map((person) => (
-            <FlowListRow
-              description={[person.handle ? `@${person.handle}` : null, formatBlockedDate(person.blockedAt)]
-                .filter(Boolean)
-                .join(' · ')}
-              grouped
-              key={person.id}
-              title={person.displayName}
-              trailing={
-                <AppButton
-                  accessibilityLabel={`Unblock ${person.displayName}`}
-                  disabled={unblockingId !== null}
-                  label={unblockingId === person.id ? 'Unblocking…' : 'Unblock'}
-                  onPress={() => {
-                    void handleUnblock(person);
-                  }}
-                  size="compact"
-                  variant="secondary"
+          {people.map((person) => {
+            const unblockButton = (
+              <AppButton
+                accessibilityLabel={`Unblock ${person.displayName}`}
+                disabled={unblockingId !== null}
+                label={unblockingId === person.id ? 'Unblocking…' : 'Unblock'}
+                onPress={() => {
+                  void handleUnblock(person);
+                }}
+                size="compact"
+                variant="secondary"
+              />
+            );
+
+            return (
+              <View key={person.id}>
+                <FlowListRow
+                  description={[person.handle ? `@${person.handle}` : null, formatBlockedDate(person.blockedAt)]
+                    .filter(Boolean)
+                    .join(' · ')}
+                  grouped
+                  title={person.displayName}
+                  trailing={isLargeText ? undefined : unblockButton}
                 />
-              }
-            />
-          ))}
+                {isLargeText ? <View style={styles.stackedButton}>{unblockButton}</View> : null}
+              </View>
+            );
+          })}
         </View>
       )}
     </AppScreen>
@@ -154,5 +161,10 @@ const styles = StyleSheet.create({
   },
   list: {
     borderBottomWidth: StyleSheet.hairlineWidth,
+  },
+  // Beside a name set this large, the button would break the name into pieces.
+  stackedButton: {
+    alignItems: 'flex-start',
+    paddingBottom: Spacing.lg,
   },
 });

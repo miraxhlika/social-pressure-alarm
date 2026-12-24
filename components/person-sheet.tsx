@@ -180,6 +180,18 @@ export function PersonSheet({
     return () => clearTimeout(timeout);
   }, [step]);
 
+  const showDetails = useCallback(() => {
+    if (isEditingDetailsRef.current) {
+      scrollRef.current?.scrollTo({ animated: !reduceMotion, y: detailsTopRef.current });
+    }
+  }, [reduceMotion]);
+
+  useEffect(() => {
+    // While the keyboard is still rising the sheet can't scroll far enough, so this finishes the job.
+    const shown = Keyboard.addListener('keyboardDidShow', showDetails);
+    return () => shown.remove();
+  }, [showDetails]);
+
   const backdropStyle = useAnimatedStyle(() => ({ opacity: progress.get() }));
   const sheetStyle = useAnimatedStyle(() => ({
     transform: [{ translateY: interpolate(progress.get(), [0, 1], [height, 0]) }],
@@ -348,6 +360,7 @@ export function PersonSheet({
 
             return (
               <Pressable
+                accessibilityLabel={option.label}
                 accessibilityRole="radio"
                 accessibilityState={{ checked: isSelected, disabled: isBusy }}
                 disabled={isBusy}
@@ -528,14 +541,11 @@ export function PersonSheet({
           <Animated.View style={[styles.body, bodyStyle]}>
             <ScrollView
               bounces={false}
+              keyboardDismissMode="on-drag"
               keyboardShouldPersistTaps="handled"
               onContentSizeChange={handleContentSizeChange}
-              onLayout={() => {
-                // The keyboard just took its space, so bring the field back into view.
-                if (isEditingDetailsRef.current) {
-                  scrollRef.current?.scrollTo({ animated: !reduceMotion, y: detailsTopRef.current });
-                }
-              }}
+              // The keyboard just took its space, so bring the field back into view.
+              onLayout={showDetails}
               ref={scrollRef}>
               <Animated.View
                 entering={reduceMotion || step === 'menu' ? undefined : stepIn}
