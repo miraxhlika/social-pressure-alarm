@@ -31,7 +31,7 @@ import { settleTiming } from '@/constants/motion';
 import { AppColors, Fonts, Gutter, Spacing, TabularType, TextPresets, getAppColors } from '@/constants/theme';
 import { useColorScheme } from '@/hooks/use-color-scheme';
 import { formatRepeatDays } from '@/lib/alarm-schedule';
-import { formatAlarmTime, readLocalAlarmStore, saveNewAlarm, waitForAlarmHydration } from '@/lib/alarms';
+import { formatAlarmTime, readLocalAlarmStore, saveNewAlarm } from '@/lib/alarms';
 import { trackAnalyticsEvent } from '@/lib/analytics';
 import { FIRST_CHECKPOINT_TEMPLATES, FIRST_RUN_GRACE_SECONDS } from '@/lib/checkpoint-templates';
 import {
@@ -86,8 +86,6 @@ function readPermissionState() {
 
 /** Saved before asking about notifications, so nothing is lost if the app closes at the prompt. */
 async function saveFirstCheckpoint(setup: FirstSetup, id: string) {
-  // A load that started earlier would write back a list without this checkpoint.
-  await waitForAlarmHydration();
   const { lifetimeAlarmCreations } = await readLocalAlarmStore();
   const alarm = buildFirstAlarm(setup, { id });
   await saveNewAlarm(alarm);
@@ -113,11 +111,9 @@ async function readSavedAlarm(id: string) {
 
 /**
  * Closing the notification prompt also makes the app reload its checkpoints, which sets this one's
- * reminders too. Both use the same notification ids, so nobody is reminded twice. Waiting for that
- * reload before writing, and looking again after, keeps it from putting back what it read earlier.
+ * reminders too. Both use the same notification ids, so nobody is reminded twice.
  */
 async function setFirstReminders(saved: Alarm) {
-  await waitForAlarmHydration();
   const alarm = withUpcomingRun((await readSavedAlarm(saved.id)) ?? saved);
   const scheduled = await scheduleAlarmNotificationAsync(alarm, { scheduledFor: alarm.scheduledFor });
   const remindedAlarm: Alarm = {
@@ -130,12 +126,6 @@ async function setFirstReminders(saved: Alarm) {
   };
 
   await saveNewAlarm(remindedAlarm);
-  await waitForAlarmHydration();
-  const stored = await readSavedAlarm(saved.id);
-
-  if (stored?.scheduledFor !== scheduled.scheduledFor || !stored.notificationIds?.length) {
-    await saveNewAlarm(remindedAlarm);
-  }
 }
 
 export default function OnboardingScreen() {

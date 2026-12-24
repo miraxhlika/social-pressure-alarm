@@ -88,7 +88,8 @@ function mapRemoteAlarmRow(row: RemoteAlarmRow): AlarmDefinition {
     gracePeriodSeconds: row.grace_period_seconds,
     isActive: row.is_active,
     createdAt: row.created_at,
-    scheduledFor: row.scheduled_for ?? undefined,
+    // Postgres writes `+00:00` where the phone writes `Z`. In one spelling, a load changes nothing by itself.
+    scheduledFor: row.scheduled_for ? new Date(row.scheduled_for).toISOString() : undefined,
     socialSettings: mapSocialSettings(row.social_settings),
     lastOutcome: row.last_outcome ?? undefined,
     updatedAt: row.updated_at,
