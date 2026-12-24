@@ -2,6 +2,7 @@ import { createClient, type SupabaseClient } from 'https://esm.sh/@supabase/supa
 
 import { getBlockedIds } from '../_shared/blocks.ts';
 import { isAlertStillUseful } from './alert-freshness.ts';
+import { alertOwnerAboutReports, countAcceptedTickets } from './report-alert.ts';
 
 type OutboxRow = {
   id: number;
@@ -22,6 +23,8 @@ type AlarmEventRow = {
 const SUPABASE_URL = Deno.env.get('SUPABASE_URL') ?? '';
 const SUPABASE_SERVICE_ROLE_KEY = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY') ?? '';
 const WORKER_SECRET = Deno.env.get('DUE_ALARM_WORKER_SECRET') ?? '';
+/** The account that is told about new reports. Without it nobody is. */
+const REPORT_ALERT_USER_ID = (Deno.env.get('REPORT_ALERT_USER_ID') ?? '').trim();
 const EXPO_PUSH_URL = 'https://exp.host/--/api/v2/push/send';
 const SOCIAL_PUSH_CHANNEL_ID = 'social-pressure-social-alerts';
 
@@ -166,6 +169,51 @@ async function deliverOutboxItem(admin: SupabaseClient, item: OutboxRow) {
   return messages.length;
 }
 
+async function sendReportAlerts(admin: SupabaseClient, ownerId: string) {
+  return await alertOwnerAboutReports({
+    getWaitingReportIds: async () => {
+      const { data, error } = await admin
+        .from('content_reports')
+        .select('id')
+        .eq('status', 'open')
+        .is('owner_alerted_at', null)
+        .order('created_at')
+        .limit(100);
+      if (error) throw error;
+      return (data ?? []).map((row: { id: string }) => row.id);
+    },
+    getOwnerTokens: async () => {
+      const { data, error } = await admin.from('device_push_tokens').select('expo_push_token').eq('user_id', ownerId);
+      if (error) throw error;
+      return (data ?? []).map((row: { expo_push_token: string }) => row.expo_push_token);
+    },
+    send: async (tokens, message) => {
+      const response = await fetch(EXPO_PUSH_URL, {
+        method: 'POST',
+        headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
+        body: JSON.stringify(
+          tokens.map((to) => ({
+            to,
+            sound: 'default',
+            channelId: SOCIAL_PUSH_CHANNEL_ID,
+            ...message,
+            data: { kind: 'new-report' },
+          }))
+        ),
+      });
+      if (!response.ok) throw new Error(`Expo push request failed: ${response.status}`);
+      return countAcceptedTickets(await response.json());
+    },
+    markAlerted: async (reportIds) => {
+      const { error } = await admin
+        .from('content_reports')
+        .update({ owner_alerted_at: new Date().toISOString() })
+        .in('id', reportIds);
+      if (error) throw error;
+    },
+  });
+}
+
 Deno.serve(async (req) => {
   if (!SUPABASE_URL || !SUPABASE_SERVICE_ROLE_KEY || !WORKER_SECRET) {
     return json({ error: 'Worker environment is not configured.' }, 500);
@@ -206,7 +254,27 @@ Deno.serve(async (req) => {
       }
     }
 
-    return json({ claimed: Number(claimed ?? 0), delivered, failed, processed: (data ?? []).length });
+    let reportsAlerted = 0;
+    let reportAlertError: string | undefined;
+
+    if (REPORT_ALERT_USER_ID) {
+      // On its own, so trouble here never holds up the alerts for circles.
+      try {
+        reportsAlerted = await sendReportAlerts(admin, REPORT_ALERT_USER_ID);
+      } catch (error) {
+        reportAlertError = (error as { message?: string } | null)?.message ?? 'Report alert failed.';
+        console.error('Report alert failed:', reportAlertError);
+      }
+    }
+
+    return json({
+      claimed: Number(claimed ?? 0),
+      delivered,
+      failed,
+      processed: (data ?? []).length,
+      reportsAlerted,
+      ...(reportAlertError ? { reportAlertError } : {}),
+    });
   } catch (error) {
     return json({ error: error instanceof Error ? error.message : 'Due-alarm processing failed.' }, 500);
   }
