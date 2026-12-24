@@ -10,6 +10,7 @@ import { Spacing, TextPresets, getAppColors, Gutter } from '@/constants/theme';
 import { useColorScheme } from '@/hooks/use-color-scheme';
 import { hydrateAlarmRuntimeForCurrentUser } from '@/lib/alarms';
 import { trackAnalyticsEvent } from '@/lib/analytics';
+import { legalLinks, openLegalLink } from '@/lib/legal-links';
 import { finishOnboarding, leaveSetup, markOnboardingActive } from '@/lib/onboarding';
 import { readPendingCircleInvite } from '@/lib/social/pending-invite';
 import { writeScopedStorageValue } from '@/lib/storage';
@@ -90,6 +91,14 @@ export default function SyncScreen() {
     goBack();
   };
 
+  const handleOpenLink = async (address: string) => {
+    try {
+      await openLegalLink(address);
+    } catch {
+      await alert({ title: 'Couldn’t open that', description: `You can find it at ${address}`, tone: 'warning' });
+    }
+  };
+
   return (
     <AppScreen contentStyle={styles.content}>
       <FlowTopBar
@@ -129,8 +138,38 @@ export default function SyncScreen() {
           onPress={() => void handleKeepLocalOnly()}
           variant="ghost"
         />
+        {legalLinks.termsUrl && legalLinks.privacyUrl ? (
+          <Text style={[styles.legal, { color: colors.textSoft }]}>
+            By continuing you agree to the{' '}
+            <LegalLink address={legalLinks.termsUrl} label="Terms of use" onOpen={handleOpenLink} /> and{' '}
+            <LegalLink address={legalLinks.privacyUrl} label="Privacy policy" onOpen={handleOpenLink} />.
+          </Text>
+        ) : null}
       </View>
     </AppScreen>
+  );
+}
+
+function LegalLink({
+  address,
+  label,
+  onOpen,
+}: {
+  address: string;
+  label: string;
+  onOpen: (address: string) => Promise<void>;
+}) {
+  const colors = getAppColors(useColorScheme());
+
+  return (
+    <Text
+      accessibilityRole="link"
+      onPress={() => {
+        void onOpen(address);
+      }}
+      style={[styles.legalLink, { color: colors.text }]}>
+      {label}
+    </Text>
   );
 }
 
@@ -162,5 +201,15 @@ const styles = StyleSheet.create({
   actions: {
     gap: Spacing.sm,
     marginTop: 'auto',
+  },
+  // Spaced out, because the links in it have to be tapped.
+  legal: {
+    ...TextPresets.body,
+    fontSize: 15,
+    lineHeight: 26,
+    textAlign: 'center',
+  },
+  legalLink: {
+    textDecorationLine: 'underline',
   },
 });

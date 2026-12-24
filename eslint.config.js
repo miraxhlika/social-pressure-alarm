@@ -18,7 +18,7 @@ module.exports = defineConfig([
     },
   },
   {
-    files: ['supabase/functions/**/*.ts'],
+    files: ['supabase/{functions,tests}/**/*.ts'],
     rules: {
       'import/no-unresolved': 'off',
     },

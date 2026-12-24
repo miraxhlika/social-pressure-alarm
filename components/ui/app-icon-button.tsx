@@ -1,5 +1,5 @@
 import { Ionicons } from '@expo/vector-icons';
-import { Pressable, StyleProp, StyleSheet, ViewStyle } from 'react-native';
+import { GestureResponderEvent, Pressable, StyleProp, StyleSheet, ViewStyle } from 'react-native';
 
 import { getAppColors, Radius } from '@/constants/theme';
 import { useColorScheme } from '@/hooks/use-color-scheme';
@@ -8,7 +8,7 @@ type AppIconButtonProps = {
   accessibilityHint?: string;
   accessibilityLabel: string;
   icon: keyof typeof Ionicons.glyphMap;
-  onPress: () => void;
+  onPress: (event: GestureResponderEvent) => void;
   variant?: 'default' | 'ghost' | 'danger';
   size?: 'default' | 'compact';
   style?: StyleProp<ViewStyle>;

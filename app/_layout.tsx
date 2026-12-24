@@ -184,6 +184,12 @@ function AppNavigation() {
               }}
             />
             <Stack.Screen
+              name="blocked"
+              options={{
+                animation: reduceMotion ? 'none' : 'slide_from_right',
+              }}
+            />
+            <Stack.Screen
               name="history"
               options={{
                 animation: reduceMotion ? 'none' : 'slide_from_right',

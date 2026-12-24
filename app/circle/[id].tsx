@@ -1,8 +1,10 @@
-import { useFocusEffect, useLocalSearchParams } from 'expo-router';
-import { useCallback, useState } from 'react';
+import { useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router';
+import { useCallback, useRef, useState } from 'react';
 import { StyleSheet, Switch, Text, View } from 'react-native';
 
+import { PersonSheet, PersonSheetOpener, PersonSheetTarget } from '@/components/person-sheet';
 import { AppButton } from '@/components/ui/app-button';
+import { AppIconButton } from '@/components/ui/app-icon-button';
 import { AppScreen } from '@/components/ui/app-screen';
 import { PersonDisc, getInitials } from '@/components/ui/circle-table';
 import { FlowListRow, FlowTopBar } from '@/components/ui/flow-primitives';
@@ -17,14 +19,15 @@ import {
   leaveSocialCircle,
   listCircleMembers,
   listMySocialCircles,
-  removeCircleMember,
   setCircleNotificationsEnabled,
 } from '@/lib/social/circles';
+import { listBlockedPeople } from '@/lib/social/safety';
+import { BlockedPerson, PersonOutcome, describePersonOutcome, getServerMessage } from '@/lib/social/safety-plan';
 import { CircleMember, SocialCircleSummary } from '@/lib/social/types';
 import { useAppDialog } from '@/providers/app-dialog-provider';
 
 function getErrorMessage(error: unknown, fallback: string) {
-  return error instanceof Error ? error.message : fallback;
+  return getServerMessage(error) ?? (error instanceof Error ? error.message : fallback);
 }
 
 function getLeaveDescription(circle: SocialCircleSummary) {
@@ -41,6 +44,7 @@ function getLeaveDescription(circle: SocialCircleSummary) {
 
 export default function CircleSettingsScreen() {
   const { id } = useLocalSearchParams<{ id: string }>();
+  const router = useRouter();
   const goBack = useGoBack('/circles');
   const colors = getAppColors(useColorScheme());
   const { alert, confirm } = useAppDialog();
@@ -49,17 +53,24 @@ export default function CircleSettingsScreen() {
   const [isLoaded, setIsLoaded] = useState(false);
   const [loadError, setLoadError] = useState('');
   const [isBusy, setIsBusy] = useState(false);
+  const [blockedHere, setBlockedHere] = useState<BlockedPerson[]>([]);
+  const [person, setPerson] = useState<PersonSheetTarget | null>(null);
+  const [statusMessage, setStatusMessage] = useState<string>();
+  const personOpenerRef = useRef<PersonSheetOpener | null>(null);
 
   const load = useCallback(async () => {
     setLoadError('');
 
     try {
-      const [circles, nextMembers] = await Promise.all([
+      const [circles, nextMembers, blockedPeople] = await Promise.all([
         listMySocialCircles({ force: true }),
         listCircleMembers(id),
+        // Only for the note under the list, so the circle opens without it.
+        listBlockedPeople().catch(() => []),
       ]);
       setCircle(circles.find((candidate) => candidate.id === id) ?? null);
       setMembers(nextMembers);
+      setBlockedHere(blockedPeople.filter((blocked) => blocked.sharedCircleIds.includes(id)));
     } catch (error) {
       setLoadError(getErrorMessage(error, 'This circle could not be loaded.'));
     } finally {
@@ -93,36 +104,15 @@ export default function CircleSettingsScreen() {
     }
   };
 
-  const handleRemove = async (member: CircleMember) => {
-    const shouldRemove = await confirm({
-      confirmLabel: 'Remove',
-      description:
-        'They stop seeing this circle and it stops seeing their check-ins. The invite code changes, so invites you already sent stop working.',
-      icon: 'person-remove-outline',
-      title: `Remove ${member.displayName}?`,
-      tone: 'danger',
-    });
-
-    if (!shouldRemove) {
+  const handlePersonDone = (outcome: PersonOutcome, { circleRunner, displayName }: PersonSheetTarget) => {
+    // Blocking whoever runs the circle means leaving it.
+    if (outcome === 'blocked' && circleRunner === 'them') {
+      goBack();
       return;
     }
 
-    setIsBusy(true);
-
-    try {
-      await removeCircleMember(id, member.id);
-      haptics.success();
-      await load();
-    } catch (error) {
-      haptics.error();
-      void alert({
-        title: 'Couldn’t remove them',
-        description: getErrorMessage(error, 'Try again in a moment.'),
-        tone: 'warning',
-      });
-    } finally {
-      setIsBusy(false);
-    }
+    setStatusMessage(describePersonOutcome(displayName, outcome));
+    void load();
   };
 
   const handleLeave = async () => {
@@ -167,6 +157,7 @@ export default function CircleSettingsScreen() {
         leftAccessibilityLabel="Back"
         leftIcon="chevron-back"
         onLeftPress={goBack}
+        statusMessage={statusMessage}
         title={circle?.name ?? 'Circle'}
       />
 
@@ -226,22 +217,47 @@ export default function CircleSettingsScreen() {
                   leading={<PersonDisc initials={getInitials(member.displayName)} size={44} status="quiet" />}
                   title={member.isMe ? `${member.displayName} (you)` : member.displayName}
                   trailing={
-                    circle.myRole === 'owner' && !member.isMe ? (
-                      <AppButton
-                        accessibilityLabel={`Remove ${member.displayName}`}
-                        disabled={isBusy}
-                        label="Remove"
-                        onPress={() => {
-                          void handleRemove(member);
+                    member.isMe ? undefined : (
+                      <AppIconButton
+                        accessibilityLabel={`More options for ${member.displayName}`}
+                        icon="ellipsis-horizontal"
+                        onPress={(event) => {
+                          haptics.selection();
+                          personOpenerRef.current = event.currentTarget;
+                          setStatusMessage(undefined);
+                          setPerson({
+                            id: member.id,
+                            displayName: member.displayName,
+                            handle: member.handle,
+                            circleId: circle.id,
+                            circleName: circle.name,
+                            circleRunner:
+                              circle.myRole === 'owner' ? 'me' : member.role === 'owner' ? 'them' : 'other',
+                          });
                         }}
-                        size="compact"
                         variant="ghost"
                       />
-                    ) : undefined
+                    )
                   }
                 />
               ))}
             </View>
+            {blockedHere.length > 0 ? (
+              <View style={styles.blockedNote}>
+                <Text style={[styles.blockedText, { color: colors.textSoft }]}>
+                  {blockedHere.length === 1
+                    ? `${blockedHere[0].displayName} is in this circle too. You blocked them, so you don’t see each other.`
+                    : `${blockedHere.length} people you blocked are in this circle too. You don’t see each other.`}
+                </Text>
+                <AppButton
+                  label="Blocked people"
+                  onPress={() => router.push('/blocked')}
+                  size="compact"
+                  style={styles.blockedButton}
+                  variant="secondary"
+                />
+              </View>
+            ) : null}
           </View>
 
           <AppButton
@@ -254,6 +270,12 @@ export default function CircleSettingsScreen() {
           />
         </>
       )}
+      <PersonSheet
+        onClose={() => setPerson(null)}
+        onDone={handlePersonDone}
+        openerRef={personOpenerRef}
+        target={person}
+      />
     </AppScreen>
   );
 }
@@ -268,6 +290,17 @@ const styles = StyleSheet.create({
   },
   members: {
     gap: Spacing.md,
+  },
+  blockedNote: {
+    gap: Spacing.sm,
+  },
+  blockedText: {
+    ...TextPresets.body,
+    fontSize: 15,
+    lineHeight: 21,
+  },
+  blockedButton: {
+    alignSelf: 'flex-start',
   },
   sectionTitle: {
     ...TextPresets.title,

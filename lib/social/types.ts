@@ -21,6 +21,8 @@ export type CircleMembershipRole = 'owner' | 'member';
 
 export type SocialCircleSummary = {
   id: string;
+  /** Missing right after creating or joining, until the circles are loaded again. */
+  ownerId?: string;
   name: string;
   description?: string | null;
   inviteCode: string;
