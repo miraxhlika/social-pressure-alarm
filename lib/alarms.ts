@@ -68,6 +68,7 @@ import {
   listMyRemoteAlarms,
   upsertMyRemoteAlarms,
 } from '@/lib/social/alarms';
+import { isConnectionError, waitAtMost } from '@/lib/social/connection-plan';
 import { listMyGracePassEvents, uploadGracePassEvents } from '@/lib/social/grace-passes';
 import { uploadLateLogs } from '@/lib/social/late-logs';
 import { getMyAccountProgressState } from '@/lib/social/progress';
@@ -83,7 +84,6 @@ import {
   readScopedStorageValue,
   readScopedStorageValueForScope,
   removeScopedStorageValueForScope,
-  writeScopedStorageValue,
   writeScopedStorageValueForScope,
 } from '@/lib/storage';
 
@@ -91,6 +91,8 @@ const STORAGE_KEY = 'social-pressure-alarm/store';
 const RUNTIME_STORAGE_KEY = 'social-pressure-alarm/runtime';
 const GUEST_MIGRATION_STATE_KEY = 'social-pressure-alarm/guest-migration-state';
 export const ALARM_RUNTIME_CACHE_MAX_AGE_MS = 45_000;
+/** How long a saved check-in waits for its upload before carrying on without it. */
+const UPLOAD_WAIT_MS = 1_500;
 
 type HydrateAlarmRuntimeOptions = {
   force?: boolean;
@@ -852,10 +854,6 @@ async function writeAlarmStoreForScope(scope: string, store: AlarmStore) {
   );
 }
 
-async function writeRuntimeStore(runtimeStore: AlarmRuntimeStore) {
-  await writeScopedStorageValue(RUNTIME_STORAGE_KEY, JSON.stringify(runtimeStore));
-}
-
 async function writeRuntimeStoreForScope(scope: string, runtimeStore: AlarmRuntimeStore) {
   await writeScopedStorageValueForScope(RUNTIME_STORAGE_KEY, scope, JSON.stringify(runtimeStore));
 }
@@ -878,8 +876,8 @@ async function writeGuestMigrationStateForScope(scope: string, state: GuestMigra
   await writeScopedStorageValueForScope(GUEST_MIGRATION_STATE_KEY, scope, JSON.stringify(state));
 }
 
-async function readPersistedAlarmStore() {
-  const scopedStore = await readScopedStorageValue(STORAGE_KEY);
+async function readPersistedAlarmStore(scope: string) {
+  const scopedStore = await readScopedStorageValue(STORAGE_KEY, scope);
   return parsePersistedAlarmStore(scopedStore.value);
 }
 
@@ -933,8 +931,8 @@ function parsePersistedAlarmStore(rawValue: string | null) {
   }
 }
 
-async function readPersistedRuntimeStore() {
-  const scopedRuntime = await readScopedStorageValue(RUNTIME_STORAGE_KEY);
+async function readPersistedRuntimeStore(scope: string) {
+  const scopedRuntime = await readScopedStorageValue(RUNTIME_STORAGE_KEY, scope);
   return parsePersistedRuntimeStore(scopedRuntime.value);
 }
 
@@ -955,9 +953,17 @@ function parsePersistedRuntimeStore(rawValue: string | null) {
   }
 }
 
-async function readLocalAlarmState() {
-  const [store, runtimeStore] = await Promise.all([readPersistedAlarmStore(), readPersistedRuntimeStore()]);
-  return migrateAlarmRuntimeMetadata(store, runtimeStore, writeLocalAlarmState);
+/** Changes to this state go back to the scope it came from, whoever is signed in by then. */
+async function readLocalAlarmState(activeScope?: string) {
+  const scope = activeScope ?? (await getActiveStorageScope());
+  const [store, runtimeStore] = await Promise.all([
+    readPersistedAlarmStore(scope),
+    readPersistedRuntimeStore(scope),
+  ]);
+  const state = await migrateAlarmRuntimeMetadata(store, runtimeStore, (nextStore, nextRuntimeStore) =>
+    writeLocalAlarmState(scope, nextStore, nextRuntimeStore)
+  );
+  return { scope, ...state };
 }
 
 async function readLocalAlarmStateForScope(scope: string) {
@@ -1015,8 +1021,7 @@ async function migrateAlarmRuntimeMetadata(
   };
 }
 
-async function writeLocalAlarmState(storeToWrite: AlarmStore, runtimeStore: AlarmRuntimeStore) {
-  const scope = await getActiveStorageScope();
+async function writeLocalAlarmState(scope: string, storeToWrite: AlarmStore, runtimeStore: AlarmRuntimeStore) {
   // A load reads the store, waits for the network, then writes. A late time saved in between
   // isn't in what it read, so it is put back here, with nothing to wait for before the write.
   const store =
@@ -1024,6 +1029,12 @@ async function writeLocalAlarmState(storeToWrite: AlarmStore, runtimeStore: Alar
       ? { ...storeToWrite, failureHistory: applyLateLogs(storeToWrite.failureHistory, [...savedLateLogs.values()]) }
       : storeToWrite;
   await writeLocalAlarmStateForScope(scope, store, runtimeStore);
+
+  // The Lock Screen and widgets already belong to whoever signed in or out meanwhile.
+  if (scope !== (await getActiveStorageScope())) {
+    return store;
+  }
+
   hydratedAlarmStoreCache = {
     scope,
     store,
@@ -1046,26 +1057,35 @@ function shouldSyncRemoteAlarms() {
   return hasSocialBackendConfig();
 }
 
-async function flushPendingAlarmSync(store: AlarmStore, runtimeStore: AlarmRuntimeStore) {
+async function flushPendingAlarmSync(scope: string, store: AlarmStore, runtimeStore: AlarmRuntimeStore) {
   if (!shouldSyncRemoteAlarms()) {
-    return runtimeStore;
+    return { runtimeStore, isOnline: false };
   }
 
   let nextRuntimeStore = runtimeStore;
+  let isOnline = true;
 
   for (const alarmId of runtimeStore.pendingDeletes) {
+    await requireActiveScope(scope);
+
     try {
       await deleteMyRemoteAlarm(alarmId);
       nextRuntimeStore = {
         ...nextRuntimeStore,
         pendingDeletes: nextRuntimeStore.pendingDeletes.filter((candidate) => candidate !== alarmId),
       };
-    } catch {
+    } catch (error) {
       // Keep pending deletes for the next sync attempt.
+      if (isConnectionError(error)) {
+        isOnline = false;
+        break;
+      }
     }
   }
 
-  for (const alarmId of runtimeStore.pendingUpserts) {
+  for (const alarmId of isOnline ? runtimeStore.pendingUpserts : []) {
+    await requireActiveScope(scope);
+
     const alarm = store.alarms.find((candidate) => candidate.id === alarmId);
 
     if (!alarm) {
@@ -1079,8 +1099,12 @@ async function flushPendingAlarmSync(store: AlarmStore, runtimeStore: AlarmRunti
     try {
       await upsertMyRemoteAlarms([stripAlarmRuntimeMetadata(alarm)], nextRuntimeStore.uploadedAlarmIds);
       nextRuntimeStore = markAlarmsUploaded(nextRuntimeStore, [alarmId]);
-    } catch {
+    } catch (error) {
       // Keep pending upserts for the next sync attempt.
+      if (isConnectionError(error)) {
+        isOnline = false;
+        break;
+      }
     }
   }
 
@@ -1088,10 +1112,17 @@ async function flushPendingAlarmSync(store: AlarmStore, runtimeStore: AlarmRunti
     nextRuntimeStore.pendingDeletes.length !== runtimeStore.pendingDeletes.length ||
     nextRuntimeStore.pendingUpserts.length !== runtimeStore.pendingUpserts.length
   ) {
-    await writeRuntimeStore(nextRuntimeStore);
+    await writeRuntimeStoreForScope(scope, nextRuntimeStore);
   }
 
-  return nextRuntimeStore;
+  return { runtimeStore: nextRuntimeStore, isOnline };
+}
+
+/** Someone signed in or out since this work began, so it must not touch reminders or the account. */
+async function requireActiveScope(scope: string) {
+  if (scope !== (await getActiveStorageScope())) {
+    throw new Error('The signed-in account changed.');
+  }
 }
 
 async function reconcileOverdueAlarmOutcomesForState(store: AlarmStore, runtimeStore: AlarmRuntimeStore) {
@@ -1138,7 +1169,8 @@ async function reconcileOverdueAlarmOutcomesForState(store: AlarmStore, runtimeS
   };
 }
 
-async function reconcileAlarmOutcomesAndSchedules(store: AlarmStore, runtimeStore: AlarmRuntimeStore) {
+async function reconcileAlarmOutcomesAndSchedules(scope: string, store: AlarmStore, runtimeStore: AlarmRuntimeStore) {
+  await requireActiveScope(scope);
   // A checkpoint is semantically unique by its proof, time, and recurrence. Repair
   // older duplicate creations before reconciling notifications so the discarded
   // checkpoint's scheduled notifications are cancelled as orphans below.
@@ -1192,7 +1224,7 @@ async function reconcileAlarmOutcomesAndSchedules(store: AlarmStore, runtimeStor
   };
 
   if (outcomeState.resolvedCount > 0) {
-    await writeLocalAlarmState(timezoneAdjustedStore, outcomeState.runtimeStore);
+    await writeLocalAlarmState(scope, timezoneAdjustedStore, outcomeState.runtimeStore);
   }
 
   if (timezoneChangedAlarmIds.length > 0 && shouldSyncRemoteAlarms()) {
@@ -1204,10 +1236,10 @@ async function reconcileAlarmOutcomesAndSchedules(store: AlarmStore, runtimeStor
     ).catch(() => null);
   }
 
-  return reconcileAlarmSchedules(timezoneAdjustedStore, outcomeState.runtimeStore);
+  return reconcileAlarmSchedules(scope, timezoneAdjustedStore, outcomeState.runtimeStore);
 }
 
-async function reconcileAlarmSchedules(store: AlarmStore, runtimeStore: AlarmRuntimeStore) {
+async function reconcileAlarmSchedules(scope: string, store: AlarmStore, runtimeStore: AlarmRuntimeStore) {
   const {
     cancelAlarmNotificationAsync,
     cancelOrphanedAlarmNotificationsAsync,
@@ -1223,6 +1255,7 @@ async function reconcileAlarmSchedules(store: AlarmStore, runtimeStore: AlarmRun
   const alarmsToSyncRemotely = [] as AlarmDefinition[];
   const now = Date.now();
 
+  await requireActiveScope(scope);
   await cancelOrphanedAlarmNotificationsAsync(
     nextAlarms.filter((alarm) => alarm.isActive).map((alarm) => alarm.id)
   );
@@ -1597,7 +1630,7 @@ async function applyLockScreenClears(localState: Awaited<ReturnType<typeof readL
       }
     : localState.runtimeStore;
 
-  await writeLocalAlarmState(store, runtimeStore);
+  await writeLocalAlarmState(localState.scope, store, runtimeStore);
   await enqueueAlarmEvents(eventRecords);
   // Only now: until the clear is saved, the tap is the only record of it.
   remove();
@@ -1605,21 +1638,29 @@ async function applyLockScreenClears(localState: Awaited<ReturnType<typeof readL
   await Promise.all(clearedIds.map((alarmId) => endCheckpointActivity(alarmId)));
   void flushAlarmEventQueue();
 
-  return { store, runtimeStore };
+  return { ...localState, store, runtimeStore };
 }
 
-async function hydrateAlarmRuntimeForCurrentUserUncached() {
-  const localState = await applyLockScreenClears(await readLocalAlarmState());
+async function hydrateAlarmRuntimeForCurrentUserUncached(activeScope: string) {
+  const localState = await applyLockScreenClears(await readLocalAlarmState(activeScope));
 
   if (!shouldSyncRemoteAlarms()) {
-    const reconciledState = await reconcileAlarmOutcomesAndSchedules(localState.store, localState.runtimeStore);
-    return writeLocalAlarmState(reconciledState.store, reconciledState.runtimeStore);
+    const reconciledState = await reconcileAlarmOutcomesAndSchedules(
+      activeScope,
+      localState.store,
+      localState.runtimeStore
+    );
+    return writeLocalAlarmState(activeScope, reconciledState.store, reconciledState.runtimeStore);
   }
 
-  const activeScope = await getActiveStorageScope();
-  let nextRuntimeStore = await flushPendingAlarmSync(localState.store, localState.runtimeStore);
+  const pendingSync = await flushPendingAlarmSync(activeScope, localState.store, localState.runtimeStore);
+  let nextRuntimeStore = pendingSync.runtimeStore;
 
   try {
+    if (!pendingSync.isOnline) {
+      throw new Error('The account can’t be reached right now.');
+    }
+
     const [listedRemoteAlarms, remoteProgress, remoteGracePassEvents, rawGuestState, guestMigrationState] = await Promise.all([
       listMyRemoteAlarms(),
       getMyAccountProgressState().catch(() => null),
@@ -1632,6 +1673,7 @@ async function hydrateAlarmRuntimeForCurrentUserUncached() {
         : readLocalAlarmStateForScope(GUEST_STORAGE_SCOPE),
       activeScope === GUEST_STORAGE_SCOPE ? Promise.resolve(null) : readGuestMigrationStateForScope(activeScope),
     ]);
+    await requireActiveScope(activeScope);
     // A delete that has not reached the account yet must not bring the checkpoint back here.
     const pendingDeletes = new Set(nextRuntimeStore.pendingDeletes);
     const remoteAlarms = listedRemoteAlarms.filter((alarm) => !pendingDeletes.has(alarm.id));
@@ -1700,8 +1742,8 @@ async function hydrateAlarmRuntimeForCurrentUserUncached() {
       ...mergeGracePassBanks([localState.store, guestState.store], failureHistory, gracePassEvents),
     });
 
-    const reconciledState = await reconcileAlarmOutcomesAndSchedules(mergedStore, nextRuntimeStore);
-    const savedStore = await writeLocalAlarmState(reconciledState.store, reconciledState.runtimeStore);
+    const reconciledState = await reconcileAlarmOutcomesAndSchedules(activeScope, mergedStore, nextRuntimeStore);
+    const savedStore = await writeLocalAlarmState(activeScope, reconciledState.store, reconciledState.runtimeStore);
 
     if (remoteGracePassEvents) {
       // Anything that fails to upload is still missing next time, so it is tried again then.
@@ -1728,12 +1770,14 @@ async function hydrateAlarmRuntimeForCurrentUserUncached() {
 
     return savedStore;
   } catch {
-    const reconciledState = await reconcileAlarmOutcomesAndSchedules(localState.store, nextRuntimeStore);
-    return writeLocalAlarmState(reconciledState.store, reconciledState.runtimeStore);
+    const reconciledState = await reconcileAlarmOutcomesAndSchedules(activeScope, localState.store, nextRuntimeStore);
+    return writeLocalAlarmState(activeScope, reconciledState.store, reconciledState.runtimeStore);
   }
 }
 
-export async function hydrateAlarmRuntimeForCurrentUser(options: HydrateAlarmRuntimeOptions = {}) {
+export async function hydrateAlarmRuntimeForCurrentUser(
+  options: HydrateAlarmRuntimeOptions = {}
+): Promise<AlarmStore> {
   const maxAgeMs = options.maxAgeMs ?? 0;
   const activeScope = await getActiveStorageScope();
 
@@ -1749,7 +1793,18 @@ export async function hydrateAlarmRuntimeForCurrentUser(options: HydrateAlarmRun
     return hydrateAlarmRuntimeRequest.promise;
   }
 
-  const nextPromise = hydrateAlarmRuntimeForCurrentUserUncached();
+  const nextPromise: Promise<AlarmStore> = hydrateAlarmRuntimeForCurrentUserUncached(activeScope).catch(async (error) => {
+    // It stopped because someone signed in or out: load what belongs to them instead.
+    if (activeScope === (await getActiveStorageScope())) {
+      throw error;
+    }
+
+    if (hydrateAlarmRuntimeRequest?.promise === nextPromise) {
+      hydrateAlarmRuntimeRequest = null;
+    }
+
+    return hydrateAlarmRuntimeForCurrentUser();
+  });
   hydrateAlarmRuntimeRequest = {
     promise: nextPromise,
     scope: activeScope,
@@ -1781,9 +1836,7 @@ export async function readAlarmStore(): Promise<AlarmStore> {
     return localState.store;
   }
 
-  const activeScope = await getActiveStorageScope();
-
-  if (activeScope === 'guest' || localState.store.alarms.length > 0) {
+  if (localState.scope === GUEST_STORAGE_SCOPE || localState.store.alarms.length > 0) {
     return localState.store;
   }
 
@@ -1810,8 +1863,8 @@ function withoutReminders(runtimeStore: AlarmRuntimeStore, notificationIds: read
 
 /** Drops reminders that were cancelled to make room for another checkpoint. */
 export async function forgetReminders(notificationIds: readonly string[]) {
-  const { runtimeStore } = await readLocalAlarmState();
-  await writeRuntimeStore(withoutReminders(runtimeStore, notificationIds));
+  const { scope, runtimeStore } = await readLocalAlarmState();
+  await writeRuntimeStoreForScope(scope, withoutReminders(runtimeStore, notificationIds));
 }
 
 export async function getAlarms() {
@@ -1852,7 +1905,7 @@ export async function resetAlarmStore() {
 }
 
 export async function clearUnusedCheckpointPresets() {
-  const { store, runtimeStore } = await readLocalAlarmState();
+  const { scope, store, runtimeStore } = await readLocalAlarmState();
   const linkedPresetKeys = new Set(
     store.alarms.map((alarm) => `${alarm.label.trim().toLowerCase()}::${alarm.expectedQrPayload}`)
   );
@@ -1863,6 +1916,7 @@ export async function clearUnusedCheckpointPresets() {
 
   if (removedCount > 0) {
     await writeLocalAlarmState(
+      scope,
       {
         ...store,
         checkpointPresets: nextCheckpointPresets,
@@ -1883,7 +1937,7 @@ export async function getAlarmById(id: string) {
 }
 
 export async function saveNewAlarm(alarm: Alarm) {
-  const { store, runtimeStore } = await readLocalAlarmState();
+  const { scope, store, runtimeStore } = await readLocalAlarmState();
   const now = new Date().toISOString();
   const alarmToSave: Alarm = {
     ...alarm,
@@ -1927,13 +1981,13 @@ export async function saveNewAlarm(alarm: Alarm) {
     pendingDeletes: runtimeStore.pendingDeletes.filter((candidate) => candidate !== alarmToSave.id),
   };
 
-  await writeLocalAlarmState(nextStore, nextRuntimeStore);
+  await writeLocalAlarmState(scope, nextStore, nextRuntimeStore);
 
   if (shouldSyncRemoteAlarms()) {
     try {
       await upsertMyRemoteAlarms([stripAlarmRuntimeMetadata(alarmToSave)]);
       nextRuntimeStore = markAlarmsUploaded(nextRuntimeStore, [alarmToSave.id]);
-      await writeRuntimeStore(nextRuntimeStore);
+      await writeRuntimeStoreForScope(scope, nextRuntimeStore);
     } catch {
       // Keep the checkpoint cached locally and retry its remote write later.
     }
@@ -1943,7 +1997,7 @@ export async function saveNewAlarm(alarm: Alarm) {
 }
 
 export async function updateAlarm(updatedAlarm: Alarm, retryOf?: FailureHistoryEntry) {
-  const { store, runtimeStore } = await readLocalAlarmState();
+  const { scope, store, runtimeStore } = await readLocalAlarmState();
   const now = new Date().toISOString();
   const alarmToSave: Alarm = {
     ...updatedAlarm,
@@ -1998,13 +2052,16 @@ export async function updateAlarm(updatedAlarm: Alarm, retryOf?: FailureHistoryE
     delete nextRuntimeStore.alarms[alarmToSave.id];
   }
 
-  await writeLocalAlarmState(nextStore, nextRuntimeStore);
+  await writeLocalAlarmState(scope, nextStore, nextRuntimeStore);
 
   if (shouldSyncRemoteAlarms()) {
     try {
-      await upsertMyRemoteAlarms([stripAlarmRuntimeMetadata(alarmToSave)], nextRuntimeStore.uploadedAlarmIds);
+      await waitAtMost(
+        upsertMyRemoteAlarms([stripAlarmRuntimeMetadata(alarmToSave)], nextRuntimeStore.uploadedAlarmIds),
+        UPLOAD_WAIT_MS
+      );
       nextRuntimeStore = markAlarmsUploaded(nextRuntimeStore, [alarmToSave.id]);
-      await writeRuntimeStore(nextRuntimeStore);
+      await writeRuntimeStoreForScope(scope, nextRuntimeStore);
     } catch {
       // Keep the update queued for the next hydration pass.
     }
@@ -2085,7 +2142,7 @@ export async function rescheduleAlarm(
 }
 
 export async function deleteAlarm(id: string) {
-  const { store, runtimeStore } = await readLocalAlarmState();
+  const { scope, store, runtimeStore } = await readLocalAlarmState();
   const alarm = store.alarms.find((candidate) => candidate.id === id);
   const runtimeMetadata = runtimeStore.alarms[id];
   const { cancelAlarmNotificationsForAlarmAsync } = await import('@/lib/notifications');
@@ -2112,7 +2169,7 @@ export async function deleteAlarm(id: string) {
       : runtimeStore.pendingDeletes,
   };
 
-  await writeLocalAlarmState(nextStore, nextRuntimeStore);
+  await writeLocalAlarmState(scope, nextStore, nextRuntimeStore);
 
   if (shouldSyncRemoteAlarms()) {
     try {
@@ -2121,7 +2178,7 @@ export async function deleteAlarm(id: string) {
         ...nextRuntimeStore,
         pendingDeletes: nextRuntimeStore.pendingDeletes.filter((candidate) => candidate !== id),
       };
-      await writeRuntimeStore(nextRuntimeStore);
+      await writeRuntimeStoreForScope(scope, nextRuntimeStore);
     } catch {
       // Keep the delete queued for future hydration.
     }
@@ -2169,7 +2226,7 @@ export async function resolveAlarm(
     capturedAt: string;
   }
 ) {
-  const { store, runtimeStore } = await readLocalAlarmState();
+  const { scope, store, runtimeStore } = await readLocalAlarmState();
   const alarm = store.alarms.find((candidate) => candidate.id === id) ?? null;
 
   if (!alarm) {
@@ -2217,7 +2274,7 @@ export async function resolveAlarm(
     delete nextRuntimeStore.alarms[updatedAlarm.id];
   }
 
-  await writeLocalAlarmState(nextStore, nextRuntimeStore);
+  await writeLocalAlarmState(scope, nextStore, nextRuntimeStore);
 
   // This run may still have reminders to come: the one at its start after an
   // early check-in, or the last call. Nobody should be asked again.
@@ -2226,20 +2283,23 @@ export async function resolveAlarm(
 
     if (registered) {
       // Read again: making room may have dropped another checkpoint's reminders.
-      const { runtimeStore: latestRuntimeStore } = await readLocalAlarmState();
+      const { runtimeStore: latestRuntimeStore } = await readLocalAlarmState(scope);
       nextRuntimeStore = {
         ...latestRuntimeStore,
         alarms: { ...latestRuntimeStore.alarms, [updatedAlarm.id]: registered },
       };
-      await writeRuntimeStore(nextRuntimeStore);
+      await writeRuntimeStoreForScope(scope, nextRuntimeStore);
     }
   }
 
+  let upload: Promise<unknown> = Promise.resolve();
+
   if (shouldSyncRemoteAlarms()) {
     try {
-      await upsertMyRemoteAlarms([stripAlarmRuntimeMetadata(updatedAlarm)], nextRuntimeStore.uploadedAlarmIds);
+      upload = upsertMyRemoteAlarms([stripAlarmRuntimeMetadata(updatedAlarm)], nextRuntimeStore.uploadedAlarmIds);
+      await waitAtMost(upload, UPLOAD_WAIT_MS);
       nextRuntimeStore = markAlarmsUploaded(nextRuntimeStore, [updatedAlarm.id]);
-      await writeRuntimeStore(nextRuntimeStore);
+      await writeRuntimeStoreForScope(scope, nextRuntimeStore);
     } catch {
       // Keep the remote alarm state dirty while the local alarm flow continues.
     }
@@ -2247,7 +2307,8 @@ export async function resolveAlarm(
 
   if (resolution.eventRecord) {
     await enqueueAlarmEvent(resolution.eventRecord);
-    void flushAlarmEventQueue();
+    // The account takes the result only once it has the checkpoint.
+    void upload.catch(() => null).then(() => flushAlarmEventQueue());
   }
 
   return updatedAlarm;
@@ -2255,14 +2316,14 @@ export async function resolveAlarm(
 
 /** Spend the banked Grace Pass to forgive this checkpoint's latest miss. Returns the new streak. */
 export async function spendGracePassForMissedCheckpoint(alarmId: string) {
-  const { store, runtimeStore } = await readLocalAlarmState();
+  const { scope, store, runtimeStore } = await readLocalAlarmState();
   const nextStore = spendGracePass(store, alarmId);
 
   if (!nextStore) {
     throw new Error('No Grace Pass is available for this miss.');
   }
 
-  await writeLocalAlarmState(nextStore, runtimeStore);
+  await writeLocalAlarmState(scope, nextStore, runtimeStore);
 
   if (shouldSyncRemoteAlarms()) {
     void uploadGracePassEvents(getUnsyncedGracePassEvents(nextStore, [])).catch(() => null);
@@ -2276,7 +2337,7 @@ export async function spendGracePassForMissedCheckpoint(alarmId: string) {
  * It stays a miss. Returns the miss as it was saved.
  */
 export async function logMissLate(missed: FailureHistoryEntry, doneLateAt: Date | null) {
-  const { store, runtimeStore } = await readLocalAlarmState();
+  const { scope, store, runtimeStore } = await readLocalAlarmState();
   const missKey = getFailureHistoryKey(missed);
   const entry = store.failureHistory.find((candidate) => getFailureHistoryKey(candidate) === missKey);
 
@@ -2294,7 +2355,7 @@ export async function logMissLate(missed: FailureHistoryEntry, doneLateAt: Date 
 
   const savedEntry = setLateLog(entry, doneLateAt);
   savedLateLogs.set(missKey, savedEntry);
-  await writeLocalAlarmState(store, runtimeStore);
+  await writeLocalAlarmState(scope, store, runtimeStore);
 
   if (shouldSyncRemoteAlarms()) {
     void uploadLateLogs([savedEntry]).catch(() => null);

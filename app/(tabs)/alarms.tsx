@@ -11,6 +11,7 @@ import { LoadingBlock } from '@/components/ui/loading-block';
 import { settleTiming } from '@/constants/motion';
 import { Gutter, Spacing, TabularType, getAppColors } from '@/constants/theme';
 import { useColorScheme } from '@/hooks/use-color-scheme';
+import { useReturnToApp } from '@/hooks/use-return-to-app';
 import { useSavedCheckpoint } from '@/hooks/use-saved-checkpoint';
 import { trackAnalyticsEvent } from '@/lib/analytics';
 import {
@@ -20,6 +21,7 @@ import {
   formatScheduledFor,
   getAlarmPhase,
   hydrateAlarmRuntimeForCurrentUser,
+  readLocalAlarmStore,
   rescheduleAlarm,
 } from '@/lib/alarms';
 import { endDayOff, skipNextRun } from '@/lib/day-off';
@@ -31,7 +33,7 @@ import { SOCIAL_CIRCLES_CACHE_MAX_AGE_MS, listMySocialCircles } from '@/lib/soci
 import { isCheckpointShared } from '@/lib/social/settings';
 import { useAppDialog } from '@/providers/app-dialog-provider';
 import { useMaterialPreferences } from '@/providers/material-preferences';
-import { Alarm } from '@/types/alarm';
+import { Alarm, AlarmStore } from '@/types/alarm';
 
 type CheckpointFilter = 'all' | 'active' | 'shared' | 'attention';
 
@@ -63,6 +65,10 @@ function matchesCheckpointFilter(alarm: Alarm, filter: CheckpointFilter) {
   }
 
   return phase === 'ringing' || phase === 'missed' || phase === 'unscheduled';
+}
+
+function getDaysOff(store: AlarmStore) {
+  return new Set(store.alarms.filter((alarm) => getDayOff(alarm, store)).map((alarm) => alarm.id));
 }
 
 /** "today at 13:35", "tomorrow at 06:30", then the date. */
@@ -121,7 +127,7 @@ export default function AlarmsScreen() {
     };
   }, []);
 
-  const loadData = useCallback(async () => {
+  const loadData = useCallback(async ({ isReturn = false } = {}) => {
     const requestId = loadAlarmsRequestRef.current + 1;
     loadAlarmsRequestRef.current = requestId;
 
@@ -130,7 +136,18 @@ export default function AlarmsScreen() {
     }
 
     try {
-      const store = await hydrateAlarmRuntimeForCurrentUser({ maxAgeMs: ALARM_RUNTIME_CACHE_MAX_AGE_MS });
+      if (isReturn) {
+        // A Done on the Lock Screen is usually saved by now, so it can show before the account is read.
+        const savedStore = await readLocalAlarmStore();
+
+        if (loadAlarmsRequestRef.current === requestId) {
+          setState((current) => ({ ...current, alarms: savedStore.alarms, daysOff: getDaysOff(savedStore) }));
+        }
+      }
+
+      const store = await hydrateAlarmRuntimeForCurrentUser(
+        isReturn ? {} : { maxAgeMs: ALARM_RUNTIME_CACHE_MAX_AGE_MS }
+      );
       const hasSharedCheckpoints = store.alarms.some((alarm) => alarm.socialSettings?.circleId);
       const circles = hasSharedCheckpoints
         ? await listMySocialCircles({ maxAgeMs: SOCIAL_CIRCLES_CACHE_MAX_AGE_MS }).catch(() => [])
@@ -140,12 +157,13 @@ export default function AlarmsScreen() {
         setLoadError('');
         setState({
           alarms: store.alarms,
-          daysOff: new Set(store.alarms.filter(alarm => getDayOff(alarm, store)).map(alarm => alarm.id)),
+          daysOff: getDaysOff(store),
           circleNamesById: Object.fromEntries(circles.map((circle) => [circle.id, circle.name])),
         });
       }
     } catch (error) {
-      if (loadAlarmsRequestRef.current === requestId) {
+      // What is on screen is still right when only the refresh failed.
+      if (loadAlarmsRequestRef.current === requestId && !(isReturn && hasLoadedAlarmsRef.current)) {
         setLoadError(error instanceof Error ? error.message : 'Checkpoints could not be loaded right now.');
       }
     } finally {
@@ -164,6 +182,8 @@ export default function AlarmsScreen() {
       };
     }, [loadData])
   );
+
+  useReturnToApp(useCallback(() => void loadData({ isReturn: true }), [loadData]));
 
   const handleCloseOpenSwipe = useCallback(() => {
     setOpenSwipeAlarmId(null);
