@@ -141,6 +141,8 @@ A missing or unusable one is left out of store builds. Development and ring test
 
 The pages themselves are in `docs/`: help, privacy and terms, as plain HTML with no scripts or trackers. GitHub Pages serves that folder from `dev`, so a merged change goes online by itself. Update the pages, and the date at the top, whenever the app starts to store or share something new.
 
+The same goes for App Privacy in App Store Connect and `ios.privacyManifests` in `app.json`. Both list the same data types, purposes and links to a person, so change them together.
+
 ## iOS Live Activities
 
 While a checkpoint is ringing, or within 15 minutes of ringing while the app is open, iOS 16.2+ shows its countdown on the Lock Screen and in the Dynamic Island. The countdown ticks natively in SwiftUI (`Text(timerInterval:)`), so the app does no background work.
