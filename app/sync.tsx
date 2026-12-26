@@ -62,7 +62,7 @@ export default function SyncScreen() {
       const store = await hydrateAlarmRuntimeForCurrentUser();
 
       if (!isSettingUp) {
-        router.replace('/circles');
+        router.dismissTo('/circles');
       } else if (store.alarms.length > 0) {
         await finishOnboarding({ isSignedIn: true });
         leaveSetup(router, (await readPendingCircleInvite()) ? '/circles' : '/');
@@ -87,7 +87,7 @@ export default function SyncScreen() {
       return;
     }
 
-    // Opened from Settings or Circles: return there rather than jumping to Today.
+    // Opened from You or People: return there rather than jumping to Today.
     goBack();
   };
 

@@ -526,8 +526,8 @@ export default function CheckpointDetailsScreen() {
 
     haptics.warning();
     await deleteAlarm(alarm.id);
-    router.replace('/(tabs)/alarms');
-  }, [alarm, confirm, router]);
+    goBack();
+  }, [alarm, confirm, goBack]);
 
   const handleEdit = useCallback(
     (recoveryFocus?: 'time' | 'code') => {
@@ -619,11 +619,11 @@ export default function CheckpointDetailsScreen() {
           title="Checkpoint"
         />
         <EmptyState
-          actionLabel="Back to checkpoints"
+          actionLabel="See all checkpoints"
           description="It’s no longer saved on this device."
           fill
           icon="time-outline"
-          onAction={() => router.replace('/(tabs)/alarms')}
+          onAction={() => router.dismissTo('/alarms')}
           title="This checkpoint is gone"
         />
       </AppScreen>

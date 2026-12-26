@@ -13,6 +13,7 @@ import { settleTiming } from '@/constants/motion';
 import { Gutter, Spacing, TabularType, getAppColors } from '@/constants/theme';
 import { useAlarmAttention } from '@/hooks/use-alarm-attention';
 import { useColorScheme } from '@/hooks/use-color-scheme';
+import { useGoBack } from '@/hooks/use-go-back';
 import { useReturnToApp } from '@/hooks/use-return-to-app';
 import { useSavedCheckpoint } from '@/hooks/use-saved-checkpoint';
 import { trackAnalyticsEvent } from '@/lib/analytics';
@@ -94,6 +95,7 @@ function formatNextRun(scheduledFor: string) {
 
 export default function AlarmsScreen() {
   const router = useRouter();
+  const goBack = useGoBack();
   const { alert, confirm } = useAppDialog();
   const colors = getAppColors(useColorScheme());
   const { reduceMotion } = useMaterialPreferences();
@@ -412,8 +414,11 @@ export default function AlarmsScreen() {
   );
 
   return (
-    <AppScreen hasDock contentStyle={styles.screenContent} scrollProps={scrollProps}>
+    <AppScreen contentStyle={styles.screenContent} scrollProps={scrollProps}>
       <FlowTopBar
+        leftAccessibilityLabel="Go back"
+        leftIcon="chevron-back"
+        onLeftPress={goBack}
         onRightPress={showTopCreateAction ? handleCreateAlarmPress : undefined}
         rightAccessibilityLabel={showTopCreateAction ? 'Create checkpoint' : undefined}
         rightIcon={showTopCreateAction ? 'add' : undefined}
@@ -539,7 +544,7 @@ export default function AlarmsScreen() {
 const styles = StyleSheet.create({
   screenContent: {
     gap: Spacing.lg,
-    paddingBottom: Spacing.lg,
+    paddingBottom: Spacing.xxl,
     paddingHorizontal: Gutter,
     paddingTop: Spacing.xs,
   },

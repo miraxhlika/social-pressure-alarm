@@ -480,7 +480,7 @@ export default function MissedScreen() {
         await trackRecovery('tomorrow');
       },
       () => {
-        router.replace('/');
+        router.dismissTo('/');
       }
     );
   }, [handleRecoveryAction, router, state.alarm, trackRecovery]);
@@ -665,7 +665,7 @@ export default function MissedScreen() {
           description="The miss is in your history, but the checkpoint itself has been deleted."
           fill
           icon="time-outline"
-          onAction={() => router.replace('/')}
+          onAction={() => router.dismissTo('/')}
           title="This checkpoint was deleted"
         />
       </AppScreen>
@@ -677,7 +677,7 @@ export default function MissedScreen() {
       <FlowTopBar
         leftAccessibilityLabel="Back to today"
         leftIcon="chevron-back"
-        onLeftPress={() => router.replace('/')}
+        onLeftPress={() => router.dismissTo('/')}
         title="Missed checkpoint"
       />
 

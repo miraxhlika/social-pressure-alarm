@@ -1166,7 +1166,7 @@ export default function CirclesScreen() {
         rightTone="primary"
         statusMessage={statusFeedback}
         subtitle={mayHaveCircles ? undefined : 'Two to four people you trust.'}
-        title="Circles"
+        title="People"
       />
 
       {!configured ? (

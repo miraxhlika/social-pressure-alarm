@@ -1200,6 +1200,16 @@ export default function TodayScreen() {
       : null;
   const isRealAlarm = (alarm: Alarm | null | undefined) => Boolean(alarm && getShown(alarm) === 'alarm');
   const isCentreAlarm = isRealAlarm(selectedItem ? selectedAlarm : primaryAlarm);
+  // Ends whichever list is last, so it is there on an empty day and when everything is switched off.
+  const allCheckpointsRow = (
+    <AllCheckpointsRow
+      count={state.alarms.length}
+      onPress={() => {
+        haptics.selection();
+        router.push('/alarms');
+      }}
+    />
+  );
   const hasRecord = state.currentStreak > 0 || Boolean(state.progressSummary?.weeklyStats.attempts);
 
   return (
@@ -1389,6 +1399,7 @@ export default function TodayScreen() {
                   Nothing is due today.
                 </Text>
               )}
+              {upcomingAlarms.length === 0 ? allCheckpointsRow : null}
             </View>
           </HomeReveal>
 
@@ -1409,6 +1420,7 @@ export default function TodayScreen() {
                     }}
                   />
                 ))}
+                {allCheckpointsRow}
               </View>
             </HomeReveal>
           ) : null}
@@ -1468,6 +1480,21 @@ function UpcomingCheckpointCard({
             {formatAlarmRuntimeTime(alarm)}
           </ClockText>
         </View>
+      </SpringPressable>
+    </View>
+  );
+}
+
+/** The way to every checkpoint, also the ones that are switched off. */
+function AllCheckpointsRow({ count, onPress }: { count: number; onPress: () => void }) {
+  const colors = getAppColors(useColorScheme());
+
+  return (
+    <View style={[styles.rowShell, { borderTopColor: colors.line }]}>
+      <SpringPressable accessibilityLabel={`All checkpoints, ${count}`} onPress={onPress} style={styles.row}>
+        <Text style={[styles.rowTitle, styles.rowCopy, { color: colors.text }]}>All checkpoints</Text>
+        <Text style={[styles.rowCount, { color: colors.textSoft }]}>{count}</Text>
+        <Ionicons color={colors.muted} name="chevron-forward" size={16} />
       </SpringPressable>
     </View>
   );
@@ -1696,6 +1723,11 @@ const styles = StyleSheet.create({
     ...TabularType,
     fontSize: 14,
     lineHeight: 19,
+  },
+  rowCount: {
+    ...TabularType,
+    fontSize: 17,
+    lineHeight: 22,
   },
   rowAction: {
     fontWeight: '600',

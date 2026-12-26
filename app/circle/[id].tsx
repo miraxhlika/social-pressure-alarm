@@ -175,7 +175,7 @@ export default function CircleSettingsScreen() {
         />
       ) : !circle ? (
         <StateCard
-          actionLabel="Back to Circles"
+          actionLabel="Back to People"
           description="You may have been removed, or the circle was deleted."
           onAction={goBack}
           title="You’re not in this circle"
