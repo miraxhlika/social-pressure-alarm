@@ -159,6 +159,29 @@ public class CheckpointAlarmModule: Module {
       RingLog.clear()
     }
 
+    /// The file an alarm with this sound plays, for the preview. Nil when it can't be played.
+    Function("getSoundUri") { (fileName: String) -> String? in
+      AlarmSound.playableFile(named: fileName)?.absoluteString
+    }
+
+    AsyncFunction("inspectSound") { (url: URL, count: Int) throws -> [String: Any] in
+      let (seconds, levels) = try OwnSound.inspect(url, count: count)
+      return ["seconds": seconds, "levels": levels]
+    }
+
+    AsyncFunction("saveOwnSound") { (url: URL, startSeconds: Double) throws -> [String: Any] in
+      let saved = try OwnSound.save(url, startSeconds: startSeconds)
+      return ["fileName": saved.fileName, "seconds": saved.seconds]
+    }
+
+    AsyncFunction("pruneOwnSounds") { (keptFileName: String?) in
+      OwnSound.prune(keeping: keptFileName)
+    }
+
+    AsyncFunction("discardSoundDraft") { (url: URL) in
+      OwnSound.discard(url)
+    }
+
     /// Missing in builds without StillUpAnswer.swift.
     Function("canAnswerStillUp") {
       true

@@ -41,7 +41,7 @@ enum AlarmController {
             ring: ring
           ),
           secondaryIntent: ring.openAppLabel == nil ? nil : OpenRingIntent(alarmId: alarmId, ring: ring),
-          sound: sound(fileName: ring.soundFileName)
+          sound: AlarmSound.alert(fileName: ring.soundFileName)
         )
       )
     } catch {
@@ -206,14 +206,6 @@ enum AlarmController {
       return date
     }
     return nil
-  }
-
-  /// A file that isn't in the app falls back to the system sound, so it is never silent.
-  private static func sound(fileName: String?) -> AlertConfiguration.AlertSound {
-    guard let fileName, Bundle.main.url(forResource: fileName, withExtension: nil) != nil else {
-      return .default
-    }
-    return .named(fileName)
   }
 
   private static func alert(title: String, openAppLabel: String?) -> AlarmPresentation.Alert {

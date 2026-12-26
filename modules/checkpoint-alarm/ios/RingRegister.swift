@@ -62,6 +62,15 @@ enum RingRegister {
     RingLog.store.removeObject(forKey: alarmPrefix + alarmId)
   }
 
+  /// The sounds that alarms still need.
+  static var soundFileNames: Set<String> {
+    Set(RingLog.store.dictionaryRepresentation().compactMap { key, value in
+      key.hasPrefix(alarmPrefix)
+        ? RingDetails.decode((value as? [String: Any])?["ring"] as? String)?.soundFileName
+        : nil
+    })
+  }
+
   /// Drops the entries of alarms iOS no longer holds.
   static func prune(keeping heldIds: Set<String>) {
     let oldest = Date().timeIntervalSince1970 - setupSeconds
