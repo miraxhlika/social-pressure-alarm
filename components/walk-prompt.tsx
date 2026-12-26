@@ -14,7 +14,17 @@ const MAX_FONT_SCALE = 1.5;
  * by itself, so this only says how it is going. Keeps the screen on, because a phone that locks
  * halfway looks as if it stopped counting.
  */
-export function WalkPrompt({ itemsLeft, savingLabel, steps }: { itemsLeft: number; savingLabel: string | null; steps: number }) {
+export function WalkPrompt({
+  isSaving,
+  itemsLeft,
+  savingLabel,
+  steps,
+}: {
+  isSaving: boolean;
+  itemsLeft: number;
+  savingLabel: string | null;
+  steps: number;
+}) {
   useKeepAwake('checkpoint-walk');
   const colors = getAppColors(useColorScheme());
   const isDone = hasWalkedEnough(steps);
@@ -31,7 +41,7 @@ export function WalkPrompt({ itemsLeft, savingLabel, steps }: { itemsLeft: numbe
   return (
     <View accessible accessibilityLabel={`${title}. ${detail}`} style={styles.prompt}>
       <View style={styles.titleRow}>
-        {savingLabel ? (
+        {isSaving ? (
           <Spinner color={colors.text} size={20} />
         ) : (
           <Ionicons color={isDone ? colors.signal : colors.text} name={isDone ? 'checkmark-circle' : 'footsteps-outline'} size={22} />

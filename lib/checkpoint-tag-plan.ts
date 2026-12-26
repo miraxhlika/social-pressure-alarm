@@ -65,7 +65,7 @@ export function getTagCheckIn(reading: TagReading, expectedTagId: string): TagCh
     case 'read':
       return reading.tagId === expectedTagId
         ? { isMatch: true, needsButton: false }
-        : { isMatch: false, needsButton: false, problem: 'That’s a different tag. Tap the one you saved for this checkpoint.' };
+        : { isMatch: false, needsButton: false, problem: 'That’s a different tag. Tap the one you saved.' };
     case 'random':
       return { isMatch: false, needsButton: false, problem: 'That’s a card or a phone, not your tag.' };
     case 'cancelled':

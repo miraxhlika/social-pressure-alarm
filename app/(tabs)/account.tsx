@@ -1217,7 +1217,7 @@ export default function AccountScreen() {
                   />
                   <PreferenceSwitch
                     label="Bedtime check"
-                    description={`At ${formatAlarmTime(BEDTIME_HOUR, 0)}, only if something looked wrong with the next morning when you last opened the app.`}
+                    description={`At ${formatAlarmTime(BEDTIME_HOUR, 0)}, only if the next morning had a problem when you last opened the app.`}
                     value={reminderPreferences.bedtimeCheckEnabled}
                     onValueChange={(value) => {
                       setReminderPreferences((current) => ({ ...current, bedtimeCheckEnabled: value }));

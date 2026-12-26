@@ -3268,8 +3268,8 @@ function ChecklistEditor({
     (suggestion) => !existingLabels.has(suggestion.toLocaleLowerCase())
   );
 
-  const submitDraft = () => {
-    if (onAdd(draft)) {
+  const submitDraft = (label: string) => {
+    if (onAdd(label)) {
       setDraft('');
     }
   };
@@ -3347,7 +3347,8 @@ function ChecklistEditor({
             label="Add item"
             maxLength={MAX_CHECKLIST_ITEM_LENGTH}
             onChangeText={setDraft}
-            onSubmitEditing={submitDraft}
+            // The last letter or an autocorrection can arrive together with Return.
+            onSubmitEditing={(event) => submitDraft(event.nativeEvent.text)}
             placeholder="Keys in pocket"
             returnKeyType="done"
             value={draft}
@@ -3355,7 +3356,7 @@ function ChecklistEditor({
           <AppButton
             disabled={!draft.trim()}
             label="Add"
-            onPress={submitDraft}
+            onPress={() => submitDraft(draft)}
             size="compact"
             variant="secondary"
           />

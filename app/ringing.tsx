@@ -1903,7 +1903,12 @@ export default function RingingScreen() {
               </Text>
             ) : null}
             {action === 'walk' && (!needsWalkButton || isSubmitting) ? (
-              <WalkPrompt itemsLeft={itemsLeft} savingLabel={completionMessage} steps={walk.steps} />
+              <WalkPrompt
+                isSaving={completionStatus === 'saving'}
+                itemsLeft={itemsLeft}
+                savingLabel={completionMessage}
+                steps={walk.steps}
+              />
             ) : action === 'hold' ? (
               <HoldToConfirmButton
                 actionForeground={actionForeground}
@@ -2317,6 +2322,7 @@ const styles = StyleSheet.create({
     ...TextPresets.label,
     fontSize: 16,
     lineHeight: 21,
+    marginBottom: Spacing.sm,
     textAlign: 'center',
   },
   scanButtonIcon: {
