@@ -26,7 +26,7 @@ export function WalkPrompt({ itemsLeft, savingLabel, steps }: { itemsLeft: numbe
       : 'That’s all it takes.'
     : steps > 0
       ? 'The count runs a few seconds behind you.'
-      : 'Take your phone. The count starts after a few seconds.';
+      : 'The count starts after a few seconds.';
 
   return (
     <View accessible accessibilityLabel={`${title}. ${detail}`} style={styles.prompt}>

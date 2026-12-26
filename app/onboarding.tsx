@@ -561,13 +561,13 @@ function getSaveHelper(
   if (asksForSteps) {
     switch (getReach({ access: alarmAccess, attention, notifications: notificationState })) {
       case 'ask-alarms':
-        return 'Next, allow alarms so it can ring on silent, and step counting.';
+        return 'Next, allow alarms and step counting.';
       case 'ask-notifications':
-        return 'Next, allow notifications so we can remind you, and step counting.';
+        return 'Next, allow notifications and step counting.';
       case 'nothing':
         break;
       default:
-        return 'Next, allow step counting so you can walk to check in.';
+        return 'Next, allow step counting.';
     }
   }
 
@@ -633,11 +633,10 @@ function SetupStep({
   const firstRun = `First ${noAlert ? 'check-in' : rings ? 'alarm' : 'reminder'} ${getReminderDayLabel(getFirstReminder(setup, now), now)} at ${formattedTime}.`;
   const minutes = FIRST_RUN_GRACE_SECONDS / 60;
   const isWalk = setup.proof === 'walk';
-  const proofLine = !isWalk
-    ? ''
-    : stepAccess === 'denied'
-      ? ' Step counting is off in Settings, so you’ll hold a button to check in.'
-      : ` You check in by walking ${STEPS_TO_WALK} steps with your phone. If it can’t count them, you’ll hold a button.`;
+  const canCount = isWalk && stepAccess !== 'denied';
+  // One sentence for the time and what to do in it, so More options stays above the button.
+  const task = `You have ${minutes} minutes to ${canCount ? `walk ${STEPS_TO_WALK} steps with your phone` : 'check in'}.`;
+  const proofNote = isWalk && !canCount ? ' Step counting is off in Settings, so you’ll hold a button.' : '';
 
   const setTime = (time: Date) => onChange({ time: { hour: time.getHours(), minute: time.getMinutes() } });
 
@@ -763,11 +762,11 @@ function SetupStep({
             layout={reduceMotion ? undefined : makeRoom}
             style={styles.preview}>
             {rings
-              ? `${firstRun} It rings even on silent. Check in within ${minutes} minutes.`
+              ? `${firstRun} It rings even on silent. ${task}`
               : !noAlert && setup.attention === 'reminder'
-                ? `${firstRun} It’s quiet when your phone is silent. You have ${minutes} minutes to check in.`
-                : `${firstRun} Then you have ${minutes} minutes to check in.`}
-            {proofLine}
+                ? `${firstRun} It’s quiet when your phone is silent. ${task}`
+                : `${firstRun} ${task}`}
+            {proofNote}
           </Animated.Text>
         </View>
 

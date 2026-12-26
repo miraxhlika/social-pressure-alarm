@@ -286,5 +286,5 @@ export function describeStillUpChoice(minutes: StillUpMinutes, areNotificationsO
 
   return areNotificationsOff
     ? `An alarm rings once, ${minutes} min after you check in.`
-    : `Asks ${minutes} min after you check in. No answer within ${STILL_UP_ANSWER_MINUTES} min, and an alarm rings once.`;
+    : `Asks ${minutes} min after you check in. If you don’t answer in ${STILL_UP_ANSWER_MINUTES} min, an alarm rings once.`;
 }

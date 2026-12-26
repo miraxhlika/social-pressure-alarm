@@ -1,3 +1,4 @@
+import { OptionCards, type OptionCardItem } from '@/components/ui/option-cards';
 import { CircleOutcomeChoices } from '@/components/ui/outcome-preview';
 import { useProofReadiness } from '@/hooks/use-proof-readiness';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -217,11 +218,11 @@ const GRACE_PRESET_OPTIONS = [
 ] as const;
 
 const PROOF_ORDER: readonly CheckpointProof[] = ['walk', 'scan', 'tag', 'confirm'];
-const PROOF_OPTIONS: Record<CheckpointProof, { title: string; description: string }> = {
-  walk: { title: `Walk ${STEPS_TO_WALK} steps`, description: 'Your phone counts them. Nothing to set up' },
-  scan: { title: 'Scan a code', description: 'Walk to a QR code or barcode' },
-  tag: { title: 'Tap a tag', description: 'Hold your phone on an NFC tag' },
-  confirm: { title: 'Just confirm', description: 'Hold a button in the app' },
+const PROOF_OPTIONS: Record<CheckpointProof, Omit<OptionCardItem<CheckpointProof>, 'value'>> = {
+  walk: { title: `Walk ${STEPS_TO_WALK} steps`, description: 'Your phone counts them.', icon: 'footsteps-outline' },
+  scan: { title: 'Scan a code', description: 'Get up and scan a QR code or barcode.', icon: 'scan-outline' },
+  tag: { title: 'Tap a tag', description: 'Hold your phone on an NFC tag.', icon: 'radio-outline' },
+  confirm: { title: 'Just confirm', description: 'Hold a button in the app.', icon: 'checkmark-circle-outline' },
 };
 
 type QuickTimePreset =
@@ -2570,23 +2571,19 @@ function CreateDetailsStep({
         </CreateFieldRow>
 
         <CreateFieldRow
-          description={PROOF_OPTIONS[proof].description}
+          // The other rows have no full stop, and VoiceOver adds one.
+          description={PROOF_OPTIONS[proof].description.replace(/\.$/, '')}
           expanded={expandedField === 'completion'}
           onPress={() => onFieldToggle('completion')}
           title="How you finish"
           value={PROOF_OPTIONS[proof].title}>
           <View>
-            <View style={styles.optionGrid}>
-              {proofOptions.map((option) => (
-                <OptionChip
-                  description={PROOF_OPTIONS[option].description}
-                  key={option}
-                  onPress={() => onProofChange(option)}
-                  selected={proof === option}
-                  title={PROOF_OPTIONS[option].title}
-                />
-              ))}
-            </View>
+            <OptionCards
+              label="How you finish"
+              onChange={onProofChange}
+              options={proofOptions.map((value) => ({ value, ...PROOF_OPTIONS[value] }))}
+              value={proof}
+            />
             <DisclosureContent expanded={proof === 'walk'}>
               <View style={styles.editorBlock}>
                 <Text style={[styles.completionCautionText, { color: colors.textSoft }]}>{walkNote}</Text>
@@ -2824,7 +2821,7 @@ function LinkCodeStep({
             Enable camera access to scan, or check in without a code.
           </Text>
           <AppButton label={cameraFallbackActionLabel} onPress={onCameraFallbackAction} size="compact" />
-          <AppButton label="Use Confirm for now" onPress={onUseConfirmInstead} size="compact" variant="secondary" />
+          <AppButton label="Just confirm for now" onPress={onUseConfirmInstead} size="compact" variant="secondary" />
         </FlowPanel>
       ) : null}
       <View style={[styles.linkModeList, { borderTopColor: colors.line }]}>
@@ -3013,11 +3010,11 @@ function LinkCodeStep({
           <>
             <Text style={[TextPresets.body, styles.smallBody, { color: colors.textSoft }]}>
               No code nearby? Any barcode works, like the one on your toothpaste. You can also make a code to print,
-              or use Confirm now and add one later.
+              or add one later.
             </Text>
             <AppButton
               icon="checkmark-done-outline"
-              label="Use Confirm for now"
+              label="Just confirm for now"
               onPress={onUseConfirmInstead}
               size="compact"
               variant="secondary"

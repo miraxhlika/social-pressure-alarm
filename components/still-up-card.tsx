@@ -99,6 +99,8 @@ export function StillUpCard({
             label={STILL_UP_ANSWER}
             onPress={() => void handleAnswer()}
             size="compact"
+            // Quiet until it asks: answering right after the check-in would prove nothing.
+            variant={question.phase === 'waiting' ? 'secondary' : 'primary'}
           />
         </FlowPanel>
       </View>
