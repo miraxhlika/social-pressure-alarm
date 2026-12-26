@@ -123,9 +123,10 @@ export default function BlockedPeopleScreen() {
           {people.map((person) => {
             const unblockButton = (
               <AppButton
-                accessibilityLabel={`Unblock ${person.displayName}`}
+                accessibilityLabel={`${unblockingId === person.id ? 'Unblocking' : 'Unblock'} ${person.displayName}`}
+                busy={unblockingId === person.id}
                 disabled={unblockingId !== null}
-                label={unblockingId === person.id ? 'Unblocking…' : 'Unblock'}
+                label="Unblock"
                 onPress={() => {
                   void handleUnblock(person);
                 }}

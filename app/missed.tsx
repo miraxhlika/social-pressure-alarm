@@ -33,6 +33,7 @@ import { DayDial, DayDialEvent } from '@/components/ui/day-dial';
 import { FlowTopBar } from '@/components/ui/flow-primitives';
 import { Plot } from '@/components/ui/plot';
 import { LoadingBlock } from '@/components/ui/loading-block';
+import { Spinner } from '@/components/ui/spinner';
 import { checklistSpring, dockSpring, revealTiming } from '@/constants/motion';
 import { Gutter, Radius, Spacing, TabularType, TextPresets, getAppColors } from '@/constants/theme';
 import { useAlarmAttention } from '@/hooks/use-alarm-attention';
@@ -104,11 +105,11 @@ const ANALYTICS_ACTION_BY_RECOVERY_ACTION: Record<RecoveryAction, 'retry' | 'res
 const RECOVERY_CONFIRMATION_COPY: Record<RecoveryAction, { title: string; detail: string }> = {
   restart: {
     title: 'Starting again',
-    detail: 'Opening the check-in…',
+    detail: 'Opening the check-in.',
   },
   adjust: {
     title: 'Opening checkpoint',
-    detail: 'Opening the editor…',
+    detail: 'Opening the editor.',
   },
   tomorrow: {
     title: 'Set for tomorrow',
@@ -729,11 +730,10 @@ export default function MissedScreen() {
               description={
                 confirmedAction === 'restart'
                   ? RECOVERY_CONFIRMATION_COPY.restart.detail
-                  : processingAction === 'restart'
-                    ? 'Starting…'
-                    : `Opens a new ${formatGracePeriodLabel(state.alarm.gracePeriodSeconds)} window${isAlarm ? '. The alarm can ring again' : ''}`
+                  : `Opens a new ${formatGracePeriodLabel(state.alarm.gracePeriodSeconds)} window${isAlarm ? '. The alarm can ring again' : ''}`
               }
               disabled={isBusy}
+              busyLabel={processingAction === 'restart' ? 'Starting' : undefined}
               isConfirmed={confirmedAction === 'restart'}
               isPrimary
               onPress={handleRestartNow}
@@ -743,7 +743,8 @@ export default function MissedScreen() {
           )}
           {canOfferLateLog ? (
             <RecoveryRow
-              description={isSavingLateTime ? 'Saving…' : 'Adds the time. It still counts as missed.'}
+              busyLabel={isSavingLateTime ? 'Saving' : undefined}
+              description="Adds the time. It still counts as missed."
               disabled={isBusy}
               isFirst
               onPress={() => void saveLateTime(new Date())}
@@ -755,12 +756,11 @@ export default function MissedScreen() {
             description={
               confirmedAction === 'adjust'
                 ? RECOVERY_CONFIRMATION_COPY.adjust.detail
-                : processingAction === 'adjust'
-                  ? 'Opening…'
-                  : state.alarm.completionMethod === 'scan'
-                    ? 'Change the time, schedule or code'
-                    : 'Change the time, schedule or how you finish'
+                : state.alarm.completionMethod === 'scan'
+                  ? 'Change the time, schedule or code'
+                  : 'Change the time, schedule or how you finish'
             }
+            busyLabel={processingAction === 'adjust' ? 'Opening' : undefined}
             disabled={isBusy}
             isConfirmed={confirmedAction === 'adjust'}
             isFirst={!canOfferLateLog}
@@ -772,10 +772,9 @@ export default function MissedScreen() {
             description={
               confirmedAction === 'tomorrow'
                 ? RECOVERY_CONFIRMATION_COPY.tomorrow.detail
-                : processingAction === 'tomorrow'
-                  ? 'Scheduling…'
-                  : `${isAlarm ? 'Rings' : 'Reminds you'} at ${formatAlarmRuntimeTime(state.alarm)}`
+                : `${isAlarm ? 'Rings' : 'Reminds you'} at ${formatAlarmRuntimeTime(state.alarm)}`
             }
+            busyLabel={processingAction === 'tomorrow' ? 'Scheduling' : undefined}
             disabled={isBusy}
             isConfirmed={confirmedAction === 'tomorrow'}
             onPress={handleTryTomorrow}
@@ -916,10 +915,12 @@ function GracePassCard({
         accessibilityLabel={
           isSpent
             ? `Grace Pass used. Your ${streakLabel} is safe.`
-            : `Use Grace Pass to keep your ${streakLabel}`
+            : phase === 'spending'
+              ? 'Using your Grace Pass'
+              : `Use Grace Pass to keep your ${streakLabel}`
         }
         accessibilityRole="button"
-        accessibilityState={{ disabled: phase !== 'idle' }}
+        accessibilityState={{ busy: phase === 'spending', disabled: phase !== 'idle' }}
         disabled={phase !== 'idle'}
         onPress={() => {
           haptics.tap();
@@ -948,12 +949,14 @@ function GracePassCard({
           <Text style={[styles.graceBody, { color: colors.textSoft }]}>
             {isSpent
               ? 'This miss doesn’t count. 7 clears in a row earn another pass.'
-              : phase === 'spending'
-                ? 'Using your pass…'
-                : 'Use your Grace Pass and this miss won’t count.'}
+              : 'Use your Grace Pass and this miss won’t count.'}
           </Text>
         </View>
-        {!isSpent ? <Ionicons color={colors.muted} name="chevron-forward" size={17} /> : null}
+        {phase === 'spending' ? (
+          <Spinner size={18} />
+        ) : !isSpent ? (
+          <Ionicons color={colors.muted} name="chevron-forward" size={17} />
+        ) : null}
       </Pressable>
     </Animated.View>
   );
@@ -992,6 +995,7 @@ function RecoveryCheckIcon({
 }
 
 function RecoveryRow({
+  busyLabel,
   description,
   disabled,
   isConfirmed,
@@ -1001,6 +1005,8 @@ function RecoveryRow({
   reduceMotion,
   title,
 }: {
+  /** Set while this row's action is under way. A spinner stands in for the arrow and a screen reader says this. */
+  busyLabel?: string;
   description: string;
   disabled?: boolean;
   isConfirmed?: boolean;
@@ -1012,13 +1018,15 @@ function RecoveryRow({
   title: string;
 }) {
   const colors = getAppColors(useColorScheme());
+  const isBusy = Boolean(busyLabel) && !isConfirmed;
+  const accessibilityLabel = `${title}. ${((isBusy && busyLabel) || description).replace(/\.$/, '')}.`;
 
   if (!isPrimary) {
     return (
       <Pressable
-        accessibilityLabel={`${title}. ${description.replace(/\.$/, '')}.`}
+        accessibilityLabel={accessibilityLabel}
         accessibilityRole="button"
-        accessibilityState={{ disabled }}
+        accessibilityState={{ busy: isBusy, disabled }}
         disabled={disabled}
         onPress={() => {
           haptics.selection();
@@ -1027,7 +1035,7 @@ function RecoveryRow({
         style={({ pressed }) => [
           styles.recoveryRow,
           { borderTopColor: isFirst ? 'transparent' : colors.line },
-          disabled && !isConfirmed && styles.disabledRow,
+          disabled && !isConfirmed && !isBusy && styles.disabledRow,
           pressed && styles.pressed,
         ]}>
         <View style={styles.recoveryCopy}>
@@ -1038,6 +1046,8 @@ function RecoveryRow({
         </View>
         {isConfirmed ? (
           <RecoveryCheckIcon color={colors.success} reduceMotion={reduceMotion} />
+        ) : isBusy ? (
+          <Spinner size={18} />
         ) : (
           <Ionicons color={colors.muted} name="chevron-forward" size={17} />
         )}
@@ -1047,9 +1057,9 @@ function RecoveryRow({
 
   return (
     <Pressable
-      accessibilityLabel={`${title}. ${description}.`}
+      accessibilityLabel={accessibilityLabel}
       accessibilityRole="button"
-      accessibilityState={{ disabled }}
+      accessibilityState={{ busy: isBusy, disabled }}
       disabled={disabled}
       onPress={() => {
         haptics.tap();
@@ -1058,7 +1068,7 @@ function RecoveryRow({
       style={({ pressed }) => [
         styles.primaryRecoveryRow,
         { backgroundColor: colors.primary },
-        disabled && !isConfirmed && styles.disabledRow,
+        disabled && !isConfirmed && !isBusy && styles.disabledRow,
         pressed && styles.pressed,
       ]}>
       <View style={styles.primaryRecoveryCopy}>
@@ -1069,6 +1079,8 @@ function RecoveryRow({
       </View>
       {isConfirmed ? (
         <RecoveryCheckIcon color={colors.primaryText} reduceMotion={reduceMotion} />
+      ) : isBusy ? (
+        <Spinner color={colors.primaryText} size={18} />
       ) : (
         <Ionicons color={colors.primaryText} name="chevron-forward" size={17} />
       )}

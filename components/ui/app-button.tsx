@@ -1,9 +1,10 @@
-import Animated, { useAnimatedStyle, useSharedValue, withTiming } from 'react-native-reanimated';
-import { pressInTiming, settleTiming } from '@/constants/motion';
+import Animated, { FadeOut, useAnimatedStyle, useSharedValue, withTiming } from 'react-native-reanimated';
+import { labelSwapTiming, pressInTiming, settleTiming } from '@/constants/motion';
 import { useMaterialPreferences } from '@/providers/material-preferences';
 import { Ionicons } from '@expo/vector-icons';
-import { GestureResponderEvent, Pressable, StyleProp, StyleSheet, Text, TextStyle, ViewStyle } from 'react-native';
+import { GestureResponderEvent, Pressable, StyleProp, StyleSheet, TextStyle, View, ViewStyle } from 'react-native';
 
+import { Spinner } from '@/components/ui/spinner';
 import { Fonts, getAppColors, Radius, Spacing, TextPresets } from '@/constants/theme';
 import { useColorScheme } from '@/hooks/use-color-scheme';
 import { haptics } from '@/lib/haptics';
@@ -23,6 +24,10 @@ type AppButtonProps = {
   variant?: AppButtonVariant;
   size?: AppButtonSize;
   disabled?: boolean;
+  /** Its action is under way. A spinner takes the label's place, and the button keeps its size. */
+  busy?: boolean;
+  /** What a screen reader says meanwhile, such as "Saving". */
+  busyLabel?: string;
   haptic?: boolean;
   style?: StyleProp<ViewStyle>;
   textStyle?: StyleProp<TextStyle>;
@@ -53,6 +58,8 @@ export function AppButton({
   variant = 'primary',
   size = 'default',
   disabled = false,
+  busy = false,
+  busyLabel,
   haptic = true,
   style,
   textStyle,
@@ -61,26 +68,30 @@ export function AppButton({
   const palette = getVariantColors(variant, colors);
 
   const { reduceMotion } = useMaterialPreferences();
+  const isInert = disabled || busy;
   const pressure = useSharedValue(0);
   const feedback = useAnimatedStyle(() => ({
-    opacity: disabled ? 0.4 : 1 - pressure.get() * 0.1,
+    // Busy stays lit: it is working, not unavailable.
+    opacity: busy ? 1 : disabled ? 0.4 : 1 - pressure.get() * 0.1,
     // A key travels down, it does not shrink away.
     transform: [
-      { translateY: reduceMotion || disabled ? 0 : pressure.get() * 1 },
-      { scale: reduceMotion || disabled ? 1 : 1 - pressure.get() * 0.012 },
+      { translateY: reduceMotion || isInert ? 0 : pressure.get() * 1 },
+      { scale: reduceMotion || isInert ? 1 : 1 - pressure.get() * 0.012 },
     ],
   }));
+  // The label gives way to the spinner and comes back, rather than blinking out.
+  const labelFade = useAnimatedStyle(() => ({ opacity: withTiming(busy ? 0 : 1, labelSwapTiming) }));
 
   return (
     <AnimatedPressable
       android_ripple={{ color: colors.ring }}
-      accessibilityLabel={accessibilityLabel ?? label}
+      accessibilityLabel={accessibilityLabel ?? (busy ? busyLabel : undefined) ?? label}
       accessibilityRole="button"
-      accessibilityState={{ disabled }}
-      disabled={disabled}
+      accessibilityState={{ busy, disabled: isInert }}
+      disabled={isInert}
       onPress={onPress}
       onPressIn={() => {
-        if (haptic && !disabled) {
+        if (haptic && !isInert) {
           if (variant === 'primary' || variant === 'signal' || variant === 'danger') {
             haptics.tap();
           } else {
@@ -98,15 +109,24 @@ export function AppButton({
         feedback,
       ]}>
       {icon ? (
-        <Ionicons
-          color={palette.label}
-          name={icon}
-          size={size === 'compact' ? 16 : 18}
-        />
+        <Animated.View style={labelFade}>
+          <Ionicons
+            color={palette.label}
+            name={icon}
+            size={size === 'compact' ? 16 : 18}
+          />
+        </Animated.View>
       ) : null}
-      <Text maxFontSizeMultiplier={maxFontSizeMultiplier} style={[styles.label, size === 'compact' ? styles.compactLabel : null, { color: palette.label }, textStyle]}>
+      <Animated.Text maxFontSizeMultiplier={maxFontSizeMultiplier} style={[styles.label, size === 'compact' ? styles.compactLabel : null, { color: palette.label }, textStyle, labelFade]}>
         {label}
-      </Text>
+      </Animated.Text>
+      <View pointerEvents="none" style={styles.spinner}>
+        {busy ? (
+          <Animated.View exiting={reduceMotion ? undefined : FadeOut.duration(labelSwapTiming.duration)}>
+            <Spinner color={palette.label} size={size === 'compact' ? 18 : 22} />
+          </Animated.View>
+        ) : null}
+      </View>
     </AnimatedPressable>
   );
 }
@@ -140,6 +160,11 @@ const styles = StyleSheet.create({
     letterSpacing: -0.2,
     lineHeight: 22,
     textAlign: 'center',
+  },
+  spinner: {
+    ...StyleSheet.absoluteFill,
+    alignItems: 'center',
+    justifyContent: 'center',
   },
   compactLabel: {
     fontSize: 15,

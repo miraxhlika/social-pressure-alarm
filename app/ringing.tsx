@@ -45,6 +45,7 @@ import { RollingClock } from '@/components/ui/clock-text';
 import { CountdownDial } from '@/components/ui/countdown-dial';
 import { Plot } from '@/components/ui/plot';
 import { LoadingBlock } from '@/components/ui/loading-block';
+import { Spinner } from '@/components/ui/spinner';
 import {
   HOLD_TO_CONFIRM_DURATION_MS,
   checklistSpring,
@@ -629,10 +630,10 @@ function HoldToConfirmButton({
         }}
         style={({ pressed }) => [
           styles.activePrimaryButton,
-          { opacity: busy ? 0.6 : 1 },
           pressed && styles.pressed,
         ]}>
         <View style={[StyleSheet.absoluteFill, { backgroundColor: actionColor }]} />
+        {busy ? <Spinner color={actionForeground} size={22} /> : null}
         <Text maxFontSizeMultiplier={ACTION_MAX_FONT_SCALE} style={[styles.activePrimaryButtonText, { color: actionForeground }]}>{label}</Text>
       </Pressable>
     );
@@ -652,7 +653,6 @@ function HoldToConfirmButton({
         onAccessibilityAction={handleAccessibilityAction}
         style={[
           styles.activePrimaryButton,
-          { opacity: busy ? 0.6 : 1 },
           containerAnimatedStyle,
         ]}>
         <View style={[StyleSheet.absoluteFill, { backgroundColor: actionColor }]} />
@@ -669,6 +669,7 @@ function HoldToConfirmButton({
             fillAnimatedStyle,
           ]}
         />
+        {busy ? <Spinner color={actionForeground} size={22} /> : null}
         <Text maxFontSizeMultiplier={ACTION_MAX_FONT_SCALE} style={[styles.activePrimaryButtonText, { color: actionForeground }]}>{label}</Text>
       </Animated.View>
     </GestureDetector>
@@ -1530,7 +1531,7 @@ export default function RingingScreen() {
 
   const completionMessage =
     completionStatus === 'saving'
-      ? 'Confirming…'
+      ? 'Confirming'
       : completionStatus === 'confirmed'
         ? 'Checked in'
         : null;
@@ -1757,12 +1758,16 @@ export default function RingingScreen() {
                 }}
                 style={({ pressed }) => [
                   styles.activePrimaryButton,
-                  { opacity: isSubmitting ? 0.6 : 1 },
+                  { opacity: isSubmitting && completionStatus !== 'saving' ? 0.6 : 1 },
                   pressed && styles.pressed,
                 ]}>
                 <View style={[StyleSheet.absoluteFill, { backgroundColor: actionColor }]} />
                 <View style={styles.scanButtonIcon}>
-                  <Ionicons color={actionForeground} name="scan-outline" size={22} />
+                  {completionStatus === 'saving' ? (
+                    <Spinner color={actionForeground} size={22} />
+                  ) : (
+                    <Ionicons color={actionForeground} name="scan-outline" size={22} />
+                  )}
                 </View>
                 <Text maxFontSizeMultiplier={ACTION_MAX_FONT_SCALE} style={[styles.activePrimaryButtonText, { color: actionForeground }]}>
                   {scanActionLabel}
@@ -1887,13 +1892,16 @@ export default function RingingScreen() {
                 </Text>
               </View>
             </View>
-            <Text
-              accessibilityLiveRegion="polite"
-              maxFontSizeMultiplier={1.3}
-              numberOfLines={1}
-              style={styles.scannerSubtitle}>
-              {completionMessage ?? `${placeObjectLabel} · ${cameraStatusLabel}`}
-            </Text>
+            <View style={styles.scannerStatus}>
+              {completionStatus === 'saving' ? <Spinner color={Colors.dark.textSoft} size={13} /> : null}
+              <Text
+                accessibilityLiveRegion="polite"
+                maxFontSizeMultiplier={1.3}
+                numberOfLines={1}
+                style={styles.scannerSubtitle}>
+                {completionMessage ?? `${placeObjectLabel} · ${cameraStatusLabel}`}
+              </Text>
+            </View>
           </GlassSurface>
           <Pressable
             accessibilityLabel={isTorchEnabled ? 'Turn flash off' : 'Turn flash on'}
@@ -2187,7 +2195,14 @@ const styles = StyleSheet.create({
     lineHeight: 21,
     textAlign: 'center',
   },
+  scannerStatus: {
+    alignItems: 'center',
+    flexDirection: 'row',
+    gap: 6,
+    justifyContent: 'center',
+  },
   scannerSubtitle: {
+    flexShrink: 1,
     color: Colors.dark.textSoft,
     fontFamily: Fonts.sans,
     fontSize: 13,

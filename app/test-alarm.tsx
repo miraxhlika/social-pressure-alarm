@@ -354,13 +354,12 @@ export default function TestAlarmScreen() {
           ) : (
             <AppButton
               maxFontSizeMultiplier={2}
-              disabled={step.kind === 'setting'}
+              busy={step.kind === 'setting'}
+              busyLabel="Setting the alarm"
               label={
-                step.kind === 'setting'
-                  ? 'Setting the alarm…'
-                  : step.kind === 'start'
-                    ? `Ring in ${ALARM_TEST_DELAY_SECONDS} seconds`
-                    : 'Try again'
+                step.kind === 'start' || step.kind === 'setting'
+                  ? `Ring in ${ALARM_TEST_DELAY_SECONDS} seconds`
+                  : 'Try again'
               }
               onPress={() => void handleStart()}
             />

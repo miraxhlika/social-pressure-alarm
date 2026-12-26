@@ -635,7 +635,7 @@ function SetupStep({
       contentStyle={styles.setup}
       footer={
         <View style={styles.setupFooter}>
-          <AppButton disabled={isSaving} label={isSaving ? 'Saving…' : largeText ? 'Save' : 'Save checkpoint'} onPress={onSave} />
+          <AppButton busy={isSaving} busyLabel="Saving" label={largeText ? 'Save' : 'Save checkpoint'} onPress={onSave} />
           <Text style={styles.helper}>{getSaveHelper(attention, alarmAccess, notificationState)}</Text>
         </View>
       }

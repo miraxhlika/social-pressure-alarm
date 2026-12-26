@@ -411,8 +411,10 @@ export function PersonSheet({
         {errorMessage}
         <View style={styles.actions}>
           <AppButton
-            disabled={!reason || isBusy}
-            label={isBusy ? 'Sending…' : 'Send report'}
+            busy={isBusy}
+            busyLabel="Sending report"
+            disabled={!reason}
+            label="Send report"
             onPress={() => {
               void handleReport();
             }}
@@ -450,8 +452,8 @@ export function PersonSheet({
         <View style={styles.actions}>
           <AppButton
             accessibilityLabel={isBusy ? `Blocking ${name}` : `Block ${name}`}
-            disabled={isBusy}
-            label={isBusy ? 'Blocking…' : 'Block'}
+            busy={isBusy}
+            label="Block"
             onPress={() => {
               void handleBlock();
             }}
@@ -473,8 +475,8 @@ export function PersonSheet({
         <View style={styles.actions}>
           <AppButton
             accessibilityLabel={isBusy ? `Removing ${name}` : `Remove ${name}`}
-            disabled={isBusy}
-            label={isBusy ? 'Removing…' : 'Remove'}
+            busy={isBusy}
+            label="Remove"
             onPress={() => {
               void handleRemove();
             }}
