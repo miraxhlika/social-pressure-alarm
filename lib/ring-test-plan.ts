@@ -21,7 +21,16 @@ export const RING_TEST_SITUATIONS = [
   'Game sideways',
 ] as const;
 
-type RingEventKind = 'scheduled' | 'stopped' | 'cancelled' | 'failed';
+type RingEventKind =
+  | 'scheduled'
+  /** The Stop button. */
+  | 'stopped'
+  /** The button that opens the app, for example “Check in”. */
+  | 'opened'
+  /** Stopped by the app while it was ringing. */
+  | 'silenced'
+  | 'cancelled'
+  | 'failed';
 
 export type RingEvent = {
   kind: RingEventKind;
@@ -31,6 +40,9 @@ export type RingEvent = {
   originId?: string;
   firesAtMs?: number;
   detail?: string;
+  /** The checkpoint the alarm belongs to. Missing on ring tests. */
+  ownerId?: string;
+  slot?: string;
 };
 
 export type RingStatus =
@@ -38,6 +50,8 @@ export type RingStatus =
   | { kind: 'ringing' }
   /** Stop proves it rang. The ring itself can't be timed while the app is closed. */
   | { kind: 'stopped'; secondsAfterDue: number }
+  /** Ended in the app while it was ringing, or with the button that opens the app. */
+  | { kind: 'ended-in-app'; secondsAfterDue: number }
   | { kind: 'cancelled' }
   /** Due, but iOS no longer holds it and nobody tapped Stop. */
   | { kind: 'unconfirmed' }
@@ -58,7 +72,7 @@ export type RingTest = {
   second?: Ring;
 };
 
-const EVENT_KINDS: readonly RingEventKind[] = ['scheduled', 'stopped', 'cancelled', 'failed'];
+const EVENT_KINDS: readonly RingEventKind[] = ['scheduled', 'stopped', 'opened', 'silenced', 'cancelled', 'failed'];
 
 /** The second alarm is set moments after Stop. Don't call it missing before this. */
 const REPEAT_SETUP_MS = 5 * 1000;
@@ -98,17 +112,20 @@ export function normalizeRingEvents(value: unknown): RingEvent[] {
         originId: readText(raw.originId),
         firesAtMs: readNumber(raw.firesAtMs),
         detail: readText(raw.detail),
+        ownerId: readText(raw.ownerId),
+        slot: readText(raw.slot),
       },
     ];
   });
 }
 
-/** Newest test first. `alarms` is what iOS still holds right now. */
+/** Newest test first, without the rings of checkpoints. `alarms` is what iOS still holds right now. */
 export function buildRingTests(
-  events: RingEvent[],
+  allEvents: RingEvent[],
   alarms: readonly { id: string; isRinging: boolean }[],
   now: number
 ): RingTest[] {
+  const events = allEvents.filter((event) => !event.ownerId);
   const find = (kind: RingEventKind, alarmId: string) =>
     events.find((event) => event.kind === kind && event.alarmId === alarmId);
 
@@ -116,10 +133,14 @@ export function buildRingTests(
     const { alarmId, firesAtMs: dueAtMs = scheduled.atMs } = scheduled;
     const held = alarms.find((alarm) => alarm.id === alarmId);
     const stopped = find('stopped', alarmId);
+    const endedInApp = find('silenced', alarmId) ?? find('opened', alarmId);
+    const secondsAfterDue = (event: RingEvent) => Math.round((event.atMs - dueAtMs) / 1000);
     let status: RingStatus;
 
     if (stopped) {
-      status = { kind: 'stopped', secondsAfterDue: Math.round((stopped.atMs - dueAtMs) / 1000) };
+      status = { kind: 'stopped', secondsAfterDue: secondsAfterDue(stopped) };
+    } else if (endedInApp) {
+      status = { kind: 'ended-in-app', secondsAfterDue: secondsAfterDue(endedInApp) };
     } else if (find('cancelled', alarmId)) {
       status = { kind: 'cancelled' };
     } else if (held?.isRinging) {
@@ -198,6 +219,8 @@ export function describeRingStatus(status: RingStatus) {
       return status.secondsAfterDue < 0
         ? `Stopped ${-status.secondsAfterDue} s early`
         : `Stopped ${status.secondsAfterDue} s after it was due`;
+    case 'ended-in-app':
+      return `Ended in the app ${Math.max(status.secondsAfterDue, 0)} s after it was due`;
     case 'cancelled':
       return 'Cancelled';
     case 'unconfirmed':

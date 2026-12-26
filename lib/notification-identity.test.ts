@@ -2,7 +2,9 @@ import {
   getNotificationIdsForAlarms,
   getOptionalNotificationsToEvict,
   getOrphanedNotificationIds,
+  getRingRegistrationId,
   orderOptionalNotifications,
+  splitReminderIds,
 } from './notification-identity.ts';
 
 const scheduled = [
@@ -126,4 +128,13 @@ Deno.test('a checkpoint that lost some extras keeps the ones it still has', () =
     readiness,
   ]);
   assertEquals(orderOptionalNotifications(planned, []), planned);
+});
+
+Deno.test('real alarms are told apart from notifications by their id', () => {
+  const ring = getRingRegistrationId('0b1c');
+  const split = splitReminderIds(['checkpoint:a:r1:readiness:w1', ring, ring]);
+
+  if (JSON.stringify(split) !== '{"notificationIds":["checkpoint:a:r1:readiness:w1"],"systemAlarmIds":["0b1c"]}') {
+    throw new Error(`Unexpected split: ${JSON.stringify(split)}`);
+  }
 });

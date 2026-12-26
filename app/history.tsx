@@ -11,6 +11,7 @@ import Animated, {
   withTiming,
 } from 'react-native-reanimated';
 
+import { RingRecordCard } from '@/components/ring-record-card';
 import { AppScreen } from '@/components/ui/app-screen';
 import { EmptyState } from '@/components/ui/empty-state';
 import { ClockText } from '@/components/ui/clock-text';
@@ -361,13 +362,14 @@ export default function HistoryScreen() {
           onLeftPress={goBack}
           title="Progress"
         />
+        {store ? <RingRecordCard alarms={store.alarms} /> : null}
         <EmptyState
           actionLabel="Go to Today"
           description="Your check-ins and misses show up here after the first scheduled run. Practice doesn’t count."
           fill
           icon="time-outline"
           onAction={() => router.replace('/')}
-          title="Nothing to show yet"
+          title="No check-ins or misses yet"
         />
       </AppScreen>
     );
@@ -455,7 +457,7 @@ export default function HistoryScreen() {
               value={`${store.currentStreak}`}
             />
             <ReadingRow
-              helper={averageClearSeconds === null ? 'Measured after a reminder starts' : 'From reminder to check-in'}
+              helper="From due time to check-in"
               label="Average time"
               value={averageClearSeconds === null ? '—' : `${averageClearSeconds}s`}
             />
@@ -468,6 +470,8 @@ export default function HistoryScreen() {
           title="Today’s activity"
         />
       </View>
+
+      <RingRecordCard alarms={store.alarms} />
 
       {canCompareCategories && analyticPeriod === 'thisWeek' &&
         ((recoveryCategory ?? periodReliability?.strongestUseCase)?.attempts ?? 0) >= 3 ? (

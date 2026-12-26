@@ -1,5 +1,5 @@
 // Shared with targets/checkpoint-ring-push, which keeps an identical copy.
-// lib/ring-test-plan.test.ts checks they match.
+// lib/ring-push-plan.test.ts checks they match.
 
 import Foundation
 
@@ -9,8 +9,15 @@ import Foundation
 /// `RingEvent` in lib/ring-test-plan.ts.
 enum RingLog {
   enum Kind: String {
+    /// Only alarms without a checkpoint log `scheduled` and `cancelled`, so
+    /// checkpoint alarms can't push ring tests out of the log.
     case scheduled
+    /// The Stop button.
     case stopped
+    /// The button that opens the app.
+    case opened
+    /// Stopped by the app while it was ringing.
+    case silenced
     case cancelled
     /// An alarm could not be set. `detail` says why.
     case failed
@@ -23,7 +30,7 @@ enum RingLog {
   private static let lock = NSLock()
 
   /// Falls back to the app's own storage if the App Group can't be opened.
-  private static var store: UserDefaults {
+  static var store: UserDefaults {
     UserDefaults(suiteName: appGroup) ?? .standard
   }
 
@@ -38,7 +45,8 @@ enum RingLog {
     alarmId: String,
     originId: String? = nil,
     firesAt: Date? = nil,
-    detail: String? = nil
+    detail: String? = nil,
+    ring: RingDetails? = nil
   ) {
     var event: [String: Any] = [
       "kind": kind.rawValue,
@@ -48,6 +56,8 @@ enum RingLog {
     event["originId"] = originId
     event["firesAtMs"] = firesAt.map { $0.timeIntervalSince1970 * 1000 }
     event["detail"] = detail
+    event["ownerId"] = ring?.ownerId
+    event["slot"] = ring?.slot
 
     lock.lock()
     defer { lock.unlock() }

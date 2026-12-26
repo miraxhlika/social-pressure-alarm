@@ -45,6 +45,7 @@ import Animated, {
 } from 'react-native-reanimated';
 import { scheduleOnRN, scheduleOnUI } from 'react-native-worklets';
 
+import { AlarmAccessNote, AlarmCrowdedNote, AttentionPicker } from '@/components/attention-picker';
 import { ProofCodeCamera } from '@/components/proof-code-camera';
 import { SoundscapePicker } from '@/components/soundscape-picker';
 import { AppButton } from '@/components/ui/app-button';
@@ -67,7 +68,9 @@ import {
 import { SkeletonTextStack } from '@/components/ui/skeleton';
 import { disclosureTiming } from '@/constants/motion';
 import { Fonts, Radius, Spacing, TabularType, TextPresets, getAppColors, Gutter } from '@/constants/theme';
+import { useAskToReach } from '@/hooks/use-ask-to-reach';
 import { useColorScheme } from '@/hooks/use-color-scheme';
+import { readCrowding, useCrowdingAlarm } from '@/hooks/use-crowding-alarm';
 import { trackAnalyticsEvent } from '@/lib/analytics';
 import {
   ALARM_RUNTIME_CACHE_MAX_AGE_MS,
@@ -85,6 +88,8 @@ import {
   getRepeatRule,
   getRepeatRuleDays,
 } from '@/lib/alarm-schedule';
+import { fitWindow, getReach, hasRing, type WindowChoice } from '@/lib/attention-choice-plan';
+import { getDefaultAttention, getMinGraceSeconds, getRepeatRingOffsets, normalizeAttention } from '@/lib/attention-plan';
 import { createChecklistItemId, normalizeChecklistItems } from '@/lib/checkpoint-completion';
 import { createMadeCode, printSticker, shareSticker } from '@/lib/code-sticker';
 import { isMadeCode } from '@/lib/code-sticker-plan';
@@ -100,7 +105,7 @@ import {
 } from '@/lib/checkpoint-templates';
 import {
   cancelAlarmNotificationAsync,
-  ensureNotificationPermissionsAsync,
+  cancelAlarmNotificationsForAlarmAsync,
   getNotificationPermissionState,
   NotificationPermissionState,
   openNotificationSettingsAsync,
@@ -130,6 +135,7 @@ import {
   AlarmSocialSettings,
   AlarmProofCodeType,
   ChecklistItem,
+  CheckpointAttention,
   CheckpointPreset,
   CompletionMethod,
   MAX_CHECKLIST_ITEMS,
@@ -306,6 +312,16 @@ function getRepeatLabel(repeatSchedule: RepeatSchedule, repeatDays: readonly Rep
   }
 }
 
+function getWindowError(seconds: number, attention: CheckpointAttention) {
+  if (seconds >= getMinGraceSeconds(attention)) {
+    return undefined;
+  }
+
+  return attention === 'alarm'
+    ? 'An alarm needs at least 300 seconds (5 min), so it can ring again.'
+    : 'Use at least 15 seconds.';
+}
+
 function getLinkModeLabel(linkMode: LinkMode) {
   switch (linkMode) {
     case 'scanBarcode':
@@ -382,6 +398,7 @@ export default function CreateAlarmScreen() {
     prefillTime?: string;
     prefillGracePeriodSeconds?: string;
     prefillCircleId?: string;
+    prefillAttention?: string;
     returnTo?: string;
   }>();
   const colors = getAppColors(useColorScheme());
@@ -419,7 +436,15 @@ export default function CreateAlarmScreen() {
   const [repeatSchedule, setRepeatSchedule] = useState<RepeatSchedule>('once');
   // The custom day set; kept while a preset is selected so switching back restores it.
   const [repeatDays, setRepeatDays] = useState<RepeatWeekday[]>(DEFAULT_CUSTOM_REPEAT_DAYS);
-  const [gracePeriodSeconds, setGracePeriodSeconds] = useState('120');
+  const [windowChoice, setWindowChoice] = useState<WindowChoice>({ seconds: '120', raisedFrom: null });
+  const gracePeriodSeconds = windowChoice.seconds;
+  // Null until someone picks one, so it follows the category.
+  const [pickedAttention, setPickedAttention] = useState<CheckpointAttention | null>(null);
+  // What the window was last made to fit. Null makes it fit again.
+  const [fittedAttention, setFittedAttention] = useState<CheckpointAttention | null>(null);
+  // The other checkpoints, because two alarms can't start close together.
+  const [savedAlarms, setSavedAlarms] = useState<Alarm[]>([]);
+  const { alarmAccess, askToReach, canChooseAttention, explainRefusal } = useAskToReach();
   const [isSaving, setIsSaving] = useState(false);
   const [isScannerVisible, setIsScannerVisible] = useState(false);
   const [scannerPurpose, setScannerPurpose] = useState<ScannerPurpose>('link');
@@ -459,6 +484,34 @@ export default function CreateAlarmScreen() {
   const isFromSetup = params.onboardingMode === 'first_setup';
   const returnTo = useMemo(() => normalizeReturnToParam(params.returnTo), [params.returnTo]);
   const selectedTemplate = getCheckpointTemplate(useCaseType);
+  const chosenAttention = pickedAttention ?? (canChooseAttention ? getDefaultAttention(useCaseType) : 'reminder');
+  const editedAlarmId = isEditMode ? sourceAlarm?.id : undefined;
+  const start = useMemo(
+    () => ({
+      id: editedAlarmId,
+      hour: time.getHours(),
+      minute: time.getMinutes(),
+      repeatSchedule,
+      repeatDays: repeatSchedule === 'custom' ? repeatDays : undefined,
+      scheduledFor:
+        repeatSchedule === 'once'
+          ? combineDateAndTime(pickedScheduleDate ?? getDefaultScheduleDate(time), time).toISOString()
+          : undefined,
+    }),
+    [editedAlarmId, pickedScheduleDate, repeatDays, repeatSchedule, time]
+  );
+  const crowding = useCrowdingAlarm({ alarms: savedAlarms, chosen: chosenAttention, start });
+  const attention = crowding.attention;
+
+  if (fittedAttention !== attention) {
+    setFittedAttention(attention);
+    setWindowChoice((current) => fitWindow(current, attention));
+    setErrors((currentErrors) => ({ ...currentErrors, gracePeriodSeconds: undefined }));
+  }
+
+  const reach = getReach({ access: alarmAccess, attention, notifications: notificationPermissionState });
+  // An alarm is saved either way. A reminder with notifications off would never be noticed.
+  const isAlarmChosen = canChooseAttention && attention === 'alarm';
   const parsedGracePeriod = Number.parseInt(gracePeriodSeconds, 10);
   const gracePreviewSeconds = Number.isFinite(parsedGracePeriod) ? Math.max(parsedGracePeriod, 0) : 0;
   const hasLinkedProofCode = expectedQrPayload.trim().length > 0;
@@ -483,8 +536,19 @@ export default function CreateAlarmScreen() {
       : createNextAlarmDateForSchedule(time.getHours(), time.getMinutes(), getRepeatRule({ repeatSchedule, repeatDays }));
   const firstReminderCopy =
     firstReminder && firstReminder.getTime() > Date.now()
-      ? `First reminder ${formatScheduleDateLabel(firstReminder).replace(/^T/, 't')} at ${formattedTime}`
+      ? `First ${reach === 'alarm' ? 'alarm' : 'reminder'} ${formatScheduleDateLabel(firstReminder).replace(/^T/, 't')} at ${formattedTime}`
       : '';
+  const saveHelperCopy =
+    reach === 'ask-alarms'
+      ? 'You’ll be asked to allow alarms when you save.'
+      : reach === 'ask-notifications'
+        ? 'You’ll be asked to allow notifications when you save.'
+        : reach === 'nothing'
+          ? isAlarmChosen
+            ? 'Alarms and notifications are off. You can still save.'
+            : 'Allow notifications to save a reminder.'
+          : firstReminderCopy;
+  const saveLabel = useWindowDimensions().fontScale >= 2 ? 'Save' : isEditMode ? 'Save changes' : 'Save checkpoint';
   let footerButtonLabel = 'Link a proof code';
   let footerHelperCopy = '';
 
@@ -493,22 +557,19 @@ export default function CreateAlarmScreen() {
       footerButtonLabel = 'Link a code';
       footerHelperCopy = 'Scan a QR code or barcode at the real place or object.';
     } else {
-      footerButtonLabel = isSaving ? 'Saving…' : isEditMode ? 'Save changes' : 'Save checkpoint';
-      footerHelperCopy = firstReminderCopy;
+      footerButtonLabel = isSaving ? 'Saving…' : saveLabel;
+      footerHelperCopy = saveHelperCopy;
     }
   } else if (shouldSaveFromDetailsStep) {
-    footerButtonLabel = isSaving ? 'Saving…' : isEditMode ? 'Save changes' : 'Save checkpoint';
-    footerHelperCopy =
-      notificationPermissionState === 'denied'
-        ? 'Notifications are blocked in Settings. Turn them on before saving.'
-        : notificationPermissionState === 'undetermined'
-          ? 'You’ll be asked to allow notifications when you save.'
-          : firstReminderCopy;
+    footerButtonLabel = isSaving ? 'Saving…' : saveLabel;
+    footerHelperCopy = saveHelperCopy;
   } else {
     footerHelperCopy =
-      notificationPermissionState === 'undetermined'
-        ? 'Choose a code next. We’ll ask about notifications when you save.'
-        : '';
+      reach === 'ask-alarms'
+        ? 'Choose a code next. We’ll ask about alarms when you save.'
+        : reach === 'ask-notifications'
+          ? 'Choose a code next. We’ll ask about notifications when you save.'
+          : '';
   }
   const scheduleDate = useMemo(
     () => pickedScheduleDate ?? getDefaultScheduleDate(time),
@@ -670,6 +731,7 @@ export default function CreateAlarmScreen() {
         maxAgeMs: ALARM_RUNTIME_CACHE_MAX_AGE_MS,
       }).catch(() => readAlarmStore());
       setSavedCodePresets(store.checkpointPresets);
+      setSavedAlarms(store.alarms);
       void readNotificationPreferences()
         .then((preferences) => setGlobalSoundId(preferences.soundId ?? 'default'))
         .catch(() => null);
@@ -683,6 +745,7 @@ export default function CreateAlarmScreen() {
         const prefilledTime = readPrefillTime(params.prefillTime);
         const prefilledDays = readPrefillRepeatDays(params.prefillRepeatDays);
         const prefilledRepeat = prefilledDays ? canonicalizeRepeatDays(prefilledDays) : null;
+        const prefilledAttention = normalizeAttention(params.prefillAttention) ?? null;
 
         setSourceAlarm(null);
         setUseCaseType(prefilledTemplate.useCaseType);
@@ -706,11 +769,15 @@ export default function CreateAlarmScreen() {
         if (prefilledRepeat?.repeatDays) {
           setRepeatDays(prefilledRepeat.repeatDays);
         }
-        setGracePeriodSeconds(
-          Number.isFinite(prefilledGracePeriod) && prefilledGracePeriod >= 15
-            ? String(prefilledGracePeriod)
-            : String(shouldGuideFirstRun ? FIRST_RUN_GRACE_SECONDS : prefilledTemplate.gracePeriodSeconds)
-        );
+        setPickedAttention(prefilledAttention);
+        setWindowChoice({
+          seconds:
+            Number.isFinite(prefilledGracePeriod) && prefilledGracePeriod >= 15
+              ? String(prefilledGracePeriod)
+              : String(shouldGuideFirstRun ? FIRST_RUN_GRACE_SECONDS : prefilledTemplate.gracePeriodSeconds),
+          raisedFrom: null,
+        });
+        setFittedAttention(null);
         const nextTime = shouldGuideFirstRun ? createFirstRunTime(prefilledTemplate.useCaseType) : createInitialTime();
         if (prefilledTime) {
           nextTime.setHours(prefilledTime.hour, prefilledTime.minute, 0, 0);
@@ -735,6 +802,7 @@ export default function CreateAlarmScreen() {
         setCompletionMethod('confirm');
         setChecklistItems([]);
         setSoundId(undefined);
+        setPickedAttention(null);
         setExpectedQrPayload('');
         setLinkMode('scanQr');
         setProofCodeCapturedAt(null);
@@ -779,7 +847,10 @@ export default function CreateAlarmScreen() {
       setRepeatDays(
         alarm.repeatSchedule === 'custom' && alarm.repeatDays?.length ? alarm.repeatDays : DEFAULT_CUSTOM_REPEAT_DAYS
       );
-      setGracePeriodSeconds(String(alarm.gracePeriodSeconds));
+      // From before there was a choice, so it stays the reminder it has always been.
+      setPickedAttention(alarm.attention ?? 'reminder');
+      setWindowChoice({ seconds: String(alarm.gracePeriodSeconds), raisedFrom: null });
+      setFittedAttention(null);
     };
 
     void loadFormData();
@@ -790,6 +861,7 @@ export default function CreateAlarmScreen() {
     applySocialSettingsToForm,
     replaceName,
     params.alarmId,
+    params.prefillAttention,
     params.prefillCircleId,
     params.prefillGracePeriodSeconds,
     params.prefillLabel,
@@ -857,8 +929,10 @@ export default function CreateAlarmScreen() {
       nextErrors.label = 'Give it a name first.';
     }
 
-    if (Number.isNaN(parsedGracePeriod) || parsedGracePeriod < 15) {
-      nextErrors.gracePeriodSeconds = 'Use at least 15 seconds.';
+    const windowError = getWindowError(parsedGracePeriod, attention);
+    if (windowError) {
+      nextErrors.gracePeriodSeconds = windowError;
+      setExpandedField('window');
     }
 
     const scheduleError = getOneTimeScheduleError();
@@ -876,7 +950,7 @@ export default function CreateAlarmScreen() {
     }
 
     return true;
-  }, [getOneTimeScheduleError, label, parsedGracePeriod]);
+  }, [attention, getOneTimeScheduleError, label, parsedGracePeriod]);
 
   const handleReturnToDetailsStep = useCallback(() => {
     setActiveStep(1);
@@ -1246,8 +1320,9 @@ export default function CreateAlarmScreen() {
       nextErrors.expectedQrPayload = 'Scan or choose the exact code this checkpoint should accept.';
     }
 
-    if (Number.isNaN(gracePeriod) || gracePeriod < 15) {
-      nextErrors.gracePeriodSeconds = 'Use 15 seconds or more.';
+    const windowError = getWindowError(gracePeriod, attention);
+    if (windowError) {
+      nextErrors.gracePeriodSeconds = windowError;
     }
 
     const scheduleError = getOneTimeScheduleError();
@@ -1263,6 +1338,8 @@ export default function CreateAlarmScreen() {
         setActiveStep(1);
         if (nextErrors.schedule && !nextErrors.label) {
           setExpandedField('schedule');
+        } else if (nextErrors.gracePeriodSeconds && !nextErrors.label) {
+          setExpandedField('window');
         }
       } else if (nextErrors.expectedQrPayload) {
         setActiveStep(2);
@@ -1276,18 +1353,36 @@ export default function CreateAlarmScreen() {
     setErrors({});
     setIsSaving(true);
 
+    let scheduledAlarmId: string | undefined;
     let scheduledNotificationIds: string[] | undefined;
     let didNavigateAway = false;
 
     try {
       const store = await readAlarmStore();
-      const hasNotificationPermission = await ensureNotificationPermissionsAsync();
-      const nextNotificationPermissionState = await getNotificationPermissionState().catch(
-        () => (hasNotificationPermission ? 'granted' : 'denied') as NotificationPermissionState
+      // Another alarm may have arrived from the account while this form was open.
+      const newCrowding = isAlarmChosen
+        ? readCrowding({ ...start, id: start.id ?? newAlarmIdRef.current ?? undefined }, store.alarms, alarmAccess)
+        : null;
+
+      if (newCrowding) {
+        setSavedAlarms(store.alarms);
+        setActiveStep(1);
+        await alert({
+          title: 'Only a reminder fits here now',
+          description: newCrowding.reason,
+          icon: 'notifications-outline',
+        });
+        return;
+      }
+
+      const asked = await askToReach(attention);
+      setNotificationPermissionState(
+        await getNotificationPermissionState().catch(
+          () => (asked.reach === 'nothing' ? 'denied' : notificationPermissionState) as NotificationPermissionState
+        )
       );
 
-      if (!hasNotificationPermission) {
-        setNotificationPermissionState(nextNotificationPermissionState);
+      if (asked.reach === 'nothing' && !isAlarmChosen) {
         const openSettings = await confirm({
           title: 'Turn on notifications',
           description: 'Enable notifications in Settings, then return here to save this checkpoint.',
@@ -1298,8 +1393,6 @@ export default function CreateAlarmScreen() {
         if (openSettings) void openNotificationSettingsAsync().catch(() => null);
         return;
       }
-
-      setNotificationPermissionState(nextNotificationPermissionState);
 
       if (!newAlarmIdRef.current) {
         newAlarmIdRef.current = `${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
@@ -1328,6 +1421,8 @@ export default function CreateAlarmScreen() {
         proofCodeType: isScanCompletion ? getProofCodeTypeFromLinkMode(linkMode) : undefined,
         checklistItems: savedChecklistItems,
         soundId,
+        // Where nobody was asked, what was saved before stays, also when that is nothing.
+        attention: canChooseAttention ? attention : sourceAlarm?.attention,
         repeatSchedule,
         repeatDays: repeatSchedule === 'custom' ? repeatDays : undefined,
         timezone: getDeviceTimezone(),
@@ -1339,24 +1434,35 @@ export default function CreateAlarmScreen() {
         lastOutcome: undefined,
       };
 
-      const scheduled = await scheduleAlarmNotificationAsync(
-        baseAlarm,
-        repeatSchedule === 'once'
-          ? { scheduledFor: combineDateAndTime(scheduleDate, time).toISOString() }
-          : undefined
-      );
-      scheduledNotificationIds = scheduled.notificationIds;
+      const oneTimeRun =
+        repeatSchedule === 'once' ? combineDateAndTime(scheduleDate, time).toISOString() : undefined;
+      const scheduled =
+        asked.reach === 'nothing'
+          ? null
+          : await scheduleAlarmNotificationAsync(baseAlarm, oneTimeRun ? { scheduledFor: oneTimeRun } : undefined);
+      scheduledAlarmId = alarmId;
+      scheduledNotificationIds = scheduled?.notificationIds;
 
       if (isEditMode && sourceAlarm?.notificationIds) {
-        await cancelAlarmNotificationAsync(sourceAlarm.notificationIds);
+        // An alarm that didn't change keeps its rings, and those are in use.
+        await cancelAlarmNotificationAsync(
+          sourceAlarm.notificationIds.filter((id) => !scheduledNotificationIds?.includes(id))
+        );
       }
 
       const nextAlarm: Alarm = {
         ...baseAlarm,
-        notificationIds: scheduled.notificationIds,
-        notificationRegistrations: scheduled.notificationRegistrations,
-        scheduledFor: scheduled.scheduledFor,
-        notificationStrategyKey: scheduled.strategyKey,
+        notificationIds: scheduled?.notificationIds,
+        notificationRegistrations: scheduled?.notificationRegistrations,
+        scheduledFor:
+          scheduled?.scheduledFor ??
+          oneTimeRun ??
+          createNextAlarmDateForSchedule(
+            baseAlarm.hour,
+            baseAlarm.minute,
+            getRepeatRule({ repeatSchedule, repeatDays })
+          ).toISOString(),
+        notificationStrategyKey: scheduled?.strategyKey,
       };
 
       if (isEditMode && sourceAlarm) {
@@ -1381,7 +1487,9 @@ export default function CreateAlarmScreen() {
       }
 
       const exactAlarmAccess = await getExactAlarmAccessState();
-      const omittedKinds: AlarmNotificationKind[] = scheduled.omittedKinds;
+      const omittedKinds: AlarmNotificationKind[] = scheduled?.omittedKinds ?? [];
+      // iOS can refuse an alarm that it allowed the app to set.
+      const isRinging = hasRing(scheduled);
       const missingExtras = [
         omittedKinds.includes('urgency') ? 'last call' : null,
         omittedKinds.includes('readiness') ? 'evening prep' : null,
@@ -1389,6 +1497,14 @@ export default function CreateAlarmScreen() {
       const warnings = [
         exactAlarmAccess === 'inexact'
           ? 'Exact timing is off, so reminders may arrive late. Turn it on in Settings, under Notifications.'
+          : null,
+        asked.reach === 'alarm' && !isRinging
+          ? scheduled?.isNothingSet
+            ? 'The alarm couldn’t be set, and notifications are off, so nothing can reach you yet. Allow notifications in Settings, and this comes as a reminder.'
+            : 'The alarm couldn’t be set, so this comes as a normal notification for now.'
+          : null,
+        omittedKinds.includes('ring')
+          ? 'Your phone has no room for more alarms, so this one may ring less often.'
           : null,
         missingExtras.length > 0
           ? `Your phone’s notification limit is reached, so this checkpoint has no ${missingExtras.join(' or ')}.`
@@ -1404,22 +1520,33 @@ export default function CreateAlarmScreen() {
         });
       }
 
+      if (isAlarmChosen) {
+        await explainRefusal(asked);
+      }
+
       // Closing this form while it saves uncovers setup, which still has to make way for Today.
       if (!isFromSetup && !navigation.isFocused()) return;
       didNavigateAway = true;
+      const receipt = {
+        savedCheckpoint: nextAlarm.id,
+        offerAlarmTest: isRinging && (isFromSetup || asked.didAllowAlarms) ? '1' : undefined,
+      };
       if (isFromSetup) {
         leaveSetup(
           router,
-          (await readPendingCircleInvite()) ? '/circles' : { pathname: '/', params: { savedCheckpoint: nextAlarm.id } }
+          (await readPendingCircleInvite()) ? '/circles' : { pathname: '/', params: receipt }
         );
-      } else if (returnTo === '/' || returnTo === '/alarms') {
+      } else if (returnTo === '/') {
+        router.replace({ pathname: returnTo, params: receipt });
+      } else if (returnTo === '/alarms') {
         router.replace({ pathname: returnTo, params: { savedCheckpoint: nextAlarm.id } });
       } else {
         router.replace(returnTo);
       }
     } catch (error) {
-      if (scheduledNotificationIds) {
-        await cancelAlarmNotificationAsync(scheduledNotificationIds);
+      // By checkpoint, because an alarm has rings to remove as well.
+      if (scheduledAlarmId) {
+        await cancelAlarmNotificationsForAlarmAsync(scheduledAlarmId, scheduledNotificationIds).catch(() => null);
       }
 
       const errorMessage = error instanceof Error ? error.message : 'The checkpoint could not be saved right now.';
@@ -1437,14 +1564,20 @@ export default function CreateAlarmScreen() {
       }
     }
   }, [
+    alarmAccess,
     alert,
+    askToReach,
+    attention,
+    canChooseAttention,
     confirm,
     checklistItems,
     completionMethod,
     expectedQrPayload,
+    explainRefusal,
     focusNameField,
     getOneTimeScheduleError,
     gracePeriodSeconds,
+    isAlarmChosen,
     isEditMode,
     isFromSetup,
     isReuseMode,
@@ -1452,6 +1585,7 @@ export default function CreateAlarmScreen() {
     label,
     linkMode,
     notes,
+    notificationPermissionState,
     placeObject,
     repeatDays,
     repeatSchedule,
@@ -1465,6 +1599,7 @@ export default function CreateAlarmScreen() {
     socialMode,
     soundId,
     sourceAlarm,
+    start,
     time,
     useCaseType,
     user,
@@ -1508,11 +1643,11 @@ export default function CreateAlarmScreen() {
     />
   );
 
-  const blocked = canSaveCheckpoint && notificationPermissionState === 'denied';
+  const blocked = canSaveCheckpoint && reach === 'nothing' && !isAlarmChosen;
   if (blocked) {
-    footerButtonLabel = 'Open notification settings';
-    footerHelperCopy = 'No new reminder scheduled. Enable notifications in Settings → Apps → Checkpoint Alarm, then return to this draft.';
-  } else if (canSaveCheckpoint && notificationPermissionState === 'provisional') {
+    footerButtonLabel = 'Open Settings';
+    footerHelperCopy = 'Allow notifications in Settings, then come back to save your reminder.';
+  } else if (canSaveCheckpoint && reach === 'reminder' && notificationPermissionState === 'provisional') {
     footerHelperCopy = 'Notifications are delivered quietly. Enable alerts in Settings for sound.';
   }
 
@@ -1585,6 +1720,10 @@ export default function CreateAlarmScreen() {
           releaseScrollRef={releaseScroll}
           showStepProgress={totalSteps > 1}
           stepProgress={stepProgress}
+          alarmBlockedReason={crowding.reason}
+          alarmBlockedNote={crowding.noteText}
+          attention={attention}
+          canChooseAttention={canChooseAttention}
           checklistItems={checklistItems}
           colors={colors}
           completionMethod={completionMethod}
@@ -1602,6 +1741,7 @@ export default function CreateAlarmScreen() {
           hasLinkedProofCode={hasLinkedProofCode}
           notes={notes}
           onAddChecklistItem={handleAddChecklistItem}
+          onAttentionChange={setPickedAttention}
           onCompletionMethodChange={setCompletionMethod}
           onDismissKeyboard={dismissKeyboard}
           onExpectedCodePress={handleContinueToLinkCode}
@@ -1609,7 +1749,7 @@ export default function CreateAlarmScreen() {
           onMoveChecklistItemUp={handleMoveChecklistItemUp}
           onRemoveChecklistItem={handleRemoveChecklistItem}
           onGracePeriodChange={(nextValue) => {
-            setGracePeriodSeconds(nextValue);
+            setWindowChoice({ seconds: nextValue, raisedFrom: null });
             setErrors((currentErrors) => ({ ...currentErrors, gracePeriodSeconds: undefined }));
           }}
           onOpenAccount={() => router.push('/account')}
@@ -1645,9 +1785,11 @@ export default function CreateAlarmScreen() {
             const defaults = getCheckpointTemplateDefaults(nextUseCaseType);
             setUseCaseType(defaults.useCaseType);
             setRepeatSchedule(defaults.repeatSchedule === 'once' ? 'daily' : defaults.repeatSchedule);
-            setGracePeriodSeconds(
-              String(isFirstCheckpoint ? FIRST_RUN_GRACE_SECONDS : defaults.gracePeriodSeconds)
-            );
+            setWindowChoice({
+              seconds: String(isFirstCheckpoint ? FIRST_RUN_GRACE_SECONDS : defaults.gracePeriodSeconds),
+              raisedFrom: null,
+            });
+            setFittedAttention(null);
             // Follow the new routine's suggestion unless this checkpoint already has its own way to finish.
             if (
               !isEditMode &&
@@ -1689,7 +1831,9 @@ export default function CreateAlarmScreen() {
             },
             signedIn: Boolean(user?.id),
           }}
+          showsAlarmAccessNote={isAlarmChosen && alarmAccess === 'denied'}
           time={time}
+          windowRaisedFrom={windowChoice.raisedFrom}
         />
       ) : (
         <LinkCodeStep
@@ -1740,6 +1884,10 @@ function CreateDetailsStep({
   releaseScrollRef,
   showStepProgress,
   stepProgress,
+  alarmBlockedNote,
+  alarmBlockedReason,
+  attention,
+  canChooseAttention,
   checklistItems,
   colors,
   completionMethod,
@@ -1756,6 +1904,7 @@ function CreateDetailsStep({
   nameInputRef,
   notes,
   onAddChecklistItem,
+  onAttentionChange,
   onCompletionMethodChange,
   onDismissKeyboard,
   onExpectedCodePress,
@@ -1789,13 +1938,22 @@ function CreateDetailsStep({
   selectedTemplate,
   shareMisses,
   shareSuccesses,
+  showsAlarmAccessNote,
   socialCircles,
   socialCirclesError,
   socialMode,
   socialSessionState,
   soundId,
   time,
+  windowRaisedFrom,
 }: {
+  /** The reason, also while it slides away. */
+  alarmBlockedNote: string;
+  /** Why only a reminder is possible at this time. Empty when an alarm is too. */
+  alarmBlockedReason: string;
+  attention: CheckpointAttention;
+  /** False on phones that can’t ring. */
+  canChooseAttention: boolean;
   checklistItems: ChecklistItem[];
   colors: ReturnType<typeof getAppColors>;
   completionMethod: CompletionMethod;
@@ -1818,6 +1976,7 @@ function CreateDetailsStep({
   nameInputRef: RefObject<TextInputInstance | null>;
   notes: string;
   onAddChecklistItem: (label: string) => boolean;
+  onAttentionChange: (value: CheckpointAttention) => void;
   onCompletionMethodChange: (value: CompletionMethod) => void;
   onDismissKeyboard: () => void;
   onExpectedCodePress: () => void;
@@ -1851,6 +2010,8 @@ function CreateDetailsStep({
   selectedTemplate: ReturnType<typeof getCheckpointTemplate>;
   shareMisses: boolean;
   shareSuccesses: boolean;
+  /** An alarm was chosen, and iOS doesn't allow them. */
+  showsAlarmAccessNote: boolean;
   socialCircles: SocialCircleSummary[];
   socialCirclesError: string;
   socialMode: SocialMode;
@@ -1864,6 +2025,8 @@ function CreateDetailsStep({
   };
   soundId: NotificationSoundId | undefined;
   time: Date;
+  /** The seconds it had before choosing an alarm made it longer. */
+  windowRaisedFrom: string | null;
 }) {
   const largeText = useWindowDimensions().fontScale >= 1.3;
   const [initialName] = useState(label);
@@ -1924,6 +2087,19 @@ function CreateDetailsStep({
     }
     setIsDateCalendarVisible((isVisible) => !isVisible);
   };
+  const startNoun = canChooseAttention && attention === 'alarm' ? 'alarm' : 'reminder';
+  // Alarms use the bundled alarm tone. This one is only for reminders.
+  const showsSound = startNoun === 'reminder' || showsAlarmAccessNote;
+  const minGraceSeconds = getMinGraceSeconds(attention);
+  const raisedNote =
+    windowRaisedFrom === null
+      ? ''
+      : `Now ${formatGracePeriodLabel(minGraceSeconds)} instead of ${formatGracePeriodLabel(
+          Number.parseInt(windowRaisedFrom, 10)
+        )}, so the alarm can ring again.`;
+  const windowNote = startNoun === 'alarm' && !showsAlarmAccessNote && getRepeatRingOffsets(gracePreviewSeconds).length
+    ? 'If you leave an alarm on screen, the next one may be silent. Tap Stop to allow another ring.'
+    : raisedNote;
   // The routine's suggested way to finish comes first.
   const completionOptions: CompletionMethod[] =
     selectedTemplate.defaultCompletionMethod === 'scan' ? ['scan', 'confirm'] : ['confirm', 'scan'];
@@ -2086,6 +2262,22 @@ function CreateDetailsStep({
         )}
       </View>
 
+      {canChooseAttention ? (
+        <View>
+          <AttentionPicker alarmBlockedReason={alarmBlockedReason} onChange={onAttentionChange} value={attention} />
+          <DisclosureContent expanded={alarmBlockedReason !== ''}>
+            <View style={styles.attentionNote}>
+              <AlarmCrowdedNote text={alarmBlockedNote} />
+            </View>
+          </DisclosureContent>
+          <DisclosureContent expanded={showsAlarmAccessNote}>
+            <View style={styles.attentionNote}>
+              <AlarmAccessNote />
+            </View>
+          </DisclosureContent>
+        </View>
+      ) : null}
+
       <View style={[styles.fieldList, { borderTopColor: colors.line }]}>
         {isForCircle ? accountabilityRow : null}
         <CreateFieldRow
@@ -2196,15 +2388,16 @@ function CreateDetailsStep({
         <CreateFieldRow
           description={
             completionMethod === 'scan'
-              ? 'How long you have to reach the code after the reminder'
-              : 'How long you have to check in after the reminder'
+              ? `How long you have to reach the code after the ${startNoun}`
+              : `How long you have to check in after the ${startNoun}`
           }
           expanded={expandedField === 'window'}
+          note={windowNote}
           onPress={() => onFieldToggle('window')}
           title="Time to check in"
           value={formatGracePeriodLabel(gracePreviewSeconds || 0)}>
           <View style={styles.optionGrid}>
-            {GRACE_PRESET_OPTIONS.map((option) => (
+            {GRACE_PRESET_OPTIONS.filter((option) => option.value >= minGraceSeconds).map((option) => (
               <OptionChip
                 key={option.value}
                 onPress={() => onGracePeriodChange(String(option.value))}
@@ -2215,7 +2408,7 @@ function CreateDetailsStep({
           </View>
           <AppInput
             error={errors.gracePeriodSeconds}
-            helper="Minimum 15 seconds"
+            helper={attention === 'alarm' ? 'Minimum 300 seconds (5 min)' : 'Minimum 15 seconds'}
             keyboardType="number-pad"
             label="Custom seconds"
             onChangeText={onGracePeriodChange}
@@ -2315,7 +2508,7 @@ function CreateDetailsStep({
           setShowMoreOptions((currentValue) => !currentValue);
         }}
         subtitle={
-          guidedFirstRun || isForCircle ? 'Category, sound, location, and notes' : 'Category, sound, sharing, location, and notes'
+          `Category, ${showsSound ? 'sound, ' : ''}${guidedFirstRun || isForCircle ? '' : 'sharing, '}location, and notes`
         }>
         <View>
           <CreateFieldRow
@@ -2336,14 +2529,16 @@ function CreateDetailsStep({
             </View>
           </CreateFieldRow>
 
-          <CreateFieldRow
-            description="Just for this checkpoint"
-            expanded={expandedField === 'sound'}
-            onPress={() => onFieldToggle('sound')}
-            title="Sound"
-            value={soundId ? getNotificationSoundOption(soundId).label : 'Same as the rest'}>
-            <SoundscapePicker inheritFrom={globalSoundId} onChange={onSoundChange} value={soundId} />
-          </CreateFieldRow>
+          {showsSound ? (
+            <CreateFieldRow
+              description="Just for this checkpoint"
+              expanded={expandedField === 'sound'}
+              onPress={() => onFieldToggle('sound')}
+              title="Sound"
+              value={soundId ? getNotificationSoundOption(soundId).label : 'Same as the rest'}>
+              <SoundscapePicker inheritFrom={globalSoundId} onChange={onSoundChange} value={soundId} />
+            </CreateFieldRow>
+          ) : null}
 
           {!guidedFirstRun && !isForCircle ? accountabilityRow : null}
 
@@ -2690,10 +2885,10 @@ function LinkCodeStep({
               <View style={styles.testScanCopy}>
                 <Text style={[styles.testScanTitle, { color: colors.text }]}>Walk to your code</Text>
                 <Text style={[styles.testScanDescription, { color: colors.textSoft }]}>
-                  {walking ? 'Start where you’ll get the reminder. Walk to the code and scan it there.'
+                  {walking ? 'Start where you’ll be when it goes off. Walk to the code and scan it there.'
                     : proofCodeVerifiedAt ? 'This code matched on this device.'
                     : isMade ? 'Print your sticker and place it where the routine happens.'
-                    : 'Try reaching the linked code before the first reminder.'}
+                    : 'Try reaching the linked code before the first run.'}
                 </Text>
               </View>
               <StatusPill label={proofCodeVerifiedAt ? 'Matched' : 'Untested'} tone={proofCodeVerifiedAt ? 'success' : 'default'} />
@@ -2936,7 +3131,7 @@ function ChecklistEditor({
   return (
     <View style={styles.checklistEditor}>
       <Text style={[TextPresets.body, styles.smallBody, { color: colors.textSoft }]}>
-        When the reminder goes off, you tick each item separately before you can finish.
+        When it’s time, you tick each item separately before you can finish.
       </Text>
 
       {items.length > 0 ? (
@@ -3028,6 +3223,7 @@ function CreateFieldRow({
   children,
   description,
   expanded,
+  note = '',
   onPress,
   title,
   value,
@@ -3035,6 +3231,8 @@ function CreateFieldRow({
   children?: React.ReactNode;
   description: string;
   expanded: boolean;
+  /** Something the form changed by itself. Shows with the row open or closed. */
+  note?: string;
   onPress: () => void;
   title: string;
   value: string;
@@ -3045,6 +3243,14 @@ function CreateFieldRow({
   const hasEditor = Boolean(children);
   const row = useRef<ViewInstance>(null);
   const progress = useDisclosureProgress(expanded);
+  // Keeps its words while it slides away.
+  const [lastNote, setLastNote] = useState(note);
+  if (note && note !== lastNote) setLastNote(note);
+
+  useEffect(() => {
+    if (note) AccessibilityInfo.announceForAccessibility(`${title}. ${note}`);
+  }, [note, title]);
+
   // The header never changes size. The description opens with the editor and slides up into the
   // space under the title, and the value fades where it stands.
   const headerOverlap = largeText ? 0 : (FIELD_HEADER_HEIGHT - styles.fieldTitle.lineHeight * fontScale) / 2 - 2;
@@ -3092,8 +3298,11 @@ function CreateFieldRow({
           <Ionicons color={colors.muted} name="chevron-forward" size={18} />
         )}
       </Pressable>
+      <DisclosureContent expanded={Boolean(note)} headerOverlap={headerOverlap}>
+        <Text style={[styles.fieldDescription, styles.fieldEditorDescription, styles.fieldNote, { color: colors.textSoft }]}>{lastNote}</Text>
+      </DisclosureContent>
       {hasEditor ? (
-        <DisclosureContent expanded={expanded} headerOverlap={headerOverlap} revealRef={row}>
+        <DisclosureContent expanded={expanded} headerOverlap={note ? 0 : headerOverlap} revealRef={row}>
           <Text style={[styles.fieldDescription, styles.fieldEditorDescription, { color: colors.textSoft }]}>
             {description}
           </Text>
@@ -3599,6 +3808,10 @@ const styles = StyleSheet.create({
     fontSize: 15,
     lineHeight: 20,
   },
+  fieldNote: {
+    fontWeight: '500',
+    paddingBottom: Spacing.md,
+  },
   fieldValue: {
     ...TabularType,
     flexShrink: 1,
@@ -3611,6 +3824,9 @@ const styles = StyleSheet.create({
     flex: 1,
     maxWidth: '100%',
     textAlign: 'left',
+  },
+  attentionNote: {
+    paddingTop: Spacing.sm,
   },
   editorBlock: {
     gap: Spacing.md,

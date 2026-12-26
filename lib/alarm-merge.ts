@@ -32,9 +32,10 @@ function getAlarmSemanticKey(alarm: AlarmDefinition) {
   ].join('::');
 }
 
+/** An older app version drops `attention`. A copy without it must not turn an alarm into a reminder. */
 function mergeAlarmDefinition(existing: AlarmDefinition, incoming: AlarmDefinition) {
   if (getAlarmUpdatedTimestamp(incoming) <= getAlarmUpdatedTimestamp(existing)) {
-    return existing;
+    return incoming.attention && !existing.attention ? { ...existing, attention: incoming.attention } : existing;
   }
 
   return {
@@ -42,6 +43,7 @@ function mergeAlarmDefinition(existing: AlarmDefinition, incoming: AlarmDefiniti
     id: existing.id,
     clientId: existing.clientId ?? incoming.clientId ?? incoming.id,
     createdAt: existing.createdAt,
+    attention: incoming.attention ?? existing.attention,
   };
 }
 

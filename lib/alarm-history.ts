@@ -36,3 +36,19 @@ export function wasClearedEarly(entry: Pick<SuccessHistoryEntry, 'scheduledFor' 
 export function getCountedMisses(failureHistory: FailureHistoryEntry[]) {
   return failureHistory.filter((entry) => !entry.gracedAt);
 }
+
+function formatStopTime(emergencyStoppedAt: string) {
+  return new Date(emergencyStoppedAt).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+}
+
+/** The short wording for a miss the person ended themselves, such as "Alarm stopped, 07:03". */
+export function formatEmergencyStop(entry: Pick<FailureHistoryEntry, 'emergencyStoppedAt'>) {
+  return entry.emergencyStoppedAt ? `Alarm stopped, ${formatStopTime(entry.emergencyStoppedAt)}` : null;
+}
+
+/** The same as a sentence. Null for every other miss. */
+export function describeEmergencyStop(entry: Pick<FailureHistoryEntry, 'emergencyStoppedAt'>) {
+  return entry.emergencyStoppedAt
+    ? `You stopped the alarm at ${formatStopTime(entry.emergencyStoppedAt)} without checking in.`
+    : null;
+}

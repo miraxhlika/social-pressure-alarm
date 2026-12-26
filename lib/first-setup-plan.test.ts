@@ -12,6 +12,7 @@ import {
   readPrefillTime,
   resolveFirstSetup,
   toggleDay,
+  type FirstSetupDraft,
   withUpcomingRun,
 } from './first-setup-plan.ts';
 
@@ -30,7 +31,7 @@ const NOON = december(18, 12);
 const EVERY_DAY = [0, 1, 2, 3, 4, 5, 6];
 const WORK_DAYS = [1, 2, 3, 4, 5];
 
-function build(draft: Partial<typeof EMPTY_FIRST_SETUP>, now = NOON) {
+function build(draft: Partial<FirstSetupDraft>, now = NOON) {
   return buildFirstAlarm(resolveFirstSetup({ ...EMPTY_FIRST_SETUP, ...draft }, now), { id: 'first', now });
 }
 
@@ -127,7 +128,7 @@ Deno.test('steps saved by older versions still open', () => {
 
 Deno.test('the full form gets every choice', () => {
   const params = getFullFormParams(
-    { name: ' Vitamins ', useCaseType: 'custom', time: { hour: 7, minute: 30 }, days: [5, 1, 3] },
+    { name: ' Vitamins ', useCaseType: 'custom', time: { hour: 7, minute: 30 }, days: [5, 1, 3], attention: null },
     NOON
   );
   assertEquals(params, {
@@ -141,6 +142,27 @@ Deno.test('the full form gets every choice', () => {
   assertEquals(readPrefillRepeatDays(params.prefillRepeatDays), [1, 3, 5]);
   assertEquals(getFullFormParams({ ...EMPTY_FIRST_SETUP, useCaseType: 'custom' }, NOON).prefillLabel, '');
   assertEquals(getFullFormParams(EMPTY_FIRST_SETUP, NOON).prefillLabel, 'Wake up');
+});
+
+Deno.test('waking up starts as an alarm, and studying as a reminder', () => {
+  const attentionOf = (draft: Partial<FirstSetupDraft>, canChooseAttention = true) =>
+    resolveFirstSetup({ ...EMPTY_FIRST_SETUP, ...draft }, NOON, { canChooseAttention }).attention;
+
+  assertEquals([attentionOf({}), attentionOf({ useCaseType: 'study_start' })], ['alarm', 'reminder']);
+  // Picked by hand, so another routine doesn't change it.
+  assertEquals(attentionOf({ attention: 'alarm', useCaseType: 'study_start' }), 'alarm');
+  assertEquals(attentionOf({ attention: 'reminder' }), 'reminder');
+  // Nobody was asked on this phone.
+  assertEquals(attentionOf({}, false), undefined);
+});
+
+Deno.test('the choice is saved, and only a picked one is passed to the full form', () => {
+  const setup = resolveFirstSetup(EMPTY_FIRST_SETUP, NOON, { canChooseAttention: true });
+  assertEquals(buildFirstAlarm(setup, { id: 'first', now: NOON }).attention, 'alarm');
+  assertEquals(build({}).attention, undefined);
+
+  assertEquals(getFullFormParams(EMPTY_FIRST_SETUP, NOON).prefillAttention, undefined);
+  assertEquals(getFullFormParams({ ...EMPTY_FIRST_SETUP, attention: 'reminder' }, NOON).prefillAttention, 'reminder');
 });
 
 Deno.test('a broken link can’t set a time or days', () => {

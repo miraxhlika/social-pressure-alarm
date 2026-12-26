@@ -13,6 +13,7 @@ import Animated, {
 } from 'react-native-reanimated';
 import { scheduleOnRN } from 'react-native-worklets';
 
+import { AlarmMark } from '@/components/alarm-mark';
 import { AppButton } from '@/components/ui/app-button';
 import { ClockText } from '@/components/ui/clock-text';
 import { StatusPill } from '@/components/ui/status-pill';
@@ -25,6 +26,7 @@ import {
   formatScheduledFor,
   getAlarmPhase,
 } from '@/lib/alarms';
+import type { ShownAttention } from '@/lib/attention-choice-plan';
 import { formatGracePeriodLabel, getEnteredPlace } from '@/lib/checkpoint-templates';
 import { haptics } from '@/lib/haptics';
 import { getCheckpointSocialLabel, isCheckpointShared } from '@/lib/social/settings';
@@ -35,6 +37,9 @@ type SwipeSide = 'right' | 'left' | null;
 
 type AlarmCardProps = {
   alarm: Alarm;
+  /** Passed in, so the row follows a change of alarm access in Settings. */
+  attention: ShownAttention;
+  notificationsEnabled: boolean;
   circleName?: string;
   isSwipeOpen?: boolean;
   justSaved?: boolean;
@@ -119,6 +124,8 @@ function getMethodLabel(alarm: Alarm, place: string | undefined) {
 
 function AlarmCardComponent({
   alarm,
+  attention,
+  notificationsEnabled,
   circleName,
   isSwipeOpen,
   justSaved,
@@ -373,7 +380,13 @@ function AlarmCardComponent({
     : alarm.isActive
       ? `Next ${formatScheduledFor(alarm.scheduledFor)}`
       : 'Not scheduled';
+  const noAlert = alarm.isActive && attention !== 'alarm' && (!notificationsEnabled || attention === 'not-set');
+  const attentionCopy = noAlert
+    ? 'No alert set'
+    : attention === 'alarm' ? 'Alarm' : attention === 'reminder' ? null : 'Reminder for now';
   const setupCopy = [
+    // A ringing one has its mark next to the days.
+    attention === 'alarm' ? null : attentionCopy,
     getMethodLabel(alarm, place),
     formatGracePeriodLabel(alarm.gracePeriodSeconds),
     sharesToCircle ? accountabilityLabel : null,
@@ -401,7 +414,16 @@ function AlarmCardComponent({
             { name: 'delete', label: `Delete ${alarm.label}` },
           ]}
           accessibilityHint="Opens schedule, proof, and result details."
-          accessibilityLabel={`${alarm.label}, ${formatAlarmRuntimeTime(alarm)}, ${formatRepeatSchedule(alarm)}, ${statusLabel}, ${nextRunCopy}`}
+          accessibilityLabel={[
+            alarm.label,
+            formatAlarmRuntimeTime(alarm),
+            formatRepeatSchedule(alarm),
+            attentionCopy,
+            statusLabel,
+            nextRunCopy,
+          ]
+            .filter(Boolean)
+            .join(', ')}
           accessibilityRole="button"
           onAccessibilityAction={handleAccessibilityAction}
           onPress={handleDetailsPress}
@@ -419,14 +441,22 @@ function AlarmCardComponent({
               weight="light">
               {formatAlarmRuntimeTime(alarm)}
             </ClockText>
-            <Text numberOfLines={largeText ? undefined : 1} style={[styles.repeatText, { color: colors.textSoft }]}>
+            <Text numberOfLines={largeText || attention === 'alarm' ? undefined : 1} style={[styles.repeatText, { color: colors.textSoft }]}>
               {formatRepeatSchedule(alarm)}
+              {attention === 'alarm' ? (
+                <>
+                  {'\u00A0 '}
+                  <AlarmMark color={colors.textSoft} />
+                </>
+              ) : null}
             </Text>
           </View>
           <Text numberOfLines={largeText ? undefined : 2} style={[styles.label, { color: colors.text }]}>
             {alarm.label}
           </Text>
-          <Text numberOfLines={largeText ? undefined : 1} style={[styles.metaText, { color: colors.textSoft }]}>
+          <Text
+            numberOfLines={largeText ? undefined : 2}
+            style={[styles.metaText, { color: noAlert ? colors.danger : colors.textSoft }]}>
             {setupCopy}
           </Text>
           {phase === 'scheduled' ? (

@@ -1,5 +1,5 @@
 import { MAX_CHECKPOINT_NAME_LENGTH } from '../types/alarm';
-import type { Alarm, RepeatWeekday, UseCaseType } from '../types/alarm';
+import type { Alarm, CheckpointAttention, RepeatWeekday, UseCaseType } from '../types/alarm';
 import {
   ALL_WEEKDAYS,
   WORK_WEEKDAYS,
@@ -11,6 +11,7 @@ import {
   normalizeRepeatDays,
 } from './alarm-schedule';
 import type { SetupStep } from './analytics-plan';
+import { getDefaultAttention } from './attention-plan';
 import { FIRST_RUN_GRACE_SECONDS, getCheckpointTemplate } from './checkpoint-templates';
 
 /**
@@ -69,6 +70,7 @@ export type FirstSetupDraft = {
   name: string;
   time: ClockTime | null;
   days: RepeatWeekday[] | null;
+  attention: CheckpointAttention | null;
 };
 
 export type FirstSetup = {
@@ -76,9 +78,17 @@ export type FirstSetup = {
   label: string;
   time: ClockTime;
   days: RepeatWeekday[];
+  /** Left out on phones that can’t ring, so nothing starts ringing there after an update. */
+  attention?: CheckpointAttention;
 };
 
-export const EMPTY_FIRST_SETUP: FirstSetupDraft = { useCaseType: 'wake_up', name: '', time: null, days: null };
+export const EMPTY_FIRST_SETUP: FirstSetupDraft = {
+  useCaseType: 'wake_up',
+  name: '',
+  time: null,
+  days: null,
+  attention: null,
+};
 
 const UNNAMED_CHECKPOINT = 'My checkpoint';
 
@@ -103,7 +113,11 @@ function cleanName(name: string) {
   return name.trim().slice(0, MAX_CHECKPOINT_NAME_LENGTH).trim();
 }
 
-export function resolveFirstSetup(draft: FirstSetupDraft, now = new Date()): FirstSetup {
+export function resolveFirstSetup(
+  draft: FirstSetupDraft,
+  now = new Date(),
+  { canChooseAttention = false }: { canChooseAttention?: boolean } = {}
+): FirstSetup {
   const template = getCheckpointTemplate(draft.useCaseType);
   const suggestedDays = template.repeatSchedule === 'weekdays' ? WORK_WEEKDAYS : ALL_WEEKDAYS;
 
@@ -112,6 +126,7 @@ export function resolveFirstSetup(draft: FirstSetupDraft, now = new Date()): Fir
     label: draft.useCaseType === 'custom' ? cleanName(draft.name) || UNNAMED_CHECKPOINT : template.defaultLabel,
     time: draft.time ?? getRoutineStartTime(draft.useCaseType, now),
     days: draft.days ?? [...suggestedDays],
+    ...(canChooseAttention ? { attention: draft.attention ?? getDefaultAttention(draft.useCaseType) } : {}),
   };
 }
 
@@ -152,6 +167,7 @@ export function buildFirstAlarm(setup: FirstSetup, { id, now = new Date() }: { i
     timezone: getDeviceTimezone(),
     scheduleRevision: 1,
     gracePeriodSeconds: FIRST_RUN_GRACE_SECONDS,
+    attention: setup.attention,
     isActive: true,
     createdAt: now.toISOString(),
     scheduledFor: getFirstReminder(setup, now).toISOString(),
@@ -187,6 +203,8 @@ export function getFullFormParams(draft: FirstSetupDraft, now = new Date()) {
     prefillRepeatDays: normalizeRepeatDays(setup.days).join(','),
     prefillTime: `${twoDigits(setup.time.hour)}:${twoDigits(setup.time.minute)}`,
     prefillUseCaseType: setup.useCaseType,
+    // Left out until someone picks one, so the form keeps following the category too.
+    ...(draft.attention ? { prefillAttention: draft.attention } : {}),
   };
 }
 

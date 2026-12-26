@@ -75,3 +75,19 @@ Deno.test('a replaced duplicate keeps its history on the checkpoint that remains
   assertEquals(getIds(merged.alarms), ['kept']);
   assertEquals(merged.alarmIdMap.get('duplicate'), 'kept');
 });
+
+Deno.test('a newer copy without a choice keeps the choice between alarm and reminder', () => {
+  const newer = { updatedAt: '2026-12-02T00:00:00.000Z' };
+  const merge = (local: Partial<AlarmDefinition>) =>
+    mergeAlarmDefinitions([createAlarm('wake', { attention: 'alarm' })], [createAlarm('wake', local)], []).alarms[0]
+      .attention;
+
+  assertEquals(merge(newer), 'alarm');
+  assertEquals(merge({ ...newer, attention: 'reminder' }), 'reminder');
+  assertEquals(merge({ attention: 'reminder' }), 'alarm');
+
+  const sent = mergeAlarmDefinitions([createAlarm('wake', newer)], [createAlarm('wake', { attention: 'alarm' })], []);
+  assertEquals([sent.alarms[0].attention, [...sent.dirtyAlarmIds]], ['alarm', ['wake']]);
+  // Nothing to send when both agree.
+  assertEquals([...mergeAlarmDefinitions([createAlarm('wake')], [createAlarm('wake')], []).dirtyAlarmIds], []);
+});

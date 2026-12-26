@@ -214,6 +214,12 @@ function AppNavigation() {
               }}
             />
             <Stack.Screen
+              name="test-alarm"
+              options={{
+                animation: reduceMotion ? 'none' : 'slide_from_right',
+              }}
+            />
+            <Stack.Screen
               name="sync"
               options={{
                 animation: reduceMotion ? 'none' : 'slide_from_right',

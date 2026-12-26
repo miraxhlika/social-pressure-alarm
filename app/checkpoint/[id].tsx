@@ -3,6 +3,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Platform, Pressable, StyleSheet, Text, View, type ViewInstance } from 'react-native';
 import { useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router';
 
+import { allowReminders, useAllowAlarms } from '@/components/reach-warning';
 import { AppScreen } from '@/components/ui/app-screen';
 import { AppButton } from '@/components/ui/app-button';
 import { ClockText } from '@/components/ui/clock-text';
@@ -16,13 +17,16 @@ import { Plot } from '@/components/ui/plot';
 import { ReadingRow } from '@/components/ui/reading-row';
 import { StatusPill } from '@/components/ui/status-pill';
 import { Radius, Spacing, TabularType, TextPresets, getAppColors, Gutter } from '@/constants/theme';
+import { useAlarmAttention } from '@/hooks/use-alarm-attention';
 import { useColorScheme } from '@/hooks/use-color-scheme';
+import { useReturnToApp } from '@/hooks/use-return-to-app';
 import {
   ALARM_RUNTIME_CACHE_MAX_AGE_MS,
   createNextAlarmDateForSchedule,
   deleteAlarm,
   formatAlarmRuntimeTime,
   formatRepeatSchedule,
+  formatScheduledFor,
   getAlarmPhase,
   getCachedHydratedAlarmStoreForScope,
   hydrateAlarmRuntimeForCurrentUser,
@@ -37,13 +41,21 @@ import {
 } from '@/lib/alarm-history';
 import { getProofCodeType } from '@/lib/checkpoint-completion';
 import { getCheckpointStreaks } from '@/lib/checkpoint-streak';
+import {
+  describeFallback,
+  getNextFallback,
+  getRingingCheckpoints,
+  type ShownAttention,
+} from '@/lib/attention-choice-plan';
 import { formatGracePeriodLabel, getUseCaseLabel } from '@/lib/checkpoint-templates';
 import { endDayOff, pauseUntil, readNextSkipDate, skipNextRun } from '@/lib/day-off';
 import { getRepeatRule } from '@/lib/alarm-schedule';
 import { DayOff, getDayOff, MAX_PAUSE_DAYS, planPauseUntil, planSkipNextRun } from '@/lib/day-off-plan';
 import { canCheckInEarly } from '@/lib/early-check-in';
 import { haptics } from '@/lib/haptics';
+import { getNotificationPermissionState, isNotificationPermissionEnabled } from '@/lib/notifications';
 import { getProgressSummary, ProgressSummary } from '@/lib/progress';
+import { findCrowdingAlarm } from '@/lib/ring-spacing-plan';
 import { getCheckpointSocialDescription } from '@/lib/social/settings';
 import { GUEST_STORAGE_SCOPE } from '@/lib/storage';
 import { useAppDialog } from '@/providers/app-dialog-provider';
@@ -53,6 +65,8 @@ import { useGoBack } from '@/hooks/use-go-back';
 
 type CheckpointDetailsState = {
   alarm: Alarm | null;
+  /** All of them, to name the one in the way of an alarm. */
+  alarms: Alarm[];
   dayOff: DayOff | null;
   progressSummary: ProgressSummary | null;
   successes: SuccessHistoryEntry[];
@@ -64,6 +78,7 @@ type CheckpointDetailsState = {
 function createEmptyCheckpointDetailsState(): CheckpointDetailsState {
   return {
     alarm: null,
+    alarms: [],
     dayOff: null,
     progressSummary: null,
     successes: [],
@@ -82,6 +97,7 @@ function getCheckpointDetailsState(store: AlarmStore, checkpointId: string): Che
 
   return {
     alarm,
+    alarms: store.alarms,
     dayOff: alarm ? getDayOff(alarm, store) : null,
     progressSummary: getProgressSummary(store),
     successes: store.successHistory.filter((entry) => entry.alarmId === checkpointId),
@@ -227,6 +243,7 @@ export default function CheckpointDetailsScreen() {
     initialDetailsState ?? createEmptyCheckpointDetailsState
   );
 
+  const [notificationsOn, setNotificationsOn] = useState<boolean | null>(null);
   const [nextSkipDate, setNextSkipDate] = useState<Date | null>(null);
   const pauseButton = useRef<ViewInstance>(null);
   const [isPauseSheetVisible, setIsPauseSheetVisible] = useState(false);
@@ -274,14 +291,16 @@ export default function CheckpointDetailsScreen() {
     }
 
     try {
-      const [store, skipDate] = await Promise.all([
+      const [store, skipDate, notifications] = await Promise.all([
         hydrateAlarmRuntimeForCurrentUser({ maxAgeMs: ALARM_RUNTIME_CACHE_MAX_AGE_MS }),
         readNextSkipDate(checkpointId),
+        getNotificationPermissionState().then(isNotificationPermissionEnabled).catch(() => null),
       ]);
 
       if (loadDetailsRequestRef.current === requestId) {
         setLoadError('');
         setNextSkipDate(skipDate);
+        setNotificationsOn(notifications);
         setState(getCheckpointDetailsState(store, checkpointId));
       }
     } catch (error) {
@@ -303,6 +322,28 @@ export default function CheckpointDetailsScreen() {
   );
 
   const alarm = state.alarm;
+  // Setting the rings needs the checkpoints read again, not only shown again.
+  const refreshRings = useCallback(() => {
+    void hydrateAlarmRuntimeForCurrentUser()
+      .then(() => loadDetails())
+      .catch(() => null);
+  }, [loadDetails]);
+  const { allowAlarms, canAsk } = useAllowAlarms(refreshRings);
+  // Alarms may have been allowed in Settings.
+  useReturnToApp(refreshRings);
+  const { access, canChoose, getShown } = useAlarmAttention();
+  const attention = alarm ? getShown(alarm) : 'reminder';
+  const crowdingAlarm =
+    alarm && (attention === 'fell-back' || attention === 'not-set')
+      ? findCrowdingAlarm(alarm, getRingingCheckpoints(state.alarms, access))
+      : null;
+  const fallback = alarm?.isActive && attention === 'alarm' && notificationsOn !== null
+    ? getNextFallback(alarm.notificationRegistrations, notificationsOn, now)
+    : null;
+  const remindersOff = Boolean(alarm?.isActive && notificationsOn === false);
+  const noun = fallback || attention === 'not-set' || (remindersOff && attention !== 'alarm')
+    ? 'alert'
+    : attention === 'alarm' ? 'alarm' : 'reminder';
   const phase = useMemo(() => getPhaseCopy(alarm), [alarm]);
   const proofCodeType = alarm ? getProofCodeType(alarm) : 'qr';
   const proofCodeLabel = proofCodeType === 'barcode' ? 'Barcode' : 'QR Code';
@@ -382,7 +423,7 @@ export default function CheckpointDetailsScreen() {
     if (!plan) return;
     const shouldSkip = await confirm({
       confirmLabel: 'Skip this run',
-      description: `No reminder on ${formatRunDay(new Date(alarm.scheduledFor))} at ${formatAlarmRuntimeTime(alarm)}, and it won’t count as missed. Next reminder ${formatRunDay(plan.resumesAt)} at ${formatAlarmRuntimeTime(alarm)}.`,
+      description: `No ${noun} on ${formatRunDay(new Date(alarm.scheduledFor))} at ${formatAlarmRuntimeTime(alarm)}, and it won’t count as missed. Next ${noun} ${formatRunDay(plan.resumesAt)} at ${formatAlarmRuntimeTime(alarm)}.`,
       icon: 'cafe-outline',
       title: 'Take the next run off?',
     });
@@ -390,21 +431,21 @@ export default function CheckpointDetailsScreen() {
     if (shouldSkip) {
       await changeDayOff(() => skipNextRun(alarm.id));
     }
-  }, [alarm, alert, changeDayOff, confirm, nextSkipDate]);
+  }, [alarm, alert, changeDayOff, confirm, nextSkipDate, noun]);
 
   const confirmPauseDate = useCallback(async (day: Date) => {
     if (!alarm) return;
     const plan = planPauseUntil(alarm, day);
     if (!plan) {
-      await alert({ title: 'Choose a later date', description: 'Choose a day after the next scheduled reminder.' });
+      await alert({ title: 'Choose a later date', description: 'Choose a day after the next run.' });
       return;
     }
     if (await confirm({
-      title: 'Pause reminders?',
-      description: `Skip ${plan.skippedCount} ${plan.skippedCount === 1 ? 'run' : 'runs'}. Next reminder ${formatRunDay(plan.resumesAt)} at ${formatAlarmRuntimeTime(alarm)}.`,
+      title: `Pause ${noun}s?`,
+      description: `Skip ${plan.skippedCount} ${plan.skippedCount === 1 ? 'run' : 'runs'}. Next ${noun} ${formatRunDay(plan.resumesAt)} at ${formatAlarmRuntimeTime(alarm)}.`,
       confirmLabel: 'Pause',
     })) await changeDayOff(() => pauseUntil(alarm.id, day));
-  }, [alarm, alert, changeDayOff, confirm]);
+  }, [alarm, alert, changeDayOff, confirm, noun]);
 
   const handlePauseUntil = useCallback(() => {
     if (!alarm) {
@@ -437,7 +478,7 @@ export default function CheckpointDetailsScreen() {
 
     const shouldPause = await confirm({
       confirmLabel: 'Pause checkpoint',
-      description: `${alarm.label} will stay saved with its history, but future notifications will stop.`,
+      description: `${alarm.label} will stay saved with its history, but future ${noun}s will stop.`,
       icon: 'pause-outline',
       title: 'Pause checkpoint?',
       tone: 'warning',
@@ -457,7 +498,7 @@ export default function CheckpointDetailsScreen() {
     });
     haptics.success();
     await loadDetails();
-  }, [alarm, confirm, loadDetails]);
+  }, [alarm, confirm, loadDetails, noun]);
 
   const handleDelete = useCallback(async () => {
     if (!alarm) {
@@ -520,7 +561,7 @@ export default function CheckpointDetailsScreen() {
       await loadDetails();
     } catch (error) {
       await alert({
-        description: error instanceof Error ? error.message : 'The reminder could not be scheduled right now.',
+        description: error instanceof Error ? error.message : 'It could not be scheduled right now.',
         icon: 'cloud-offline-outline',
         title: 'Couldn’t reschedule',
         tone: 'warning',
@@ -672,7 +713,7 @@ export default function CheckpointDetailsScreen() {
           {alarm.isActive ? (
             <DetailActionRow
               accessibilityHint="Stops scheduled runs until resumed"
-              description="No reminders until you resume it yourself."
+              description={`No ${noun}s until you resume it yourself.`}
               label="Pause checkpoint"
               onPress={handlePause}
             />
@@ -684,6 +725,20 @@ export default function CheckpointDetailsScreen() {
       <View style={styles.section}>
         <Text style={[styles.sectionTitle, { color: colors.text }]}>Setup</Text>
         <View>
+          {canChoose ? (
+            <AttentionRow
+              attention={attention}
+              canAsk={canAsk}
+              crowding={
+                crowdingAlarm ? { label: crowdingAlarm.label, time: formatAlarmRuntimeTime(crowdingAlarm) } : null
+              }
+              fallback={fallback}
+              remindersOff={remindersOff}
+              onAllow={() => void allowAlarms()}
+              onAllowReminders={() => void allowReminders(refreshRings)}
+              onChangeTime={() => handleEdit('time')}
+            />
+          ) : null}
           <SetupRow
             label="Finish by"
             value={
@@ -725,7 +780,7 @@ export default function CheckpointDetailsScreen() {
             />
             <ReadingRow helper={`Best ${state.longestStreak}`} label="Streak" value={`${state.currentStreak}`} />
             {averageClearSeconds !== null ? (
-              <ReadingRow helper="From reminder to check-in" label="Average time" value={`${averageClearSeconds}s`} />
+              <ReadingRow helper={`From ${noun} to check-in`} label="Average time" value={`${averageClearSeconds}s`} />
             ) : null}
           </View>
         )}
@@ -754,8 +809,8 @@ export default function CheckpointDetailsScreen() {
           description={(day) => {
             const plan = planPauseUntil(alarm, day);
             return plan
-              ? `Skip ${plan.skippedCount} ${plan.skippedCount === 1 ? 'run' : 'runs'}. Next reminder ${formatRunDay(plan.resumesAt)} at ${formatAlarmRuntimeTime(alarm)}.`
-              : 'Choose a day after the next reminder.';
+              ? `Skip ${plan.skippedCount} ${plan.skippedCount === 1 ? 'run' : 'runs'}. Next ${noun} ${formatRunDay(plan.resumesAt)} at ${formatAlarmRuntimeTime(alarm)}.`
+              : 'Choose a day after the next run.';
           }}
           maximumDate={new Date(getFirstResumeDay(alarm).getTime() + MAX_PAUSE_DAYS * 24 * 60 * 60 * 1000)}
           minimumDate={getFirstResumeDay(alarm)}
@@ -803,6 +858,78 @@ function SetupRow({ label, value }: { label: string; value: string }) {
     <View accessible style={[styles.row, { borderTopColor: colors.line }]}>
       <Text style={[styles.rowDescription, { color: colors.textSoft }]}>{label}</Text>
       <Text style={[styles.rowLabel, { color: colors.text }]}>{value}</Text>
+    </View>
+  );
+}
+
+function AttentionRow({
+  attention,
+  canAsk,
+  crowding,
+  fallback,
+  remindersOff,
+  onAllow,
+  onAllowReminders,
+  onChangeTime,
+}: {
+  attention: ShownAttention;
+  fallback: ReturnType<typeof getNextFallback>;
+  remindersOff: boolean;
+  onAllowReminders: () => void;
+  onChangeTime: () => void;
+  /** iOS hasn't asked about alarms yet, so there is no need for Settings. */
+  canAsk: boolean;
+  /** The alarm that keeps this one from ringing. */
+  crowding: { label: string; time: string } | null;
+  onAllow: () => void;
+}) {
+  const colors = getAppColors(useColorScheme());
+
+  const value = attention === 'alarm' ? 'An alarm, even on silent' : 'A reminder';
+  if (!fallback && (attention === 'alarm' || (attention === 'reminder' && !remindersOff))) {
+    return <SetupRow label="Gets your attention with" value={value} />;
+  }
+
+  const noAlert = fallback ? !fallback.hasReminder : remindersOff || attention === 'not-set';
+  const description = () => {
+    if (fallback) {
+      const when = formatScheduledFor(fallback.date);
+      return fallback.hasReminder ? `Reminder only on ${when}.` : `No alarm or reminder is set for ${when}.`;
+    }
+    if (attention === 'needs-access') {
+      return remindersOff
+        ? 'Alarms and notifications are both off.'
+        : `You chose an alarm, but alarms aren’t allowed on this phone${canAsk ? ' yet' : ''}.`;
+    }
+    if (attention === 'reminder') return 'Notifications are off.';
+    if (attention === 'fell-back' || attention === 'not-set') {
+      return describeFallback(remindersOff ? 'not-set' : attention, crowding);
+    }
+  };
+  const allowAlarm = attention === 'needs-access';
+  const label = allowAlarm
+    ? canAsk ? 'Allow alarms' : 'Open Settings'
+    : remindersOff ? 'Allow notifications' : 'Change time';
+
+  return (
+    <View style={[styles.row, { borderTopColor: colors.line }]}>
+      <View accessible>
+        <Text style={[styles.rowDescription, { color: colors.textSoft }]}>Gets your attention with</Text>
+        <Text style={[styles.rowLabel, { color: colors.text }]}>
+          {fallback ? value : noAlert ? 'No alert set' : 'A reminder for now'}
+        </Text>
+        <Text style={[styles.rowDescription, { color: noAlert ? colors.danger : colors.warning }]}>
+          {description()}
+        </Text>
+      </View>
+      <AppButton
+        haptic={false}
+        label={label}
+        onPress={allowAlarm ? onAllow : remindersOff ? onAllowReminders : onChangeTime}
+        size="compact"
+        style={styles.rowButton}
+        variant="secondary"
+      />
     </View>
   );
 }
@@ -929,6 +1056,10 @@ const styles = StyleSheet.create({
     fontWeight: '500',
     letterSpacing: -0.2,
     lineHeight: 23,
+  },
+  rowButton: {
+    alignSelf: 'flex-start',
+    marginTop: Spacing.md,
   },
   rowDescription: {
     ...TextPresets.body,

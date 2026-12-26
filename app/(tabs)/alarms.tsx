@@ -4,12 +4,14 @@ import { AccessibilityInfo, Pressable, ScrollView, StyleSheet, Text, View } from
 import Animated, { FadeIn, FadeOut, LinearTransition } from 'react-native-reanimated';
 
 import { AlarmCard } from '@/components/alarm-card';
+import { readReachWarning, ReachWarningRow } from '@/components/reach-warning';
 import { AppScreen } from '@/components/ui/app-screen';
 import { EmptyState } from '@/components/ui/empty-state';
 import { FlowTopBar } from '@/components/ui/flow-primitives';
 import { LoadingBlock } from '@/components/ui/loading-block';
 import { settleTiming } from '@/constants/motion';
 import { Gutter, Spacing, TabularType, getAppColors } from '@/constants/theme';
+import { useAlarmAttention } from '@/hooks/use-alarm-attention';
 import { useColorScheme } from '@/hooks/use-color-scheme';
 import { useReturnToApp } from '@/hooks/use-return-to-app';
 import { useSavedCheckpoint } from '@/hooks/use-saved-checkpoint';
@@ -29,6 +31,7 @@ import { getDayOff, planSkipNextRun } from '@/lib/day-off-plan';
 import { getRepeatRule } from '@/lib/alarm-schedule';
 import { getPrimaryAlarm } from '@/lib/dashboard';
 import { haptics } from '@/lib/haptics';
+import { getNotificationPermissionState, isNotificationPermissionEnabled } from '@/lib/notifications';
 import { SOCIAL_CIRCLES_CACHE_MAX_AGE_MS, listMySocialCircles } from '@/lib/social/circles';
 import { isCheckpointShared } from '@/lib/social/settings';
 import { useAppDialog } from '@/providers/app-dialog-provider';
@@ -41,6 +44,7 @@ type AlarmScreenState = {
   alarms: Alarm[];
   daysOff: Set<string>;
   circleNamesById: Record<string, string>;
+  notificationsEnabled: boolean;
 };
 
 const FILTER_MIN_CHECKPOINTS = 3;
@@ -104,7 +108,9 @@ export default function AlarmsScreen() {
     alarms: [],
     daysOff: new Set(),
     circleNamesById: {},
+    notificationsEnabled: true,
   });
+  const { getShown } = useAlarmAttention();
   const savedCheckpoint = useSavedCheckpoint(state.alarms);
 
   useEffect(() => {
@@ -152,6 +158,7 @@ export default function AlarmsScreen() {
       const circles = hasSharedCheckpoints
         ? await listMySocialCircles({ maxAgeMs: SOCIAL_CIRCLES_CACHE_MAX_AGE_MS }).catch(() => [])
         : [];
+      const notificationsEnabled = isNotificationPermissionEnabled(await getNotificationPermissionState());
 
       if (loadAlarmsRequestRef.current === requestId) {
         setLoadError('');
@@ -159,6 +166,7 @@ export default function AlarmsScreen() {
           alarms: store.alarms,
           daysOff: getDaysOff(store),
           circleNamesById: Object.fromEntries(circles.map((circle) => [circle.id, circle.name])),
+          notificationsEnabled,
         });
       }
     } catch (error) {
@@ -393,6 +401,7 @@ export default function AlarmsScreen() {
       ? `Next ${formatNextRun(nextAlarm.scheduledFor)}`
       : 'Nothing scheduled';
 
+  const reachWarning = readReachWarning(state.alarms, state.notificationsEnabled, getShown);
   const showTopCreateAction = !isLoading && !loadError && state.alarms.length > 0;
   const swipeDisabled = reduceMotion || isScreenReaderEnabled;
   const scrollProps = useMemo(
@@ -441,6 +450,11 @@ export default function AlarmsScreen() {
         />
       ) : (
         <>
+          {/* Today is the one that says notifications are off. */}
+          {reachWarning && reachWarning.kind !== 'reminders-off' ? (
+            <ReachWarningRow onAllowed={() => void loadData({ isReturn: true })} warning={reachWarning} />
+          ) : null}
+
           {showFilterRibbon ? (
             <ScrollView
               accessibilityRole="tablist"
@@ -493,6 +507,8 @@ export default function AlarmsScreen() {
                   layout={reduceMotion ? undefined : listItemLayout}>
                   <AlarmCard
                     alarm={alarm}
+                    attention={getShown(alarm)}
+                    notificationsEnabled={state.notificationsEnabled}
                     circleName={
                       alarm.socialSettings?.circleId
                         ? state.circleNamesById[alarm.socialSettings.circleId]

@@ -19,6 +19,7 @@ import { homeRevealTiming } from '@/constants/motion';
 import { Spacing, TabularType, TextPresets, getAppColors, Gutter } from '@/constants/theme';
 import { useColorScheme } from '@/hooks/use-color-scheme';
 import {
+  formatEmergencyStop,
   getFailureOccurrenceTimestamp,
   hasRetried,
   getSuccessOccurrenceTimestamp,
@@ -82,7 +83,7 @@ function getTodayActivityEvents(store: AlarmStore): TodayActivityEvent[] {
         ? `${formatDoneLate(entry.doneLateAt)}${entry.gracedAt ? ' · Pass used' : ''}`
         : entry.gracedAt
           ? 'Missed, then a Grace Pass was used'
-          : 'No check-in received in time',
+          : formatEmergencyStop(entry) ?? 'No check-in received in time',
       id: `miss-${entry.alarmId}-${entry.failedAt}`,
       occurredAt: getFailureOccurrenceTimestamp(entry),
       statusLabel: entry.gracedAt ? 'Forgiven' : 'Missed',

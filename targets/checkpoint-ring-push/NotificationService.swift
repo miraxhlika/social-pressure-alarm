@@ -94,8 +94,8 @@ final class NotificationService: UNNotificationServiceExtension {
     do {
       try await AlarmController.schedule(
         id: UUID(),
-        title: ringPush.title,
-        firesAt: firesAt,
+        schedule: .fixed(firesAt),
+        ring: RingDetails(title: ringPush.title),
         repeatAfterStopSeconds: ringPush.repeatAfterStopSeconds,
         detail: situation
       )

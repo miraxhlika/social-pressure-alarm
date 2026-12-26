@@ -5,6 +5,25 @@ export type NotificationIdentity = {
   } | null;
 };
 
+/** A real alarm in a checkpoint's list of reminders. iOS doesn't know it by this id. */
+const RING_ID_PREFIX = 'ring:';
+
+export function getRingRegistrationId(systemAlarmId: string) {
+  return `${RING_ID_PREFIX}${systemAlarmId}`;
+}
+
+/** Tells the real alarms in a checkpoint's list of reminders from its notifications. */
+export function splitReminderIds(identifiers: Iterable<string>) {
+  const ids = [...new Set(identifiers)];
+
+  return {
+    notificationIds: ids.filter((id) => !id.startsWith(RING_ID_PREFIX)),
+    systemAlarmIds: ids
+      .filter((id) => id.startsWith(RING_ID_PREFIX))
+      .map((id) => id.slice(RING_ID_PREFIX.length)),
+  };
+}
+
 export function getNotificationAlarmId(notification: NotificationIdentity) {
   const alarmId = notification.content?.data?.alarmId;
   return typeof alarmId === 'string' && alarmId.trim().length > 0 ? alarmId : null;

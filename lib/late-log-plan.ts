@@ -35,6 +35,11 @@ export function getWindowClosedAt(entry: FailureHistoryEntry, gracePeriodSeconds
   return new Date(scheduledFor === null ? failedAt : Math.min(failedAt, scheduledFor + gracePeriodSeconds * 1000));
 }
 
+/** True when an emergency stop ended the run, not the clock. */
+export function wasClosedByStop(entry: FailureHistoryEntry, windowClosedAt: Date) {
+  return toTime(entry.emergencyStoppedAt) === windowClosedAt.getTime();
+}
+
 /** Sets the time, or removes it with `null`. */
 export function setLateLog(
   entry: FailureHistoryEntry,

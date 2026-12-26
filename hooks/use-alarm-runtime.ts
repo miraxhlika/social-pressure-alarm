@@ -1,8 +1,10 @@
 import { useEffect } from 'react';
-import { AppState } from 'react-native';
+import { AppState, Platform } from 'react-native';
 import * as Notifications from 'expo-notifications';
 import { useRouter } from 'expo-router';
 
+import { getAttentionOnThisPhone, listCheckpointRings } from '@/lib/alarm-engine';
+import { findOpenedRing, getNextRingMoment } from '@/lib/alarm-engine-plan';
 import {
   getAlarmDeadlineTimestamp,
   getAlarmPhase,
@@ -15,6 +17,7 @@ import { advanceRecurringOccurrence, createNextOccurrenceDate, getRepeatRule } f
 import { todayDialFrame } from '@/lib/today-dial';
 import { trackAnalyticsEvent } from '@/lib/analytics';
 import { getExactAlarmAccessState } from '@/lib/exact-alarm-access';
+import { loadFeatureSwitches, refreshFeatureSwitches } from '@/lib/feature-switches';
 import { isLiveActivitySupported, syncCheckpointLiveActivity } from '@/lib/live-activity';
 import { finishDoneBackgroundWork, holdDoneTap, readDoneTaps } from '@/lib/lock-screen-done';
 import { resolveNotificationResponseIntent } from '@/lib/notification-categories';
@@ -39,6 +42,15 @@ const NOTIFICATION_ACTION_GRACE_MS = 1200;
 const DONE_TAP_MATCH_MS = 60_000;
 /** How often the foregrounded app checks whether a checkpoint is now within the Live Activity lead time. */
 const LIVE_ACTIVITY_SYNC_INTERVAL_MS = 30_000;
+/** The longest the open app goes without looking for alarms that were added or moved. */
+const RING_CHECK_INTERVAL_MS = 15_000;
+/** Lets the alarm itself come first. */
+const RING_CHECK_DELAY_MS = 300;
+
+/** Checkpoints that ring here. No notification tells the open app about them. */
+function getRingingCheckpoints(alarms: Alarm[]) {
+  return alarms.filter((alarm) => alarm.isActive && getAttentionOnThisPhone(alarm) === 'alarm');
+}
 
 function getNotificationPayload(
   notification:
@@ -409,10 +421,67 @@ export function useAlarmRuntime() {
       return task;
     };
 
+    let ringTimer: ReturnType<typeof setTimeout> | null = null;
+    let lastRingCheckAt = Date.now();
+    let isUnmounted = false;
+
+    /** Opens the check-in when an alarm rings while the app is open. */
+    const checkForRings = async () => {
+      const now = Date.now();
+      const alarms = await readLocalAlarmStore()
+        .then((store) => getRingingCheckpoints(store.alarms))
+        .catch(() => []);
+      const rings = alarms.length > 0 ? listCheckpointRings() : [];
+      const opened = AppState.currentState === 'active' ? findOpenedRing(alarms, rings, lastRingCheckAt, now) : null;
+      lastRingCheckAt = now;
+
+      if (isUnmounted) {
+        return;
+      }
+
+      if (opened) {
+        routeToAlarm(opened);
+      }
+
+      const nextRingAt = getNextRingMoment(alarms, rings, now) ?? Infinity;
+      const delay = Math.min(RING_CHECK_INTERVAL_MS, nextRingAt - Date.now() + RING_CHECK_DELAY_MS);
+
+      if (ringTimer) {
+        clearTimeout(ringTimer);
+      }
+      ringTimer = setTimeout(() => void checkForRings(), Math.max(RING_CHECK_DELAY_MS, delay));
+    };
+
+    /**
+     * "Check in" on an alarm only opens the app. What is saved here is enough to show the
+     * check-in, so it doesn't wait for the network as the full load after it does.
+     */
+    const routeToOpenAlarm = async () => {
+      try {
+        await loadFeatureSwitches();
+        const openAlarm = getNextActionableAlarm(getRingingCheckpoints((await readLocalAlarmStore()).alarms));
+
+        if (openAlarm) {
+          routeToAlarm(openAlarm);
+        }
+      } catch {
+        // The app may not be ready to move between screens. The full load tries again.
+      }
+    };
+
     const hydrateAndCheckForDueAlarms = async () => {
       if (activeResponseHandling) {
         await activeResponseHandling;
       }
+
+      // A "Done" tap that is still waiting may already have finished the run.
+      if (Date.now() - lastHandledResponseAt >= NOTIFICATION_ACTION_GRACE_MS && readDoneTaps().taps.length === 0) {
+        await routeToOpenAlarm();
+      }
+
+      void refreshFeatureSwitches()
+        .then((hasChanged) => (hasChanged ? hydrateAlarmRuntimeForCurrentUser({ force: true }) : null))
+        .catch(() => null);
 
       const [store] = await Promise.all([
         hydrateAlarmRuntimeForCurrentUser(),
@@ -451,6 +520,10 @@ export function useAlarmRuntime() {
     };
 
     void initializeRuntime();
+    // iOS only, and JS timers pause in the background, where the alarm needs no help.
+    if (Platform.OS === 'ios') {
+      void checkForRings();
+    }
 
     const receivedSubscription = Notifications.addNotificationReceivedListener((notification) => {
       const alarmId = getAlarmIdFromNotification(notification);
@@ -498,6 +571,10 @@ export function useAlarmRuntime() {
       receivedSubscription.remove();
       responseSubscription.remove();
       appStateSubscription.remove();
+      isUnmounted = true;
+      if (ringTimer) {
+        clearTimeout(ringTimer);
+      }
       authSubscription?.data.subscription.unsubscribe();
       if (liveActivityInterval) {
         clearInterval(liveActivityInterval);
