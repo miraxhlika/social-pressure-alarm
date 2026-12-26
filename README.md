@@ -167,6 +167,34 @@ EAS installs packages with npm 10, which is stricter about `package-lock.json` t
 
 EAS builds register the extension's bundle id and provisioning profile automatically. Run `eas build -p ios` interactively once so EAS can create credentials for the new `.liveactivity` target.
 
+### Starting the card from the server (iOS 17.2+)
+
+For signed-in people the card also goes up when nobody opened the app. `process-due-alarms` starts it at its last run before the checkpoint, about a minute ahead. Not earlier, because Apple requires an alert with it, and that lights up the screen. The alert has no sound.
+
+- `supabase/migrations/20261228092000_live_activity_tokens.sql` keeps one token per phone, and one record per phone and run so that no run gets two cards. The record is also written when the app puts the card up itself.
+- `live-card.ts` in the function repeats the wording rules of `lib/live-activity-plan.ts`, because functions can't import from `lib/`. `npm run test:scheduling` fails if the two differ.
+- `apns.ts` sends to Apple directly. Expo's push service can't start a Live Activity.
+- `lib/social/server-card.ts` sends the token when the app opens. It takes it back on sign-out, or when Live Activities are off in the app or in iOS.
+
+The card isn't updated from the server. After the window it says **Window closed** until the app is opened, the next card starts or iOS removes it. A check-in or an edit on another phone doesn't remove it either.
+
+To turn it on, in this order:
+
+1. Apply the migration. Until then the function skips this step, and phones try again each time the app opens.
+2. In the [Apple Developer portal](https://developer.apple.com/account/resources/authkeys/list), create a key with **Apple Push Notifications service (APNs)**, for both Sandbox and Production. Apple lets you download the `.p8` file once. An existing push key works too if you still have its file.
+3. Set these function secrets in the Supabase dashboard, and never commit the key:
+   - `APNS_KEY_ID`: the key's 10-character id
+   - `APNS_TEAM_ID`: the team id
+   - `APNS_PRIVATE_KEY`: the whole contents of the `.p8` file
+
+   Without all three nothing is sent, and the rest of the job is unchanged.
+4. Deploy `process-due-alarms`. Merging into `dev` does it.
+5. Install a new build. Older ones have no token to send.
+
+To test it on an iPhone, sign in, open the app once, and check that `live_activity_tokens` has a row: `development` for a build from Xcode, `production` for TestFlight and EAS. Save a checkpoint at least 20 minutes ahead, so that the app doesn't show the card itself, then close the app and lock the phone. The card should appear about a minute before the time. If it doesn't, the function's log shows Apple's reason, such as `BadDeviceToken`.
+
+To stop it without a deploy, set `enabled` to `false` for `server_card` in the `app_switches` table.
+
 ## Usage events
 
 The app sends anonymous usage events to the `usage_events` table, mainly to see where people leave setup. **Share usage** in Settings turns this off, which also deletes the phone's random id and anything still waiting to be sent.

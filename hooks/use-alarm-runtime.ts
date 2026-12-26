@@ -18,7 +18,7 @@ import { todayDialFrame } from '@/lib/today-dial';
 import { trackAnalyticsEvent } from '@/lib/analytics';
 import { getExactAlarmAccessState } from '@/lib/exact-alarm-access';
 import { loadFeatureSwitches, refreshFeatureSwitches } from '@/lib/feature-switches';
-import { isLiveActivitySupported, syncCheckpointLiveActivity } from '@/lib/live-activity';
+import { addServerCardListener, isLiveActivitySupported, syncCheckpointLiveActivity } from '@/lib/live-activity';
 import { finishDoneBackgroundWork, holdDoneTap, readDoneTaps } from '@/lib/lock-screen-done';
 import { resolveNotificationResponseIntent } from '@/lib/notification-categories';
 import {
@@ -553,6 +553,12 @@ export function useAlarmRuntime() {
         .then((store) => syncCheckpointLiveActivity(store.alarms))
         .catch(() => null);
     });
+    // The full load, because the checkpoint may have been added or moved on another phone.
+    const serverCardSubscription = addServerCardListener(() => {
+      void hydrateAlarmRuntimeForCurrentUser()
+        .then((store) => syncCheckpointLiveActivity(store.alarms))
+        .catch(() => null);
+    });
     // Start the Lock Screen countdown when a checkpoint enters the 15-minute
     // lead window while the app stays open. JS timers pause in the background.
     const liveActivityInterval = isLiveActivitySupported()
@@ -571,6 +577,7 @@ export function useAlarmRuntime() {
       receivedSubscription.remove();
       responseSubscription.remove();
       appStateSubscription.remove();
+      serverCardSubscription?.remove();
       isUnmounted = true;
       if (ringTimer) {
         clearTimeout(ringTimer);
