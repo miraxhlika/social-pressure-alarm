@@ -111,6 +111,16 @@ Deno.test('no more is cancelled than needed, evening preps first, then one check
   ]);
 });
 
+Deno.test('the bedtime check gives way last, and makes room only from extras', () => {
+  const bedtime = { identifier: 'bedtime-check:1', content: { data: { kind: 'bedtime-check', checkpointId: 'alarm-a' } } };
+
+  assertEquals(getOptionalNotificationsToEvict([bedtime, ...full], 'alarm-c', 99).at(-1), 'bedtime-check:1');
+  assertEquals(getOptionalNotificationsToEvict([bedtime, ...full], 'alarm-c', 5).includes('bedtime-check:1'), false);
+  assertEquals(getOptionalNotificationsToEvict([bedtime, ...full], null, 1), ['checkpoint:alarm-a:r1:readiness:w1']);
+  assertEquals(getOptionalNotificationsToEvict([bedtime], null, 1), []);
+  assertEquals(getOrphanedNotificationIds([bedtime], []), []);
+});
+
 Deno.test('a checkpoint that lost some extras keeps the ones it still has', () => {
   const planned = ['w2', 'w3', 'w4'].map((slot) => ({
     identifier: `checkpoint:alarm-a:r1:urgency:${slot}`,

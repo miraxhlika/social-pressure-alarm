@@ -94,6 +94,7 @@ Deno.test('every registered category opens the app cleanly with expected actions
     NOTIFICATION_CATEGORY_IDS.CHECKPOINT_CHECKLIST,
     NOTIFICATION_CATEGORY_IDS.CHECKPOINT_CONFIRM,
     NOTIFICATION_CATEGORY_IDS.CHECKPOINT_DONE,
+    NOTIFICATION_CATEGORY_IDS.STILL_UP,
     NOTIFICATION_CATEGORY_IDS.WEEKLY_REVIEW,
     NOTIFICATION_CATEGORY_IDS.CIRCLE_NUDGE,
   ]);
@@ -113,11 +114,11 @@ Deno.test('every registered category opens the app cleanly with expected actions
   );
 });
 
-Deno.test('Done is the only action that leaves the app closed, and the native side knows its name', async () => {
+Deno.test('only Done and I’m up leave the app closed, and the native side knows its name', async () => {
   const backgroundActions = NOTIFICATION_CATEGORY_DEFINITIONS.flatMap((category) => category.actions)
     .filter((action) => !action.options.opensAppToForeground)
     .map((action) => action.identifier);
-  assertEquals(backgroundActions, [NOTIFICATION_ACTION_IDS.MARK_DONE]);
+  assertEquals(backgroundActions, [NOTIFICATION_ACTION_IDS.MARK_DONE, NOTIFICATION_ACTION_IDS.IM_UP]);
 
   const swift = await Deno.readTextFile(
     new URL('../modules/checkpoint-done-taps/ios/CheckpointDoneTapsModule.swift', import.meta.url)
@@ -128,6 +129,16 @@ Deno.test('Done is the only action that leaves the app closed, and the native si
     resolveNotificationResponseIntent({ actionIdentifier: NOTIFICATION_ACTION_IDS.MARK_DONE, alarmId: 'alarm-1' }),
     { type: 'mark-done', alarmId: 'alarm-1' }
   );
+});
+
+Deno.test('I’m up and a tap on the question both answer it, and neither opens a check-in', () => {
+  for (const actionIdentifier of [NOTIFICATION_ACTION_IDS.IM_UP, 'expo.modules.notifications.actions.DEFAULT']) {
+    assertEquals(
+      resolveNotificationResponseIntent({ actionIdentifier, kind: 'still-up', stillUpRingId: 'ring-1' }),
+      { type: 'still-up', ringId: 'ring-1' }
+    );
+  }
+  assertEquals(resolveNotificationResponseIntent({ kind: 'still-up' }), { type: 'ignore' });
 });
 
 Deno.test('notification response intent handles custom actions and default taps', () => {
@@ -202,10 +213,34 @@ Deno.test('notification response intent handles custom actions and default taps'
     );
   }
 
+  for (const [fix, checkpointId] of [['alarms', 'wake'], ['camera', 'wake'], ['checkpoint', null]] as const) {
+    assertEquals(
+      resolveNotificationResponseIntent({
+        actionIdentifier: 'expo.modules.notifications.actions.DEFAULT',
+        kind: 'bedtime-check',
+        fix,
+        checkpointId,
+      }),
+      { type: 'open-fix', fix, checkpointId }
+    );
+  }
+
   assertEquals(
     resolveNotificationResponseIntent({
       actionIdentifier: 'expo.modules.notifications.actions.DEFAULT',
     }),
     { type: 'ignore' }
+  );
+});
+
+Deno.test('walking and tags open the app instead of offering Done', () => {
+  const medication = { completionMethod: 'confirm', useCaseType: 'medication' } as const;
+  assertEquals(
+    getCheckpointNotificationCategory({ ...medication, proofMethod: 'walk' }),
+    NOTIFICATION_CATEGORY_IDS.CHECKPOINT_CONFIRM
+  );
+  assertEquals(
+    getCheckpointNotificationCategory({ ...medication, proofMethod: 'tag', proofTagId: 'tag1:a1' }),
+    NOTIFICATION_CATEGORY_IDS.CHECKPOINT_CONFIRM
   );
 });

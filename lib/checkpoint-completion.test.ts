@@ -1,7 +1,10 @@
 import {
   getCompletionMethodLabel,
+  getProof,
+  getProofFields,
   normalizeChecklistItems,
   normalizeCompletionMethod,
+  normalizeProof,
   normalizeSharedCompletionDetails,
 } from './checkpoint-completion';
 
@@ -65,4 +68,40 @@ Deno.test('shared completion details only expose method and count', () => {
   });
   assertEquals(getCompletionMethodLabel(undefined), 'Code scanned');
   assertEquals(getCompletionMethodLabel('confirm'), 'Confirmed by you');
+});
+
+const TAG = `tag1:${'a1'.repeat(32)}`;
+
+Deno.test('one place decides how a checkpoint is finished', () => {
+  assertEquals(getProof({ completionMethod: 'confirm' }), 'confirm');
+  assertEquals(getProof({ completionMethod: 'confirm', proofMethod: 'confirm' }), 'confirm');
+  assertEquals(getProof({ completionMethod: 'confirm', proofMethod: 'walk' }), 'walk');
+  assertEquals(getProof({ completionMethod: 'confirm', proofMethod: 'tag', proofTagId: TAG }), 'tag');
+  // Nobody could ever tap a tag that isn't known.
+  assertEquals(getProof({ completionMethod: 'confirm', proofMethod: 'tag' }), 'confirm');
+  // An older version switched this one to a code and left the walk behind.
+  assertEquals(getProof({ completionMethod: 'scan', proofMethod: 'walk' }), 'scan');
+});
+
+Deno.test('walking and tags are saved so that an older version can still check in', () => {
+  assertEquals(getProofFields('walk'), { completionMethod: 'confirm', proofMethod: 'walk' });
+  assertEquals(getProofFields('tag', TAG), { completionMethod: 'confirm', proofMethod: 'tag', proofTagId: TAG });
+  // A plain confirm is written down too, or a copy without it would bring the walk back.
+  assertEquals(getProofFields('confirm', TAG), { completionMethod: 'confirm', proofMethod: 'confirm' });
+  assertEquals(getProofFields('scan', TAG), { completionMethod: 'scan', proofMethod: 'confirm' });
+});
+
+Deno.test('damaged proof fields are dropped', () => {
+  assertEquals(normalizeProof('jump', TAG), {});
+  assertEquals(normalizeProof('tag', '04A2B91C'), {});
+  assertEquals(normalizeProof('walk', TAG), { proofMethod: 'walk' });
+});
+
+Deno.test('history says what was really done', () => {
+  assertEquals(getCompletionMethodLabel('confirm', 'walk'), 'Walked 30 steps');
+  assertEquals(getCompletionMethodLabel('confirm', 'tag'), 'Tag tapped');
+  // A walk that fell back to the button.
+  assertEquals(getCompletionMethodLabel('confirm'), 'Confirmed by you');
+  assertEquals(normalizeSharedCompletionDetails({ completionMethod: 'confirm', proofMethod: 'walk' }).proofMethod, 'walk');
+  assertEquals(normalizeSharedCompletionDetails({ proofMethod: 'confirm' }).proofMethod, undefined);
 });

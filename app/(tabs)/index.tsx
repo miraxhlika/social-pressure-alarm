@@ -25,6 +25,7 @@ import Animated, {
 
 import { AlarmMark } from '@/components/alarm-mark';
 import { readReachWarning, ReachWarningRow } from '@/components/reach-warning';
+import { StillUpCard } from '@/components/still-up-card';
 import { AppButton } from '@/components/ui/app-button';
 import { AppScreen } from '@/components/ui/app-screen';
 import { registerTodayDial, todayDialFrame } from '@/lib/today-dial';
@@ -41,6 +42,7 @@ import { useColorScheme } from '@/hooks/use-color-scheme';
 import { useReturnToApp } from '@/hooks/use-return-to-app';
 import { useSavedCheckpoint } from '@/hooks/use-saved-checkpoint';
 import { useSnoozedUntil } from '@/hooks/use-snoozed-until';
+import { useStillUp } from '@/hooks/use-still-up';
 import {
   formatEmergencyStop,
   getFailureOccurrenceTimestamp,
@@ -59,6 +61,8 @@ import { rememberAlarmSuggestion, turnIntoAlarm, wasAlarmSuggested } from '@/lib
 import { trackAnalyticsEvent } from '@/lib/analytics';
 import { getAlarmSuggestion, getRingingCheckpoints, hasRing } from '@/lib/attention-choice-plan';
 import { getMinGraceSeconds } from '@/lib/attention-plan';
+import { getProof } from '@/lib/checkpoint-completion';
+import { STEPS_TO_WALK } from '@/lib/checkpoint-steps-plan';
 import { readOfferedComebacks, rememberComebackOffer } from '@/lib/comeback';
 import { ComebackMoment, getComebackMoment } from '@/lib/comeback-plan';
 import { getAlarmPhaseLabel, getPrimaryAlarm } from '@/lib/dashboard';
@@ -70,6 +74,7 @@ import {
   isNotificationPermissionEnabled,
 } from '@/lib/notifications';
 import { ProgressSummary, getProgressSummary } from '@/lib/progress';
+import type { StillUpQuestion } from '@/lib/still-up-plan';
 import { DayMark, getWeekMarks } from '@/lib/week-marks';
 import { useAppDialog } from '@/providers/app-dialog-provider';
 import { useMaterialPreferences } from '@/providers/material-preferences';
@@ -138,8 +143,12 @@ function formatTask(alarm: Alarm) {
   }
 
   const itemCount = alarm.checklistItems?.length ?? 0;
+  const proof = getProof(alarm);
+  const place = proof === 'tag' ? getEnteredPlace(alarm) : '';
+  const todo =
+    proof === 'walk' ? `Walk ${STEPS_TO_WALK} steps` : proof === 'tag' ? `Tap your tag${place ? ` at ${place}` : ''}` : 'Check in';
   const checklist = itemCount > 0 ? `\u00A0· ${itemCount} ${itemCount === 1 ? 'item' : 'items'} to tick` : '';
-  return `Check in by ${endLabel}${checklist}`;
+  return `${todo} by ${endLabel}${checklist}`;
 }
 
 function getLocalDayOffset(date: Date, now = new Date()) {
@@ -806,6 +815,12 @@ export default function TodayScreen() {
   // Kept apart from what is loaded, so a load that was already running can't bring it back.
   const [isSuggestionAnswered, setIsSuggestionAnswered] = useState(false);
   const snoozedUntil = useSnoozedUntil(state.alarms);
+  const stillUp = useStillUp();
+  // Stays until its card has folded away, so nothing else takes its place halfway.
+  const [stillUpCard, setStillUpCard] = useState<StillUpQuestion | null>(stillUp);
+  if (stillUp && stillUp !== stillUpCard) {
+    setStillUpCard(stillUp);
+  }
 
   useEffect(() => {
     const interval = setInterval(() => {
@@ -1246,7 +1261,15 @@ export default function TodayScreen() {
         </HomeReveal>
       ) : (
         <>
-          {state.comeback ? (
+          {stillUpCard ? (
+            <StillUpCard
+              gap={Spacing.xl}
+              isAnswered={!stillUp}
+              key={stillUpCard.ringId}
+              onGone={() => setStillUpCard(null)}
+              question={stillUpCard}
+            />
+          ) : state.comeback ? (
             <ComebackCard
               comeback={state.comeback}
               isSpending={isSpendingGracePass}

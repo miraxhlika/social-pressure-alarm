@@ -15,6 +15,7 @@ import { hasSocialBackendConfig } from '@/lib/social/config';
 import { ensureMySocialProfile, upsertMySocialProfile } from '@/lib/social/profile';
 import { isSocialProfileComplete } from '@/lib/social/profile-defaults';
 import { unregisterSignedInDevicePushToken } from '@/lib/social/push';
+import { removeServerCard } from '@/lib/social/server-card';
 import { SocialProfile, UpsertSocialProfileInput } from '@/lib/social/types';
 
 type SocialAuthProvider = 'google' | 'apple';
@@ -220,6 +221,7 @@ export function SocialSessionProvider({ children }: { children: ReactNode }) {
 
   const handleSignOut = useCallback(async () => {
     await unregisterSignedInDevicePushToken();
+    await removeServerCard();
     await signOutSocialSession();
   }, []);
 

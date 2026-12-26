@@ -1,4 +1,6 @@
 import type { Alarm } from '../types/alarm';
+import { getProof } from './checkpoint-completion';
+import { STEPS_TO_WALK } from './checkpoint-steps-plan';
 import { getEnteredPlace } from './checkpoint-templates';
 
 /**
@@ -34,6 +36,8 @@ type PlannableAlarm = Pick<
   | 'gracePeriodSeconds'
   | 'completionMethod'
   | 'proofCodeType'
+  | 'proofMethod'
+  | 'proofTagId'
   | 'checklistItems'
   | 'placeObject'
   | 'useCaseType'
@@ -106,17 +110,32 @@ export function selectLiveActivityAlarm<T extends PlannableAlarm>(alarms: T[], n
 }
 
 export function getCheckpointActivityBadge(
-  alarm: Pick<PlannableAlarm, 'completionMethod' | 'proofCodeType' | 'checklistItems'>
+  alarm: Pick<
+    PlannableAlarm,
+    'completionMethod' | 'proofCodeType' | 'proofMethod' | 'proofTagId' | 'checklistItems'
+  >
 ): { kind: CheckpointActivityBadgeKind; label: string } {
-  if ((alarm.checklistItems?.length ?? 0) > 0) {
+  const proof = getProof(alarm);
+  const hasChecklist = (alarm.checklistItems?.length ?? 0) > 0;
+
+  // Walking or reaching a tag takes getting up, so the list never hides it.
+  if (hasChecklist && proof !== 'walk' && proof !== 'tag') {
     return { kind: 'checklist', label: 'Checklist' };
   }
 
-  if (alarm.completionMethod === 'scan') {
-    return { kind: 'scan', label: alarm.proofCodeType === 'barcode' ? 'Barcode Scan' : 'QR Scan' };
-  }
+  const suffix = hasChecklist ? ' and checklist' : '';
 
-  return { kind: 'confirm', label: 'Open to check in' };
+  // The kinds are fixed in the widget, so walking and tags share the one for opening the app.
+  switch (proof) {
+    case 'scan':
+      return { kind: 'scan', label: alarm.proofCodeType === 'barcode' ? 'Barcode Scan' : 'QR Scan' };
+    case 'walk':
+      return { kind: 'confirm', label: `Walk ${STEPS_TO_WALK} steps${suffix}` };
+    case 'tag':
+      return { kind: 'confirm', label: `Tap your tag${suffix}` };
+    default:
+      return { kind: 'confirm', label: 'Open to check in' };
+  }
 }
 
 /** `/ringing` itself sends a checkpoint that isn't due yet to its details. */

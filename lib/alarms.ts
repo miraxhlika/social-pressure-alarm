@@ -12,6 +12,7 @@ import {
   MAX_CHECKPOINT_PRESETS,
   RepeatSchedule,
   RepeatWeekday,
+  ShownProofMethod,
   SuccessHistoryEntry,
 } from '@/types/alarm';
 import { endRingsForRun, getAttentionOnThisPhone, removeRings } from '@/lib/alarm-engine';
@@ -31,7 +32,12 @@ import {
   rezoneOneTimeOccurrence,
 } from '@/lib/alarm-schedule';
 import { normalizeAttention } from '@/lib/attention-plan';
-import { normalizeChecklistItems, normalizeCompletionMethod } from '@/lib/checkpoint-completion';
+import {
+  normalizeChecklistItems,
+  normalizeCompletionMethod,
+  normalizeProof,
+  normalizeShownProof,
+} from '@/lib/checkpoint-completion';
 import { normalizeUseCaseType } from '@/lib/checkpoint-templates';
 import { normalizeNotificationSoundId } from '@/lib/notification-sounds';
 import {
@@ -65,6 +71,7 @@ import { readDoneTaps } from '@/lib/lock-screen-done';
 import { planLockScreenClears } from '@/lib/lock-screen-done-plan';
 import { getWeeklyCompletionStats } from '@/lib/progress';
 import { settleRingRecord } from '@/lib/ring-record';
+import { normalizeStillUpMinutes } from '@/lib/still-up-plan';
 import { syncWidgetSnapshot } from '@/lib/widget-snapshot';
 import { hasSocialBackendConfig } from '@/lib/social/config';
 import {
@@ -306,6 +313,8 @@ function normalizeAlarm(rawAlarm: unknown): Alarm | null {
     checklistItems: normalizeChecklistItems(legacyAlarm.checklistItems),
     soundId: normalizeNotificationSoundId(legacyAlarm.soundId),
     attention: normalizeAttention(legacyAlarm.attention),
+    stillUpMinutes: normalizeStillUpMinutes(legacyAlarm.stillUpMinutes),
+    ...normalizeProof(legacyAlarm.proofMethod, legacyAlarm.proofTagId),
     ...normalizeRepeat(legacyAlarm.repeatSchedule, legacyAlarm.repeatDays),
     timezone:
       getTrimmedString(legacyAlarm.timezone) && isValidTimezone(getTrimmedString(legacyAlarm.timezone) as string)
@@ -460,6 +469,7 @@ function normalizeSuccessEntry(rawEntry: unknown): SuccessHistoryEntry | null {
       rawEntry.completionMethod === 'confirm' || rawEntry.completionMethod === 'scan'
         ? rawEntry.completionMethod
         : undefined,
+    proofMethod: normalizeShownProof(rawEntry.proofMethod),
   };
 }
 
@@ -548,6 +558,8 @@ type ResolveAlarmOutcomeInStoreOptions = {
   isActive?: boolean;
   /** Set when the person ended the alarm without checking in. */
   emergencyStoppedAt?: string;
+  /** What the person did to check in, when it was more than a button. */
+  shownProof?: ShownProofMethod;
 };
 
 export type ResolveAlarmOutcomeInStoreResult = {
@@ -626,6 +638,7 @@ export function resolveAlarmOutcomeInStore(
           ),
           gracePeriodSeconds: alarm.gracePeriodSeconds,
           completionMethod: alarm.completionMethod,
+          proofMethod: options.shownProof,
         }
       : null;
   const nextHistory = trimStreakHistory({
@@ -680,6 +693,7 @@ export function resolveAlarmOutcomeInStore(
       timeToScanSeconds:
         successEntry && !wasClearedEarly(successEntry) ? successEntry.timeToScanSeconds : undefined,
       completionMethod: alarm.completionMethod,
+      proofMethod: successEntry?.proofMethod,
       checklistItemCount: alarm.checklistItems?.length ?? 0,
       weeklyCompletionRate: weeklyStats.completionRate,
       weeklySuccesses: weeklyStats.successes,
@@ -1065,6 +1079,12 @@ function publishStore(scope: string, store: AlarmStore) {
   // Every create, edit, delete, clear, miss, and hydration lands here, so the
   // Home Screen and Lock Screen widgets always see the latest checkpoint list.
   syncWidgetSnapshot(store);
+  lookAtTomorrowMorning();
+}
+
+/** The evening notice depends on every checkpoint, so any change asks for another look. */
+function lookAtTomorrowMorning() {
+  void import('@/lib/bedtime-check').then(({ requestBedtimeCheck }) => requestBedtimeCheck()).catch(() => null);
 }
 
 function shouldSyncRemoteAlarms() {
@@ -1335,6 +1355,7 @@ async function syncReminders(scope: string, alarmIds?: readonly string[]): Promi
     }
 
     if (result.changedIds.length === 0 || round === MAX_REMINDER_ROUNDS) {
+      await tidyStillUp(savedStore);
       return savedStore;
     }
 
@@ -1580,6 +1601,7 @@ async function enqueueRecentGuestHistoryForSync(
         gracePeriodSeconds: entry.gracePeriodSeconds,
         timeToScanSeconds: entry.timeToScanSeconds,
         completionMethod: entry.completionMethod,
+        proofMethod: entry.proofMethod,
         weeklyCompletionRate: 0,
         weeklySuccesses: 0,
         weeklyFailures: 0,
@@ -1591,7 +1613,13 @@ async function enqueueRecentGuestHistoryForSync(
   return events.length;
 }
 
-type ResolvedRun = { alarm: Alarm; scheduledFor?: string };
+/** Takes back "Are you still up?" where it is no longer wanted. */
+async function tidyStillUp(store: AlarmStore) {
+  const stillUp = await import('@/lib/still-up');
+  await stillUp.tidyStillUp(store.alarms);
+}
+
+type ResolvedRun = { alarm: Alarm; scheduledFor?: string; checkedInAt?: string };
 
 /** After a check-in or a miss, nothing of that run may ring. Works offline and never fails. */
 async function endRings({ alarm, scheduledFor }: ResolvedRun) {
@@ -1621,6 +1649,7 @@ async function applyLockScreenClears(scope: string) {
 
   const {
     result: { clearedIds, clearedRuns, eventRecords },
+    store: savedStore,
   } = await changeLocalState(scope, (state) => {
     let { store } = state;
     const clearedIds: string[] = [];
@@ -1637,7 +1666,11 @@ async function applyLockScreenClears(scope: string) {
       if (resolution) {
         store = resolution.store;
         clearedIds.push(clear.alarmId);
-        clearedRuns.push({ alarm: resolution.alarm, scheduledFor: clear.scheduledFor });
+        clearedRuns.push({
+          alarm: resolution.alarm,
+          scheduledFor: clear.scheduledFor,
+          checkedInAt: resolution.eventRecord ? clear.capturedAt : undefined,
+        });
 
         if (resolution.eventRecord) {
           eventRecords.push(resolution.eventRecord);
@@ -1664,6 +1697,14 @@ async function applyLockScreenClears(scope: string) {
 
   // Before anything else that takes time: the rest of the run could still ring.
   await Promise.all(clearedRuns.map(endRings));
+
+  for (const { alarm, checkedInAt } of clearedRuns) {
+    if (checkedInAt) {
+      const { askStillUp } = await import('@/lib/still-up');
+      await askStillUp(alarm, checkedInAt, savedStore.alarms);
+    }
+  }
+
   await enqueueAlarmEvents(eventRecords);
   // Only now: until the clear is saved, the tap is the only record of it.
   remove();
@@ -1958,6 +1999,8 @@ export async function resetAlarmStore() {
       removeScopedStorageValueForScope(RUNTIME_STORAGE_KEY, activeScope),
     ]);
   });
+  // A look that began before this could still set a notice about what is gone.
+  lookAtTomorrowMorning();
 
   if (shouldSyncRemoteAlarms()) {
     try {
@@ -2039,6 +2082,7 @@ export async function saveNewAlarm(alarm: Alarm) {
     };
   });
   recheckReminders(scope, alarmToSave.id);
+  await tidyStillUp(savedStore);
 
   if (shouldSyncRemoteAlarms()) {
     await waitForUpload(uploadAlarms(scope, [alarmToSave.id]));
@@ -2054,7 +2098,7 @@ export async function updateAlarm(updatedAlarm: Alarm, retryOf?: FailureHistoryE
     clientId: updatedAlarm.clientId ?? updatedAlarm.id,
     updatedAt: new Date().toISOString(),
   };
-  const { result: previous } = await changeLocalState(scope, ({ store, runtimeStore }) => {
+  const { result: previous, store: savedStore } = await changeLocalState(scope, ({ store, runtimeStore }) => {
     const previousMetadata = runtimeStore.alarms[alarmToSave.id];
 
     // Deleted meanwhile, here or on another phone, and it stays that way.
@@ -2096,6 +2140,8 @@ export async function updateAlarm(updatedAlarm: Alarm, retryOf?: FailureHistoryE
   } else {
     recheckReminders(scope, alarmToSave.id);
   }
+
+  await tidyStillUp(savedStore);
 
   if (shouldSyncRemoteAlarms()) {
     await waitForUpload(uploadAlarms(scope, [alarmToSave.id]));
@@ -2215,6 +2261,7 @@ export async function deleteAlarm(id: string) {
   void endCheckpointActivity(id);
   const { cancelAlarmNotificationsForAlarmAsync } = await import('@/lib/notifications');
   await cancelAlarmNotificationsForAlarmAsync(id, notificationIds);
+  await tidyStillUp(savedStore);
 
   if (shouldSyncRemoteAlarms()) {
     await waitForUpload(deleteUploadedAlarm(scope, id));
@@ -2262,10 +2309,12 @@ export async function resolveAlarm(
     capturedAt: string;
     /** The person ended the alarm without checking in. Allowed before the window closes. */
     emergencyStoppedAt?: string;
+    /** What they did to check in. Left out when they confirmed with a button. */
+    shownProof?: ShownProofMethod;
   }
 ) {
   const scope = await getActiveStorageScope();
-  const { result } = await changeLocalState(scope, ({ store, runtimeStore }) => {
+  const { result, store: savedStore } = await changeLocalState(scope, ({ store, runtimeStore }) => {
     const alarm = store.alarms.find((candidate) => candidate.id === id);
 
     if (
@@ -2285,6 +2334,7 @@ export async function resolveAlarm(
       capturedAt: options.capturedAt,
       resolvedAt: options.capturedAt,
       emergencyStoppedAt: options.emergencyStoppedAt,
+      shownProof: options.shownProof,
     });
 
     if (!resolution) {
@@ -2318,6 +2368,12 @@ export async function resolveAlarm(
   const isOver = outcome === 'confirmed' || options.emergencyStoppedAt !== undefined || hasRings;
   await endRings({ alarm: updatedAlarm, scheduledFor: result.run });
   void dismissFinishedReminders([updatedAlarm]);
+
+  // Now, because the app may be closed right after. Practice has no record, so it asks nothing.
+  if (outcome === 'confirmed' && eventRecord) {
+    const { askStillUp } = await import('@/lib/still-up');
+    await askStillUp(updatedAlarm, options.capturedAt, savedStore.alarms);
+  }
 
   // This run may still have reminders to come: the one at its start after an
   // early check-in, or the last call. Nobody should be asked again. Alarms also

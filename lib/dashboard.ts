@@ -23,7 +23,7 @@ export function formatFeedInsight(item: SocialFeedItem) {
   if (item.outcome === 'confirmed') {
     const parts = [] as string[];
 
-    parts.push(getCompletionMethodLabel(item.sharePayload.completionMethod));
+    parts.push(getCompletionMethodLabel(item.sharePayload.completionMethod, item.sharePayload.proofMethod));
 
     if (typeof item.sharePayload.timeToScanSeconds === 'number') {
       parts.push(`in ${item.sharePayload.timeToScanSeconds}s`);

@@ -23,12 +23,15 @@
         "com.apple.developer.usernotifications.time-sensitive": true,
         "com.apple.security.application-groups": [
           "group.com.miraxhlika.socialpressurealarm"
-        ]
+        ],
+        "com.apple.developer.nfc.readersession.formats": ["TAG"]
       },
       "infoPlist": {
         "ITSAppUsesNonExemptEncryption": false,
         "NSSupportsLiveActivities": true,
-        "NSAlarmKitUsageDescription": "Checkpoint Alarm sets alarms that ring at your checkpoint times, even when your iPhone is on silent."
+        "NSAlarmKitUsageDescription": "Checkpoint Alarm sets alarms that ring at your checkpoint times, even when your iPhone is on silent.",
+        "NSMotionUsageDescription": "Checkpoint Alarm counts your steps while a checkpoint is open, so you can check in by walking.",
+        "NFCReaderUsageDescription": "Checkpoint Alarm reads the tag you picked for a checkpoint, so you can check in by tapping it."
       },
       "privacyManifests": {
         "NSPrivacyTracking": false,

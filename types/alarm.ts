@@ -7,11 +7,21 @@ export const MAX_CHECKPOINT_NAME_LENGTH = 80;
 
 export type AlarmOutcome = 'confirmed' | 'missed';
 export type CompletionMethod = 'confirm' | 'scan';
+/**
+ * What a checkpoint without a code asks for. All three are saved with `completionMethod: 'confirm'`,
+ * so an app version that knows only that can still check in. Use `getProof` to read the two together.
+ * `confirm` is a choice someone made. Unset means the copy comes from before there was one.
+ */
+export type ProofMethod = 'confirm' | 'walk' | 'tag';
+/** The ones a person can show they did. */
+export type ShownProofMethod = Exclude<ProofMethod, 'confirm'>;
 export type RepeatSchedule = 'once' | 'daily' | 'weekdays' | 'custom';
 /** Day of week as returned by `Date#getDay()`: 0 = Sunday … 6 = Saturday. */
 export type RepeatWeekday = 0 | 1 | 2 | 3 | 4 | 5 | 6;
 /** `alarm` rings through silent mode until the check-in. `reminder` is a normal notification. */
 export type CheckpointAttention = 'alarm' | 'reminder';
+/** Minutes from a check-in until the app asks "Are you still up?". 0 is off. */
+export type StillUpMinutes = 0 | 5 | 10 | 15;
 /** `ring` is a real iOS alarm. The others are notifications. */
 export type AlarmNotificationKind = 'primary' | 'urgency' | 'readiness' | 'ring';
 export type AlarmProofCodeType = 'qr' | 'barcode';
@@ -39,6 +49,8 @@ export type AlarmEventSharePayload = {
   gracePeriodSeconds: number;
   timeToScanSeconds?: number;
   completionMethod?: CompletionMethod;
+  /** Only when it was really done, so a check-in that fell back to a button has none. */
+  proofMethod?: ShownProofMethod;
   checklistItemCount?: number;
   weeklyCompletionRate: number;
   weeklySuccesses: number;
@@ -98,6 +110,8 @@ export type SuccessHistoryEntry = {
   timeToScanSeconds: number;
   gracePeriodSeconds: number;
   completionMethod?: CompletionMethod;
+  /** Only when it was really done, so a check-in that fell back to a button has none. */
+  proofMethod?: ShownProofMethod;
 };
 
 /** A checkpoint's streak as of its last attempt that no longer fits in saved history. */
@@ -129,11 +143,16 @@ export type AlarmDefinition = {
   /** Empty when `completionMethod` is `confirm`. */
   expectedQrPayload: string;
   proofCodeType?: AlarmProofCodeType;
+  proofMethod?: ProofMethod;
+  /** A hash of the NFC tag to tap, never its own number. Only with `proofMethod: 'tag'`. */
+  proofTagId?: string;
   checklistItems?: ChecklistItem[];
   /** Per-checkpoint tone. Unset means the global Soundscape preference. */
   soundId?: NotificationSoundId;
   /** What the person chose. Unset means `reminder`, as for every checkpoint made before the choice existed. */
   attention?: CheckpointAttention;
+  /** Unset is off too, but means nobody chose here, so a choice made on another phone stays. */
+  stillUpMinutes?: StillUpMinutes;
   repeatSchedule: RepeatSchedule;
   /** Chosen days when `repeatSchedule` is `custom`; ignored otherwise. */
   repeatDays?: RepeatWeekday[];

@@ -14,11 +14,14 @@ import { formatAlarmRuntimeTime, formatScheduledFor, readAlarmStore } from '@/li
 import { getPrimaryAlarm } from '@/lib/dashboard';
 import { getSuccessOccurrenceTimestamp, wasClearedEarly } from '@/lib/alarm-history';
 import { DayRun, getDayRuns, isDayCleared } from '@/lib/day-scale-plan';
+import { STEPS_TO_WALK } from '@/lib/checkpoint-steps-plan';
 import { getCheckpointStreaks } from '@/lib/checkpoint-streak';
 import { haptics } from '@/lib/haptics';
 import { endCheckpointActivity } from '@/lib/live-activity';
 import { listMySocialCircles } from '@/lib/social/circles';
 import { findCircleName, getOutcomeShareConfirmation } from '@/lib/social/settings';
+import { getStillUpPlanFor } from '@/lib/still-up';
+import { formatStillUpTime, getStillUpSuccessLine } from '@/lib/still-up-plan';
 import { useMaterialPreferences } from '@/providers/material-preferences';
 import { Alarm, SuccessHistoryEntry } from '@/types/alarm';
 
@@ -31,6 +34,8 @@ type SuccessState = {
   dayRuns: DayRun[];
   earnedGracePass: boolean;
   streak: number;
+  /** Empty when the checkpoint doesn't ask whether they are still up. */
+  stillUpLine: string;
 };
 
 function getLatestSuccessForAlarm(successHistory: SuccessHistoryEntry[], alarmId?: string) {
@@ -150,6 +155,10 @@ export default function SuccessScreen() {
             successEntry && store.gracePasses && store.gracePassEarnedAt === successEntry.confirmedAt
           ),
           streak: successEntry ? getCheckpointStreaks(store, successEntry.alarmId).current : 0,
+          stillUpLine: getStillUpSuccessLine(
+            successEntry && getStillUpPlanFor(successEntry.alarmId, successEntry.confirmedAt),
+            formatStillUpTime
+          ),
           shareConfirmation: practice ? '' : getOutcomeShareConfirmation(alarm?.socialSettings, 'confirmed'),
         });
         setIsLoading(false);
@@ -223,6 +232,14 @@ export default function SuccessScreen() {
           : 'Done.';
   const wasScanned =
     (successState.successEntry?.completionMethod ?? successState.alarm?.completionMethod) === 'scan';
+  const shownProof = successState.successEntry?.proofMethod;
+  const proofLine = wasScanned
+    ? 'The code matched.'
+    : shownProof === 'walk'
+      ? `You walked your ${STEPS_TO_WALK} steps.`
+      : shownProof === 'tag'
+        ? 'Your tag matched.'
+        : null;
   const checkpointName =
     successState.successEntry?.label ?? successState.alarm?.label ?? 'this checkpoint';
   const subtitle = practice
@@ -234,12 +251,12 @@ export default function SuccessScreen() {
     : isFirstClear
       ? wasScanned
         ? `You got to the code for ${checkpointName}, and it matched.`
-        : `You checked in for ${checkpointName}.`
+        : [`You checked in for ${checkpointName}.`, proofLine].filter(Boolean).join(' ')
       : earnedGracePass
         ? 'That earns you a Grace Pass. It can cover one miss and keep your streak.'
         : isLastOfDay
           ? `All ${dayRuns.length} cleared.`
-          : [wasScanned ? 'The code matched.' : null, streak > 1 ? `${streak} in a row.` : null]
+          : [proofLine, streak > 1 ? `${streak} in a row.` : null]
               .filter(Boolean)
               .join(' ') || 'You checked in.';
   const nextTitle = shouldPromptSecondCheckpoint
@@ -270,6 +287,9 @@ export default function SuccessScreen() {
           <View style={styles.titleBlock}>
             <Text accessibilityRole="header" maxFontSizeMultiplier={1.6} style={[styles.title, { color: colors.text }]}>{title}</Text>
             <Text style={[styles.subtitle, { color: colors.textSoft }]}>{subtitle}</Text>
+            {successState.stillUpLine ? (
+              <Text style={[styles.subtitle, { color: colors.textSoft }]}>{successState.stillUpLine}</Text>
+            ) : null}
           </View>
         </View>
 

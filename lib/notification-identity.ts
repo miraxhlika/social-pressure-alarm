@@ -107,16 +107,20 @@ export function getOrphanedNotificationIds(
     .map((notification) => notification.identifier);
 }
 
+/** The one evening notice about whatever is wrong. It belongs to no single checkpoint. */
+export const BEDTIME_CHECK_KIND = 'bedtime-check';
+
 /** Which reminders to give up first when there isn't room for all of them. */
-const OPTIONAL_KINDS_BY_IMPORTANCE = ['urgency', 'readiness'];
+const OPTIONAL_KINDS_BY_IMPORTANCE = [BEDTIME_CHECK_KIND, 'urgency', 'readiness'];
 
 /**
  * The last calls and evening preps to cancel so another checkpoint's own reminders fit. Evening
  * preps go first. Within a kind, one checkpoint loses all of them before the next one loses any.
+ * Without an `alarmId` it is the bedtime check that needs the room.
  */
 export function getOptionalNotificationsToEvict(
   scheduled: NotificationIdentity[],
-  alarmId: string,
+  alarmId: string | null,
   needed: number
 ) {
   const getRank = (notification: NotificationIdentity) =>
@@ -124,8 +128,8 @@ export function getOptionalNotificationsToEvict(
 
   return scheduled
     .filter((notification) => {
-      const otherAlarmId = getNotificationAlarmId(notification);
-      return otherAlarmId !== null && otherAlarmId !== alarmId && getRank(notification) >= 0;
+      // Null for the bedtime check, so that never makes room for itself.
+      return getNotificationAlarmId(notification) !== alarmId && getRank(notification) >= 0;
     })
     .sort((left, right) => getRank(right) - getRank(left) || (left.identifier < right.identifier ? 1 : -1))
     .slice(0, Math.max(0, needed))

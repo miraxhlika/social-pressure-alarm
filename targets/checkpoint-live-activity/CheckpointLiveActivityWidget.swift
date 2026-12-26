@@ -194,8 +194,11 @@ private struct LockScreenBanner: View {
           CountdownText(state: state, phase: phase)
             .font(Numerals.light(42))
             .foregroundStyle(phase == .closed ? dial.inkSoft : dial.ink)
+            .lineLimit(1)
+            .minimumScaleFactor(0.8)
             .multilineTextAlignment(.trailing)
-            .frame(maxWidth: 88, alignment: .trailing)
+            // Wide enough for 29:59. Anything narrower loses the seconds to "…".
+            .frame(maxWidth: 98, alignment: .trailing)
           CountdownCaption(state: state, phase: phase)
             .font(.system(size: 12, weight: .medium))
             .foregroundStyle(dial.inkSoft)

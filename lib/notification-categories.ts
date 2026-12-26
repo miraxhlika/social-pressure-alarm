@@ -1,5 +1,7 @@
-import type { UseCaseType } from '../types/alarm';
+import type { ProofMethod, UseCaseType } from '../types/alarm';
+import { normalizeBedtimeFix, type BedtimeFix } from './bedtime-check-plan';
 import { canFinishFromLockScreen } from './lock-screen-done-plan';
+import { BEDTIME_CHECK_KIND } from './notification-identity';
 
 export const NOTIFICATION_CATEGORY_IDS = {
   CHECKPOINT_SCAN: 'checkpoint-scan',
@@ -7,6 +9,8 @@ export const NOTIFICATION_CATEGORY_IDS = {
   CHECKPOINT_CONFIRM: 'checkpoint-confirm',
   /** A confirm checkpoint that Done can clear without opening the app. */
   CHECKPOINT_DONE: 'checkpoint-done',
+  /** "Are you still up?" after a check-in. Also read by StillUpAnswer.swift. */
+  STILL_UP: 'still-up',
   WEEKLY_REVIEW: 'weekly-review',
   /** Sent with nudge pushes by the send-circle-alert function. */
   CIRCLE_NUDGE: 'circle-nudge',
@@ -22,6 +26,8 @@ export const NOTIFICATION_ACTION_IDS = {
   OPEN_CHECK_IN: 'open-check-in',
   /** Also read by CheckpointDoneTapsModule.swift. */
   MARK_DONE: 'mark-done',
+  /** Also read by StillUpAnswer.swift. */
+  IM_UP: 'im-up',
   VIEW_PROGRESS: 'view-progress',
   REPLY_NUDGE: 'reply-nudge',
 } as const;
@@ -94,6 +100,16 @@ export const NOTIFICATION_CATEGORY_DEFINITIONS: readonly NotificationCategoryDef
     ],
   },
   {
+    identifier: NOTIFICATION_CATEGORY_IDS.STILL_UP,
+    actions: [
+      {
+        identifier: NOTIFICATION_ACTION_IDS.IM_UP,
+        buttonTitle: 'I’m up',
+        options: { opensAppToForeground: false },
+      },
+    ],
+  },
+  {
     identifier: NOTIFICATION_CATEGORY_IDS.WEEKLY_REVIEW,
     actions: [
       {
@@ -117,6 +133,8 @@ export const NOTIFICATION_CATEGORY_DEFINITIONS: readonly NotificationCategoryDef
 
 export type CheckpointCategoryAlarmInput = {
   completionMethod?: 'confirm' | 'scan';
+  proofMethod?: ProofMethod;
+  proofTagId?: string;
   checklistItems?: { id: string; label: string }[];
   useCaseType?: UseCaseType;
 };
@@ -162,16 +180,22 @@ export type NotificationResponseIntent =
   | { type: 'open-ringing'; alarmId: string; autoOpenScanner: boolean }
   | { type: 'snooze-alarm'; alarmId: string; requestedMinutes: number }
   | { type: 'mark-done'; alarmId: string }
+  /** Tapping the notification itself answers too. */
+  | { type: 'still-up'; ringId: string }
   | { type: 'open-circles' }
   | { type: 'reply-nudge'; alarmEventId: string }
   | { type: 'open-history' }
+  | { type: 'open-fix'; fix: BedtimeFix; checkpointId: string | null }
   | { type: 'ignore' };
 
 export function resolveNotificationResponseIntent(input: {
   actionIdentifier?: string | null;
   alarmId?: string | null;
   alarmEventId?: unknown;
+  checkpointId?: unknown;
+  fix?: unknown;
   kind?: unknown;
+  stillUpRingId?: unknown;
 }): NotificationResponseIntent {
   const actionId = typeof input.actionIdentifier === 'string' ? input.actionIdentifier : undefined;
   const alarmId =
@@ -181,6 +205,10 @@ export function resolveNotificationResponseIntent(input: {
 
   if (actionId === NOTIFICATION_ACTION_IDS.VIEW_PROGRESS) {
     return { type: 'open-history' };
+  }
+
+  if (typeof input.stillUpRingId === 'string' && input.stillUpRingId.length > 0) {
+    return { type: 'still-up', ringId: input.stillUpRingId };
   }
 
   if (alarmId) {
@@ -214,6 +242,14 @@ export function resolveNotificationResponseIntent(input: {
 
   if (input.kind === 'weekly-review') {
     return { type: 'open-history' };
+  }
+
+  if (input.kind === BEDTIME_CHECK_KIND) {
+    return {
+      type: 'open-fix',
+      fix: normalizeBedtimeFix(input.fix),
+      checkpointId: typeof input.checkpointId === 'string' && input.checkpointId ? input.checkpointId : null,
+    };
   }
 
   return { type: 'ignore' };

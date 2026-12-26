@@ -18,7 +18,7 @@ import { todayDialFrame } from '@/lib/today-dial';
 import { trackAnalyticsEvent } from '@/lib/analytics';
 import { getExactAlarmAccessState } from '@/lib/exact-alarm-access';
 import { loadFeatureSwitches, refreshFeatureSwitches } from '@/lib/feature-switches';
-import { isLiveActivitySupported, syncCheckpointLiveActivity } from '@/lib/live-activity';
+import { addServerCardListener, isLiveActivitySupported, syncCheckpointLiveActivity } from '@/lib/live-activity';
 import { finishDoneBackgroundWork, holdDoneTap, readDoneTaps } from '@/lib/lock-screen-done';
 import { resolveNotificationResponseIntent } from '@/lib/notification-categories';
 import {
@@ -35,6 +35,7 @@ import {
 import { getSupabaseClient } from '@/lib/social/client';
 import { sendCircleNudgeReply } from '@/lib/social/push';
 import { flushAlarmEventQueue } from '@/lib/social/queue';
+import { answerStillUp } from '@/lib/still-up';
 import { Alarm } from '@/types/alarm';
 
 const NOTIFICATION_ACTION_GRACE_MS = 1200;
@@ -362,7 +363,10 @@ export function useAlarmRuntime() {
         actionIdentifier: response.actionIdentifier,
         alarmId: getAlarmIdFromNotification(response),
         alarmEventId: getNotificationPayload(response)?.alarmEventId,
+        checkpointId: getNotificationPayload(response)?.checkpointId,
+        fix: getNotificationPayload(response)?.fix,
         kind: getNotificationKind(response),
+        stillUpRingId: getNotificationPayload(response)?.stillUpRingId,
       });
 
       switch (intent.type) {
@@ -383,6 +387,12 @@ export function useAlarmRuntime() {
           );
         case 'mark-done':
           return handleDoneFromNotification(intent.alarmId, response);
+        case 'still-up':
+          // The alarm is usually gone already: StillUpAnswer.swift ends it at the tap.
+          await answerStillUp(intent.ringId);
+          await Notifications.clearLastNotificationResponseAsync().catch(() => null);
+          // It moves to no screen, so a checkpoint that is due can still open.
+          return false;
         case 'open-circles':
           router.replace('/circles');
           await Notifications.clearLastNotificationResponseAsync().catch(() => null);
@@ -395,6 +405,17 @@ export function useAlarmRuntime() {
           return true;
         case 'open-history':
           router.push('/history');
+          await Notifications.clearLastNotificationResponseAsync().catch(() => null);
+          return true;
+        case 'open-fix':
+          if (intent.fix === 'camera') {
+            router.replace({ pathname: '/account', params: { panel: 'camera' } });
+          } else if (intent.fix === 'checkpoint' && intent.checkpointId) {
+            router.push(`/checkpoint/${intent.checkpointId}`);
+          } else {
+            // Today has the row that allows alarms, or says how.
+            router.replace('/');
+          }
           await Notifications.clearLastNotificationResponseAsync().catch(() => null);
           return true;
         default:
@@ -553,6 +574,12 @@ export function useAlarmRuntime() {
         .then((store) => syncCheckpointLiveActivity(store.alarms))
         .catch(() => null);
     });
+    // The full load, because the checkpoint may have been added or moved on another phone.
+    const serverCardSubscription = addServerCardListener(() => {
+      void hydrateAlarmRuntimeForCurrentUser()
+        .then((store) => syncCheckpointLiveActivity(store.alarms))
+        .catch(() => null);
+    });
     // Start the Lock Screen countdown when a checkpoint enters the 15-minute
     // lead window while the app stays open. JS timers pause in the background.
     const liveActivityInterval = isLiveActivitySupported()
@@ -571,6 +598,7 @@ export function useAlarmRuntime() {
       receivedSubscription.remove();
       responseSubscription.remove();
       appStateSubscription.remove();
+      serverCardSubscription?.remove();
       isUnmounted = true;
       if (ringTimer) {
         clearTimeout(ringTimer);

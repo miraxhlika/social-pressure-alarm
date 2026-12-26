@@ -4,7 +4,9 @@ import {
   getCheckpointLiveCopy,
   getCheckpointNotificationCopy,
   getCheckpointReadinessNotificationCopy,
+  getDefaultProof,
   getEnteredPlace,
+  getUnscannedPrompt,
 } from './checkpoint-templates';
 
 function assertEquals<T>(actual: T, expected: T) {
@@ -82,12 +84,32 @@ Deno.test('older checkpoints without a code type are recognised by their payload
   assertEquals(copy.description, 'Get out of bed and scan the barcode at Bathroom sink.');
 });
 
-Deno.test('only wake-ups suggest scanning first', () => {
+Deno.test('only wake-ups ask for more than a button, and none needs a code where steps can be counted', () => {
+  const getProofs = (canWalk: boolean) =>
+    CHECKPOINT_TEMPLATES.map((template) => getDefaultProof(template.id, { canWalk })).filter(
+      (proof) => proof !== 'confirm'
+    );
+
+  assertEquals(getProofs(true), ['walk']);
+  assertEquals(getProofs(false), ['scan']);
+});
+
+Deno.test('walking and tags say what to do', () => {
+  const walk = makeSource({ completionMethod: 'confirm', proofMethod: 'walk' });
   assertEquals(
-    CHECKPOINT_TEMPLATES.filter((template) => template.defaultCompletionMethod === 'scan').map(
-      (template) => template.id
-    ),
-    ['wake_up']
+    getCheckpointNotificationCopy(walk).body,
+    'Get out of bed and walk 30 steps with your phone. You have 10 min.'
+  );
+  assertEquals(getCheckpointReadinessNotificationCopy(walk).body.includes('30 steps'), true);
+
+  const tag = makeSource({ completionMethod: 'confirm', proofMethod: 'tag', proofTagId: 'tag1:a1' });
+  assertEquals(
+    getCheckpointNotificationCopy(tag, 60).body,
+    'Get out of bed and tap your phone on the tag at Bathroom sink. Snoozing does not count.'
+  );
+  assertEquals(
+    getUnscannedPrompt({ ...tag, useCaseType: 'custom', placeObject: 'Wake up' }),
+    'Go and tap your phone on your tag.'
   );
 });
 
@@ -107,4 +129,8 @@ Deno.test('only a place someone chose counts as their place', () => {
   assertEquals(getEnteredPlace({ ...confirm, placeObject: undefined }), '');
   // A scan checkpoint really does send people to the example place.
   assertEquals(getEnteredPlace({ ...confirm, completionMethod: 'scan', placeObject: 'Bathroom sink' }), 'Bathroom sink');
+  // So does one with a tag. Walking goes nowhere in particular.
+  const tag = { ...confirm, proofMethod: 'tag', proofTagId: 'tag1:a1', placeObject: 'Bathroom sink' } as const;
+  assertEquals(getEnteredPlace(tag), 'Bathroom sink');
+  assertEquals(getEnteredPlace({ ...confirm, proofMethod: 'walk', placeObject: 'Bathroom sink' }), '');
 });
