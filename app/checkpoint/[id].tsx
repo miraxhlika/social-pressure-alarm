@@ -798,7 +798,7 @@ export default function CheckpointDetailsScreen() {
       <View style={styles.section}>
         <DetailActionRow
           accessibilityHint="Asks you to confirm first"
-          description="Your past results stay in Progress."
+          description="Your past results stay in History."
           destructive
           label="Delete checkpoint"
           onPress={handleDelete}

@@ -15,7 +15,7 @@ export function WeekRecord({ onPress, record }: { onPress: () => void; record: W
 
   return (
     <Pressable
-      accessibilityHint="Opens Progress"
+      accessibilityHint="Opens your history"
       accessibilityLabel={['Last 7 days', days ?? NOTHING_TO_COUNT, ...record.marks.map(describeDay)].join('. ')}
       accessibilityRole="button"
       onPress={() => {

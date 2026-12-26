@@ -367,7 +367,7 @@ export default function HistoryScreen() {
           leftAccessibilityLabel="Go back"
           leftIcon="chevron-back"
           onLeftPress={goBack}
-          title="Progress"
+          title="History"
         />
         {store ? <RingRecordCard alarms={store.alarms} /> : null}
         <EmptyState
@@ -392,7 +392,7 @@ export default function HistoryScreen() {
         rightAccessibilityLabel="Share consistency summary"
         rightHaptic="none"
         rightIcon="share-outline"
-        title="Progress"
+        title="History"
       />
 
       <PeriodSelector

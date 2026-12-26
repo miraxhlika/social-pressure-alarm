@@ -84,10 +84,10 @@ Release an app version with **Delete account** only after the function is deploy
 
 ## Counting days
 
-Today, Progress, each checkpoint and the widgets say how many of the last seven days had nothing missed, such as "5 of 7 days".
+Today, You, History, each checkpoint and the widgets say how many of the last seven days had nothing missed, such as "5 of 7 days".
 
 - `lib/week-marks.ts` holds the rule, for the number and for the seven marks drawn beside it. A day counts once a run on it is finished. Days off, days with nothing due and practice are left out of both numbers, so three runs a week read as "3 of 3 days".
-- This replaced streaks and Grace Passes. Nothing old was deleted: misses forgiven by a pass stay forgiven, and Progress still shows the longest run.
+- This replaced streaks and Grace Passes. Nothing old was deleted: misses forgiven by a pass stay forgiven, and History still shows the longest run.
 - Older versions of the app share the same account, so streaks are still worked out and sent with every check-in (`lib/checkpoint-streak.ts`), and passes earned or used on another phone are still read, applied and passed on (`lib/grace-pass-sync.ts`).
 
 ## Logging a miss late

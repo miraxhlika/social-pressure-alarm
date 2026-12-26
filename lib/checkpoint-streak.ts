@@ -8,7 +8,7 @@ import {
 
 /**
  * How many check-ins a checkpoint has had without a miss between them. The app shows days instead
- * (lib/week-marks.ts); from here only the longest run ever is still shown, in Progress. The rest is
+ * (lib/week-marks.ts); from here only the longest run ever is still shown, in History. The rest is
  * kept up to date for older versions of the app, which read it from shared events and saved data.
  *
  * Streaks are replayed from saved history, per checkpoint. History is capped, so

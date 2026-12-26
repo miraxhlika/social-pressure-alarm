@@ -17,6 +17,7 @@ import { SoundscapePicker } from '@/components/soundscape-picker';
 import { LoadingBlock } from '@/components/ui/loading-block';
 import { StateCard } from '@/components/ui/state-card';
 import { StatusPill } from '@/components/ui/status-pill';
+import { WeekRecord } from '@/components/week-record';
 import { Spinner, SpinnerText } from '@/components/ui/spinner';
 import { disclosureTiming } from '@/constants/motion';
 import { Fonts, Radius, Spacing, TextPresets, getAppColors, Gutter } from '@/constants/theme';
@@ -71,6 +72,7 @@ import {
 import { registerSignedInDevicePushToken } from '@/lib/social/push';
 import { resetSocialSyncState } from '@/lib/social/queue';
 import { GUEST_STORAGE_SCOPE, getActiveStorageScope } from '@/lib/storage';
+import { type WeekRecord as WeekRecordDays, getWeekRecord } from '@/lib/week-marks';
 import { useAppDialog } from '@/providers/app-dialog-provider';
 import { useMaterialPreferences } from '@/providers/material-preferences';
 import { useSocialSession } from '@/providers/social-session-provider';
@@ -248,6 +250,7 @@ export default function AccountScreen() {
   const { access: alarmAccess, request: requestAlarmAccess } = useAlarmAttention();
   const alarmAccessCopy = alarmAccess !== 'unsupported' ? ALARM_ACCESS_COPY[alarmAccess] : null;
   const [alarmTestResult, setAlarmTestResult] = useState<AlarmTestResult | null>(null);
+  const [week, setWeek] = useState<WeekRecordDays | null>(null);
   const hydratedFormKeyRef = useRef<string | null>(null);
   const [displayName, setDisplayName] = useState('');
   const [handle, setHandle] = useState('');
@@ -365,16 +368,18 @@ export default function AccountScreen() {
 
   const loadReminderSettings = useCallback(async () => {
     try {
-      const [storedPreferences, scope, liveActivityPreference, usagePreference, testResult] = await Promise.all([
+      const [storedPreferences, scope, liveActivityPreference, usagePreference, testResult, store] = await Promise.all([
         readNotificationPreferences(),
         getActiveStorageScope(),
         readLiveActivityPreference(),
         readUsageSharingPreference(),
         readAlarmTestResult(),
+        readLocalAlarmStore().catch(() => null),
         refreshPermissionStates(),
       ]);
 
       setAlarmTestResult(testResult);
+      setWeek(store && getWeekRecord(store, new Date()));
 
       setLiveActivitiesEnabled(liveActivityPreference);
       setSharesUsage(usagePreference);
@@ -894,13 +899,18 @@ export default function AccountScreen() {
     <AppScreen hasDock contentStyle={styles.flowContent} keyboardAware>
       <FlowTopBar subtitle={personLine} title={profile?.displayName.trim() || 'You'} />
 
-      <GlassSurface style={[styles.settingsList, styles.firstList]}>
-        <SettingsRow
-          subtitle="Check-ins, misses and how each week went"
-          title="Your history"
-          onPress={() => router.push('/history')}
-        />
-      </GlassSurface>
+      {/* The week is the way to History too, so the row only stands in while there is nothing to count. */}
+      {week && week.countedDays > 0 ? (
+        <WeekRecord onPress={() => router.push('/history')} record={week} />
+      ) : (
+        <GlassSurface style={[styles.settingsList, styles.firstList]}>
+          <SettingsRow
+            subtitle="Check-ins, misses and how each week went"
+            title="Your history"
+            onPress={() => router.push('/history')}
+          />
+        </GlassSurface>
+      )}
 
       <SettingsSectionLabel>Account</SettingsSectionLabel>
       <GlassSurface style={styles.settingsList}>
