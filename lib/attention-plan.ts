@@ -5,8 +5,8 @@ import type { Alarm, CheckpointAttention, UseCaseType } from '../types/alarm';
  * reminder. No React Native imports so Deno can test it.
  */
 
-// The iOS 27.2 simulator sometimes cannot load the default alarm tone.
-// Use the same bundled sound for a checkpoint, its follow-ups and the test.
+// The iOS 27.2 simulator sometimes cannot load the default alarm tone, so this bundled one is the
+// standard sound, and what any other becomes when it can't be played. AlarmSound.swift repeats it.
 export const CHECKPOINT_ALARM_SOUND = 'crisp_beacon.wav';
 
 /** Leaves room to ring again after the first ring is stopped. */

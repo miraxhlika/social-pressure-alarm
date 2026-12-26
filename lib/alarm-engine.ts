@@ -15,8 +15,9 @@ import {
   type PlannedRing,
 } from '@/lib/alarm-engine-plan';
 import { getDeviceTimezone } from '@/lib/alarm-schedule';
+import { getAlarmSoundFile, tidyAlarmSounds } from '@/lib/alarm-sound';
 import { getConflictingTestId } from '@/lib/alarm-test-plan';
-import { CHECKPOINT_ALARM_SOUND, resolveAttention, type AttentionOnThisPhone } from '@/lib/attention-plan';
+import { resolveAttention, type AttentionOnThisPhone } from '@/lib/attention-plan';
 import {
   cancelSystemAlarm,
   endRun,
@@ -166,6 +167,7 @@ async function setRingsInTurn(
   scheduledFor: Date,
   { isOpenRun = false, laterAlarms = [] }: SetRingsOptions
 ): Promise<RingsSet | null> {
+  const soundFileName = await getAlarmSoundFile();
   const now = new Date();
   let held = listRings(() => true);
 
@@ -188,6 +190,7 @@ async function setRingsInTurn(
     now,
     held,
     timezone: getDeviceTimezone(),
+    soundFileName,
     isOutdated: (ring) => {
       const owner = laterAlarms.find((candidate) => candidate.id === ring.ownerId);
       return owner !== undefined && (getAttentionOnThisPhone(owner) !== 'alarm' || isOutdated(ring, owner));
@@ -255,7 +258,7 @@ async function setRingsInTurn(
         const id = await scheduleSystemAlarm({
           title: alarm.label,
           time: wanted.time,
-          soundFileName: CHECKPOINT_ALARM_SOUND,
+          soundFileName,
           openAppLabel: OPEN_APP_LABEL,
           windowSeconds: alarm.gracePeriodSeconds,
           ownerId: alarm.id,
@@ -405,6 +408,7 @@ export async function removeOrphanedRings(activeAlarmIds: readonly string[]): Pr
     .then((rings) => [...new Set(rings.flatMap((ring) => ring.ownerId ?? []))])
     .catch(() => []);
   await removeRings(orphanedIds);
+  await tidyAlarmSounds();
 }
 
 /**
@@ -471,7 +475,7 @@ export function setStillUpRing(
     const ringId = await scheduleSystemAlarm({
       title: STILL_UP_TITLE,
       time: { firesAtMs: plan.ringAtMs },
-      soundFileName: CHECKPOINT_ALARM_SOUND,
+      soundFileName: await getAlarmSoundFile(),
       openAppLabel: STILL_UP_ANSWER,
       detail: STILL_UP_DETAIL,
       ...getStillUpTag(alarm, plan),

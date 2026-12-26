@@ -34,6 +34,7 @@
         "npm:expo-constants@~58.0.16",
         "npm:expo-crypto@~58.0.9",
         "npm:expo-dev-client@~58.0.23",
+        "npm:expo-document-picker@~58.0.5",
         "npm:expo-font@~58.0.12",
         "npm:expo-glass-effect@~58.0.6",
         "npm:expo-haptics@~58.0.8",

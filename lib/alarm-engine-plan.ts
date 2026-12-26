@@ -132,12 +132,13 @@ export function planRings(
   alarm: Schedule,
   scheduledFor: Date,
   now: Date,
-  crowdedDays: readonly RepeatWeekday[] = []
+  crowdedDays: readonly RepeatWeekday[] = [],
+  soundFileName: string = CHECKPOINT_ALARM_SOUND
 ): RingPlan {
   const { hour, minute, timezone } = alarm;
   const rule = getRepeatRule(alarm);
   // The revision changes with every edit, so an edit never shares a ring with the version before it.
-  const signature = `v${RING_VERSION}|${CHECKPOINT_ALARM_SOUND}|r${alarm.scheduleRevision}|${alarm.gracePeriodSeconds}|${alarm.label}`;
+  const signature = `v${RING_VERSION}|${soundFileName}|r${alarm.scheduleRevision}|${alarm.gracePeriodSeconds}|${alarm.label}`;
   const heldInput = { scheduledFor, hour, minute, repeat: rule, timezone, now };
   const heldDays = [...new Set([...getHeldDays(heldInput), ...crowdedDays])];
   const weeklyDays = (getRepeatRuleDays(rule) ?? []).filter((day) => !heldDays.includes(day));
@@ -293,6 +294,7 @@ export function planSpacedRings({
   now: nowDate,
   held,
   timezone,
+  soundFileName,
   isOutdated: isOutdatedRing = () => false,
 }: {
   alarm: Schedule & Pick<Alarm, 'id'>;
@@ -301,6 +303,8 @@ export function planSpacedRings({
   held: readonly HeldRing[];
   /** The phone's. */
   timezone: string;
+  /** Crisp Beacon when left out. */
+  soundFileName?: string;
   /** Rings of others that are about to be replaced. */
   isOutdated?: (ring: HeldRing) => boolean;
 }): SpacedPlan {
@@ -342,9 +346,9 @@ export function planSpacedRings({
     return [...new Set(runs.filter(isCrowded).map((runMs) => getWeekday(runMs, timezone)))];
   };
 
-  const evenPlan = planRings(alarm, scheduledFor, nowDate);
+  const evenPlan = planRings(alarm, scheduledFor, nowDate, [], soundFileName);
   const crowdedDays = evenPlan.weekly && firstRingsOfOthers.length > 0 ? getCrowdedDays(evenPlan.weekly) : [];
-  const plan = crowdedDays.length > 0 ? planRings(alarm, scheduledFor, nowDate, crowdedDays) : evenPlan;
+  const plan = crowdedDays.length > 0 ? planRings(alarm, scheduledFor, nowDate, crowdedDays, soundFileName) : evenPlan;
   const crowdedMs = plan.datedMs.filter(isCrowded);
   const firstRings = plan.firstRings.filter((ring) => !('firesAtMs' in ring.time && crowdedMs.includes(ring.dueAtMs)));
   const repeats: PlannedRing[] = [];

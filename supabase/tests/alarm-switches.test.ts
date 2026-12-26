@@ -71,7 +71,7 @@ async function as(db: PGlite, role: 'anon' | 'authenticated' | 'service_role', s
 Deno.test('alarms and reminders on the server', async (t) => {
   const db = await createDatabase();
   const READ_SWITCHES = 'select key, enabled from app_switches order by key';
-  const SWITCHES = ['alarms', 'server_card', 'still_up'];
+  const SWITCHES = ['alarm_sounds', 'alarms', 'server_card', 'still_up'];
   const NOT_ALLOWED = '42501';
 
   await t.step('everyone can read the switches, and nobody can change them through the API', async () => {
@@ -90,7 +90,11 @@ Deno.test('alarms and reminders on the server', async (t) => {
 
   await t.step('running the migrations again keeps a switch that is off', async () => {
     await db.exec(`update app_switches set enabled = false`);
-    for (const name of ['20261227091000_app_switches.sql', '20261228091000_still_up_check.sql']) {
+    for (const name of [
+      '20261227091000_app_switches.sql',
+      '20261228091000_still_up_check.sql',
+      '20261229093000_alarm_sounds_switch.sql',
+    ]) {
       const sql = await Deno.readTextFile(new URL(name, MIGRATIONS));
       await db.exec(`set role migrator; begin; ${sql}; commit; reset role;`);
     }
