@@ -206,7 +206,7 @@ export default function TodayActivityScreen() {
           <Text style={[styles.emptyText, { color: colors.textSoft }]}>
             Clears and misses land here as today’s checkpoints finish.
           </Text>
-          <AppButton label="Back to today" onPress={() => router.replace('/')} variant="secondary" />
+          <AppButton label="Back to today" onPress={() => router.dismissTo('/')} variant="secondary" />
         </View>
       ) : (
         <Animated.View style={listEntranceStyle}>

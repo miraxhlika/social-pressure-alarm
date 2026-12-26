@@ -79,18 +79,9 @@ export default function TabLayout() {
         }}
       />
       <Tabs.Screen
-        name="alarms"
-        options={{
-          title: 'Checkpoints',
-          tabBarIcon: ({ color, focused }) => (
-            <Ionicons color={color as string} name={focused ? 'list' : 'list-outline'} size={22} />
-          ),
-        }}
-      />
-      <Tabs.Screen
         name="circles"
         options={{
-          title: 'Circles',
+          title: 'People',
           tabBarIcon: ({ color, focused }) => (
             <Ionicons color={color as string} name={focused ? 'people' : 'people-outline'} size={22} />
           ),
@@ -99,9 +90,9 @@ export default function TabLayout() {
       <Tabs.Screen
         name="account"
         options={{
-          title: 'Settings',
+          title: 'You',
           tabBarIcon: ({ color, focused }) => (
-            <Ionicons color={color as string} name={focused ? 'options' : 'options-outline'} size={22} />
+            <Ionicons color={color as string} name={focused ? 'person' : 'person-outline'} size={22} />
           ),
         }}
       />
@@ -257,7 +248,8 @@ const styles = StyleSheet.create({
   dockPosition: { alignItems: 'center', position: 'absolute', left: 16, right: 16 },
   dock: {
     width: '100%',
-    maxWidth: 560,
+    // On a wide screen the tabs stay within reach of each other.
+    maxWidth: 420,
     borderCurve: 'continuous',
     borderRadius: Radius.xl,
     padding: 5,

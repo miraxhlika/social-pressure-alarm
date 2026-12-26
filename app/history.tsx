@@ -368,7 +368,7 @@ export default function HistoryScreen() {
           description="Your check-ins and misses show up here after the first scheduled run. Practice doesn’t count."
           fill
           icon="time-outline"
-          onAction={() => router.replace('/')}
+          onAction={() => router.dismissTo('/')}
           title="No check-ins or misses yet"
         />
       </AppScreen>

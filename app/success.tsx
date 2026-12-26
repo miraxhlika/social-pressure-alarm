@@ -211,7 +211,7 @@ export default function SuccessScreen() {
           description="Your checkpoints are all on Today."
           fill
           icon="time-outline"
-          onAction={() => router.replace('/')}
+          onAction={() => router.dismissTo('/')}
           title="This check-in isn’t here any more"
         />
       </AppScreen>
@@ -313,14 +313,14 @@ export default function SuccessScreen() {
             <AppButton
               label={primaryLabel}
               onPress={() => {
-                router.replace(primaryTarget);
+                router.dismissTo(primaryTarget);
               }}
             />
             {showAccountabilityAction ? (
               <AppButton
                 label="Share with someone"
                 onPress={() => {
-                  router.replace('/circles');
+                  router.dismissTo('/circles');
                 }}
                 variant="ghost"
               />

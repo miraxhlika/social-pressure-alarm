@@ -2,7 +2,7 @@
 const SIGN_IN_RETURN_URL = /^socialpressurealarm:\/\/\/?account[?#]/;
 
 /**
- * On Android the browser hands a Google sign-in back through this link, which would also open Settings.
+ * On Android the browser hands a Google sign-in back through this link, which would also open the You tab.
  * During setup that is not a screen someone can be on yet, so they would be sent back to the first page
  * while sign-in is still finishing. The sign-in itself reads the link separately.
  */

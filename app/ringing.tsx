@@ -801,7 +801,7 @@ export default function RingingScreen() {
         // A stale or hand-typed link can land here before the run starts. Confirming then would
         // record a clear for a check-in that has not opened, so show the checkpoint instead.
         if (result && isNotYetDue(result)) {
-          router.replace(`/checkpoint/${result.id}`);
+          router.dismissTo(`/checkpoint/${result.id}`);
           return;
         }
         setAlarm(result);
@@ -1319,7 +1319,7 @@ export default function RingingScreen() {
         completionMethod: alarm.completionMethod,
         snoozeMinutes,
       });
-      router.replace('/');
+      router.dismissTo('/');
     } catch (error) {
       await alert({
         description: error instanceof Error ? error.message : 'The reminder could not be scheduled.',
@@ -1691,7 +1691,7 @@ export default function RingingScreen() {
               <Text style={[TextPresets.body, { color: colors.muted }]}>
                 It may have been deleted, or already finished.
               </Text>
-              <AppButton label="Back to checkpoints" onPress={() => router.replace('/alarms')} />
+              <AppButton label="Go to Today" onPress={() => router.dismissTo('/')} />
             </AppCard>
           )}
         </View>

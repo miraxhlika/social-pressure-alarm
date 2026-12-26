@@ -30,6 +30,15 @@ This builds a local release with the JavaScript bundled in the app, so it can op
 
 If the build stops because the provisioning profile doesn't support a capability, open `ios/CheckpointAlarm.xcworkspace` in Xcode, select the phone and build once so Xcode refreshes the profile. After changing native settings in `app.json` or upgrading Expo, recreate the native project with `npx expo prebuild --platform ios --clean`.
 
+## Getting around the app
+
+Three tabs: **Today** (`app/(tabs)/index.tsx`), **People** (`circles.tsx`) and **You** (`account.tsx`). The file names are older than the tab names and stay, because invite links and sign-in return to `/circles` and `/account`.
+
+- Everything else opens on top of the tabs, including the full list of checkpoints at `/alarms`. It opens from **All checkpoints** on Today.
+- To go to a screen that may already be open underneath, use `router.dismissTo`. `router.replace` would add a second copy of it.
+- A screen opened from a link has nothing underneath. `hooks/use-go-back.ts` takes it to Today.
+- `lib/app-links.test.ts` checks that the addresses in widgets, Live Activities, invites and sign-in still have a screen.
+
 ## Supabase auth setup
 
 The app now uses provider-based auth only:
@@ -53,7 +62,7 @@ Before testing sign-in, configure both providers in the hosted Supabase project:
 
 ## Deleting an account
 
-**Delete account** in Settings removes the account, everything that belongs to it, and the Sign in with Apple link. It also clears this phone, including checkpoints from before signing in.
+**Delete account** in the You tab removes the account, everything that belongs to it, and the Sign in with Apple link. It also clears this phone, including checkpoints from before signing in.
 
 - `supabase/migrations/20261224090000_account_deletion.sql` hands each circle to whoever joined first when its owner's account is deleted, in the same transaction. This also covers deleting a user from the Supabase dashboard. Every other table follows the account by foreign key, so a new table with personal data needs `references auth.users (id) on delete cascade`.
 - `supabase/functions/delete-account/` ends the Apple link, then deletes the account. If Apple fails, nothing is deleted, and the app offers to go ahead without it.
@@ -82,7 +91,7 @@ After a miss, **I did it late** adds the time the person did it. It stays a miss
 
 ## Blocking and reporting
 
-The three dots next to someone in a circle, or on their check-in, open a sheet to report or block them. **Blocked people** in Settings lists everyone you blocked.
+The three dots next to someone in a circle, or on their check-in, open a sheet to report or block them. **Blocked people** in the You tab lists everyone you blocked.
 
 - A block works both ways and in every circle: no check-ins, cheers, nudges, replies, names or alerts. Nobody else notices.
 - Nobody stays in a circle run by someone they have a block with. An owner who blocks a member removes them and gets a new invite code. A member who blocks the owner leaves. If a circle is handed to someone, a member with a block between them leaves too.
@@ -132,7 +141,7 @@ Someone can send 20 reports a day. Reports go when either account is deleted, bu
 
 ## Privacy, terms and contact
 
-Settings and the sign-in screen link to these. Set them in `.env` for local builds, and in the `preview` and `production` environments in EAS:
+The You tab and the sign-in screen link to these. Set them in `.env` for local builds, and in the `preview` and `production` environments in EAS:
 
 - `EXPO_PUBLIC_PRIVACY_URL` and `EXPO_PUBLIC_TERMS_URL`: full `https://` addresses
 - `EXPO_PUBLIC_SUPPORT_EMAIL`: an address someone reads
@@ -150,7 +159,7 @@ While a checkpoint is ringing, or within 15 minutes of ringing while the app is 
 - `targets/checkpoint-live-activity/` holds the widget extension (SwiftUI). [`@bacons/apple-targets`](https://github.com/EvanBacon/expo-apple-targets) generates it into `ios/` during prebuild, with the bundle id `com.miraxhlika.socialpressurealarm.liveactivity`.
 - `modules/checkpoint-live-activity/` is a local Expo module that wraps ActivityKit for the app.
 - `modules/checkpoint-done-taps/` is a local Expo module that saves a "Done" tap on a reminder before JavaScript starts. `lib/lock-screen-done.ts` turns it into a clear, so it works with the app closed. Builds without the module open the app instead.
-- `lib/live-activity.ts` is the JS bridge. It does nothing on Android, on web, in Expo Go, on iOS below 16.2, or when Live Activities are turned off in Settings (in the app or in iOS).
+- `lib/live-activity.ts` is the JS bridge. It does nothing on Android, on web, in Expo Go, on iOS below 16.2, or when Live Activities are turned off, in the app or in iOS Settings.
 - `CheckpointActivityAttributes.swift` exists in both native folders and the two copies must match. `npm run test:scheduling` fails if they don't.
 
 Live Activities need a native build (they don't run in Expo Go):
@@ -197,7 +206,7 @@ To stop it without a deploy, set `enabled` to `false` for `server_card` in the `
 
 ## Usage events
 
-The app sends anonymous usage events to the `usage_events` table, mainly to see where people leave setup. **Share usage** in Settings turns this off, which also deletes the phone's random id and anything still waiting to be sent.
+The app sends anonymous usage events to the `usage_events` table, mainly to see where people leave setup. **Share usage** in the You tab turns this off, which also deletes the phone's random id and anything still waiting to be sent.
 
 - `lib/analytics-plan.ts` lists every event and the only fields it may carry. Names, notes, places, codes and ids of checkpoints, circles or accounts are never part of an event. A medication checkpoint is reported as `not_reported`.
 - `lib/analytics.ts` keeps events on the phone and sends them about two seconds later, and again whenever the app opens or goes to the background.
@@ -242,7 +251,7 @@ A check-in, the emergency stop, or a miss the app has seen removes every ring le
 
 ### Bedtime check
 
-A notice at 21:00 the evening before, only when something would go wrong with a checkpoint before noon: alarms aren't allowed, iOS doesn't hold the alarm, that run fell back to a reminder, or a scan checkpoint has no camera access. One notice names the worst and counts the others. **Bedtime check** in Settings turns it off.
+A notice at 21:00 the evening before, only when something would go wrong with a checkpoint before noon: alarms aren't allowed, iOS doesn't hold the alarm, that run fell back to a reminder, or a scan checkpoint has no camera access. One notice names the worst and counts the others. **Bedtime check** in the You tab turns it off.
 
 iOS can't check anything at 21:00 by itself. Each time checkpoints load or change, `lib/bedtime-check.ts` sets one dated notification if there is a problem now, and removes it once it's fixed. So a permission switched off afterwards isn't noticed until the app opens again, and with notifications off nothing can be said. The rules are in `lib/bedtime-check-plan.ts`.
 
@@ -274,7 +283,7 @@ The ring test sets alarms directly, without a checkpoint. It checks whether Appl
 npm run ios:ring-test -- --device
 ```
 
-This installs a release build with a **Ring test** row at the bottom of Settings. Development builds have it too, and store builds leave it out. Pick the situation you are testing, then the alarm rings after the delay and again a minute after Stop. Results stay on the phone until you clear them.
+This installs a release build with a **Ring test** row at the bottom of the You tab. Development builds have it too, and store builds leave it out. Pick the situation you are testing, then the alarm rings after the delay and again a minute after Stop. Results stay on the phone until you clear them.
 
 - `modules/checkpoint-alarm/` is a local Expo module that asks for alarm access and sets, lists and cancels alarms. `StopRingIntent` runs when Stop is tapped, also with the app closed, and sets the second ring.
 - One simulator build refused Stop’s intent. It worked with Xcode’s ad hoc signing on iOS 27.2 on 25 December 2026. If the alarm prompt fails, allow Alarms under Settings → Apps → Checkpoint Alarm. Confirm sound and background behavior on an iPhone.
@@ -299,7 +308,7 @@ A new wake-up checkpoint is finished by walking 30 steps, so it works on the fir
 
 ### Trying it in the simulator
 
-The simulator has no step counter and no NFC. In development and ring test builds, **Ring test** at the bottom of Settings has **Pretend to walk or tap**, with every way it can go. Other builds ignore it. It can also be set before the app starts:
+The simulator has no step counter and no NFC. In development and ring test builds, **Ring test** at the bottom of the You tab has **Pretend to walk or tap**, with every way it can go. Other builds ignore it. It can also be set before the app starts:
 
 ```bash
 xcrun simctl spawn booted defaults write com.miraxhlika.socialpressurealarm checkpointStepStandIn walks
