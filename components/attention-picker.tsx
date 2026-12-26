@@ -32,12 +32,15 @@ export function AttentionPicker({
   alarmBlockedReason = '',
   compact = false,
   onChange,
+  showsQuestion = !compact,
   value,
 }: {
   /** Why Alarm can't be picked now. The screen shows it too, with `AlarmCrowdedNote`. */
   alarmBlockedReason?: string;
   compact?: boolean;
   onChange: (value: CheckpointAttention) => void;
+  /** Off where a row around it already asks. */
+  showsQuestion?: boolean;
   value: CheckpointAttention;
 }) {
   const colors = getAppColors(useColorScheme());
@@ -49,11 +52,11 @@ export function AttentionPicker({
 
   return (
     <View style={styles.picker}>
-      {compact ? null : (
+      {showsQuestion ? (
         <Text accessibilityRole="header" style={[styles.question, { color: colors.text }]}>
           {QUESTION}
         </Text>
-      )}
+      ) : null}
       <OptionCards
         blockedReasons={alarmBlockedReason ? { alarm: alarmBlockedReason } : undefined}
         compact={compact}
