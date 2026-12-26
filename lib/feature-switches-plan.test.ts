@@ -1,4 +1,10 @@
-import { SWITCH_MAX_AGE_MS, isSwitchedOn, needsSwitchCheck, normalizeSavedSwitches } from './feature-switches-plan.ts';
+import {
+  SWITCH_MAX_AGE_MS,
+  hasSwitchChanged,
+  isSwitchedOn,
+  needsSwitchCheck,
+  normalizeSavedSwitches,
+} from './feature-switches-plan.ts';
 
 function assertEquals(actual: unknown, expected: unknown) {
   if (JSON.stringify(actual) !== JSON.stringify(expected)) {
@@ -13,6 +19,22 @@ Deno.test('a switch is on unless the server said it is off', () => {
   assertEquals(isSwitchedOn({ checkedAt: now, off: [] }, 'alarms'), true);
   assertEquals(isSwitchedOn({ checkedAt: now, off: ['other'] }, 'alarms'), true);
   assertEquals(isSwitchedOn({ checkedAt: now, off: ['alarms'] }, 'alarms'), false);
+});
+
+Deno.test('each feature has its own switch', () => {
+  const saved = { checkedAt: now, off: ['still_up'] };
+  assertEquals([isSwitchedOn(saved, 'alarms'), isSwitchedOn(saved, 'still_up')], [true, false]);
+  assertEquals(isSwitchedOn({ checkedAt: now, off: ['alarms'] }, 'still_up'), true);
+});
+
+Deno.test('only a switch that this version knows counts as a change', () => {
+  const answer = (...off: string[]) => ({ checkedAt: now, off });
+  assertEquals(hasSwitchChanged(null, answer()), false);
+  assertEquals(hasSwitchChanged(null, answer('still_up')), true);
+  assertEquals(hasSwitchChanged(answer('still_up'), answer()), true);
+  assertEquals(hasSwitchChanged(answer('alarms'), answer('still_up')), true);
+  assertEquals(hasSwitchChanged(answer('alarms'), answer('alarms')), false);
+  assertEquals(hasSwitchChanged(answer(), answer('other')), false);
 });
 
 Deno.test('the server is asked again only after a few hours', () => {

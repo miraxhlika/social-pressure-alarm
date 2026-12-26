@@ -158,6 +158,11 @@ public class CheckpointAlarmModule: Module {
     Function("clearRingLog") {
       RingLog.clear()
     }
+
+    /// Missing in builds without StillUpAnswer.swift.
+    Function("canAnswerStillUp") {
+      true
+    }
   }
 }
 

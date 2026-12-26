@@ -19,6 +19,8 @@ import { haptics } from '@/lib/haptics';
 import { endCheckpointActivity } from '@/lib/live-activity';
 import { listMySocialCircles } from '@/lib/social/circles';
 import { findCircleName, getOutcomeShareConfirmation } from '@/lib/social/settings';
+import { getStillUpPlanFor } from '@/lib/still-up';
+import { formatStillUpTime, getStillUpSuccessLine } from '@/lib/still-up-plan';
 import { useMaterialPreferences } from '@/providers/material-preferences';
 import { Alarm, SuccessHistoryEntry } from '@/types/alarm';
 
@@ -31,6 +33,8 @@ type SuccessState = {
   dayRuns: DayRun[];
   earnedGracePass: boolean;
   streak: number;
+  /** Empty when the checkpoint doesn't ask whether they are still up. */
+  stillUpLine: string;
 };
 
 function getLatestSuccessForAlarm(successHistory: SuccessHistoryEntry[], alarmId?: string) {
@@ -150,6 +154,10 @@ export default function SuccessScreen() {
             successEntry && store.gracePasses && store.gracePassEarnedAt === successEntry.confirmedAt
           ),
           streak: successEntry ? getCheckpointStreaks(store, successEntry.alarmId).current : 0,
+          stillUpLine: getStillUpSuccessLine(
+            successEntry && getStillUpPlanFor(successEntry.alarmId, successEntry.confirmedAt),
+            formatStillUpTime
+          ),
           shareConfirmation: practice ? '' : getOutcomeShareConfirmation(alarm?.socialSettings, 'confirmed'),
         });
         setIsLoading(false);
@@ -270,6 +278,9 @@ export default function SuccessScreen() {
           <View style={styles.titleBlock}>
             <Text accessibilityRole="header" maxFontSizeMultiplier={1.6} style={[styles.title, { color: colors.text }]}>{title}</Text>
             <Text style={[styles.subtitle, { color: colors.textSoft }]}>{subtitle}</Text>
+            {successState.stillUpLine ? (
+              <Text style={[styles.subtitle, { color: colors.textSoft }]}>{successState.stillUpLine}</Text>
+            ) : null}
           </View>
         </View>
 

@@ -1,6 +1,8 @@
 /** The rules for features that can be switched off from the server. No React Native imports so Deno can test it. */
 
-export type FeatureSwitch = 'alarms';
+/** `still_up` is the question some time after a check-in. */
+export const FEATURE_SWITCHES = ['alarms', 'still_up'] as const;
+export type FeatureSwitch = (typeof FEATURE_SWITCHES)[number];
 
 export type SavedSwitches = {
   checkedAt: number;
@@ -12,6 +14,11 @@ export const SWITCH_MAX_AGE_MS = 4 * 60 * 60 * 1000;
 
 export function isSwitchedOn(saved: SavedSwitches | null, key: FeatureSwitch) {
   return !saved?.off.includes(key);
+}
+
+/** Whether the new answer turns a feature this version knows on or off. */
+export function hasSwitchChanged(before: SavedSwitches | null, after: SavedSwitches | null) {
+  return FEATURE_SWITCHES.some((key) => isSwitchedOn(before, key) !== isSwitchedOn(after, key));
 }
 
 export function needsSwitchCheck(saved: SavedSwitches | null, now: number) {

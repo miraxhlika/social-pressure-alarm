@@ -71,6 +71,7 @@ import { Fonts, Radius, Spacing, TabularType, TextPresets, getAppColors, Gutter 
 import { useAskToReach } from '@/hooks/use-ask-to-reach';
 import { useColorScheme } from '@/hooks/use-color-scheme';
 import { readCrowding, useCrowdingAlarm } from '@/hooks/use-crowding-alarm';
+import { useCanAskStillUp } from '@/hooks/use-still-up';
 import { trackAnalyticsEvent } from '@/lib/analytics';
 import {
   ALARM_RUNTIME_CACHE_MAX_AGE_MS,
@@ -127,6 +128,7 @@ import {
 } from '@/lib/social/circles';
 import { findCircleName, getSharedOutcomeLabel } from '@/lib/social/settings';
 import { SocialCircleSummary } from '@/lib/social/types';
+import { STILL_UP_CHOICES, describeStillUpChoice, getStillUpChoiceLabel } from '@/lib/still-up-plan';
 import { useAppDialog } from '@/providers/app-dialog-provider';
 import { useSocialSession } from '@/providers/social-session-provider';
 import {
@@ -143,6 +145,7 @@ import {
   MAX_CHECKPOINT_NAME_LENGTH,
   RepeatSchedule,
   RepeatWeekday,
+  StillUpMinutes,
   UseCaseType,
 } from '@/types/alarm';
 
@@ -440,6 +443,8 @@ export default function CreateAlarmScreen() {
   const gracePeriodSeconds = windowChoice.seconds;
   // Null until someone picks one, so it follows the category.
   const [pickedAttention, setPickedAttention] = useState<CheckpointAttention | null>(null);
+  // Undefined until someone picks, and that is off.
+  const [stillUpMinutes, setStillUpMinutes] = useState<StillUpMinutes | undefined>(undefined);
   // What the window was last made to fit. Null makes it fit again.
   const [fittedAttention, setFittedAttention] = useState<CheckpointAttention | null>(null);
   // The other checkpoints, because two alarms can't start close together.
@@ -770,6 +775,7 @@ export default function CreateAlarmScreen() {
           setRepeatDays(prefilledRepeat.repeatDays);
         }
         setPickedAttention(prefilledAttention);
+        setStillUpMinutes(undefined);
         setWindowChoice({
           seconds:
             Number.isFinite(prefilledGracePeriod) && prefilledGracePeriod >= 15
@@ -803,6 +809,7 @@ export default function CreateAlarmScreen() {
         setChecklistItems([]);
         setSoundId(undefined);
         setPickedAttention(null);
+        setStillUpMinutes(undefined);
         setExpectedQrPayload('');
         setLinkMode('scanQr');
         setProofCodeCapturedAt(null);
@@ -849,6 +856,7 @@ export default function CreateAlarmScreen() {
       );
       // From before there was a choice, so it stays the reminder it has always been.
       setPickedAttention(alarm.attention ?? 'reminder');
+      setStillUpMinutes(alarm.stillUpMinutes);
       setWindowChoice({ seconds: String(alarm.gracePeriodSeconds), raisedFrom: null });
       setFittedAttention(null);
     };
@@ -1423,6 +1431,7 @@ export default function CreateAlarmScreen() {
         soundId,
         // Where nobody was asked, what was saved before stays, also when that is nothing.
         attention: canChooseAttention ? attention : sourceAlarm?.attention,
+        stillUpMinutes,
         repeatSchedule,
         repeatDays: repeatSchedule === 'custom' ? repeatDays : undefined,
         timezone: getDeviceTimezone(),
@@ -1598,6 +1607,7 @@ export default function CreateAlarmScreen() {
     shareSuccesses,
     socialMode,
     soundId,
+    stillUpMinutes,
     sourceAlarm,
     start,
     time,
@@ -1743,6 +1753,9 @@ export default function CreateAlarmScreen() {
           notes={notes}
           onAddChecklistItem={handleAddChecklistItem}
           onAttentionChange={setPickedAttention}
+          areNotificationsOff={notificationPermissionState !== 'granted'}
+          onStillUpChange={setStillUpMinutes}
+          stillUpMinutes={stillUpMinutes}
           onCompletionMethodChange={setCompletionMethod}
           onDismissKeyboard={dismissKeyboard}
           onExpectedCodePress={handleContinueToLinkCode}
@@ -1906,6 +1919,9 @@ function CreateDetailsStep({
   notes,
   onAddChecklistItem,
   onAttentionChange,
+  areNotificationsOff,
+  onStillUpChange,
+  stillUpMinutes = 0,
   onCompletionMethodChange,
   onDismissKeyboard,
   onExpectedCodePress,
@@ -1978,6 +1994,9 @@ function CreateDetailsStep({
   notes: string;
   onAddChecklistItem: (label: string) => boolean;
   onAttentionChange: (value: CheckpointAttention) => void;
+  areNotificationsOff: boolean;
+  onStillUpChange: (value: StillUpMinutes) => void;
+  stillUpMinutes?: StillUpMinutes;
   onCompletionMethodChange: (value: CompletionMethod) => void;
   onDismissKeyboard: () => void;
   onExpectedCodePress: () => void;
@@ -2030,6 +2049,7 @@ function CreateDetailsStep({
   windowRaisedFrom: string | null;
 }) {
   const largeText = useWindowDimensions().fontScale >= 1.3;
+  const canAskStillUp = useCanAskStillUp();
   const [initialName] = useState(label);
   const [showMoreOptions, setShowMoreOptions] = useState(false);
   const { headroomStyle, report: reportDisclosure } = useDisclosureScroll(scrollRef, releaseScrollRef);
@@ -2274,6 +2294,27 @@ function CreateDetailsStep({
           <DisclosureContent expanded={showsAlarmAccessNote}>
             <View style={styles.attentionNote}>
               <AlarmAccessNote />
+            </View>
+          </DisclosureContent>
+          <DisclosureContent expanded={canAskStillUp && attention === 'alarm'}>
+            <View style={styles.stillUp}>
+              <Text accessibilityRole="header" style={[styles.stillUpTitle, { color: colors.text }]}>
+                Check I’m still up
+              </Text>
+              <View style={styles.optionGrid}>
+                {STILL_UP_CHOICES.map((minutes) => (
+                  <OptionChip
+                    key={minutes}
+                    onPress={() => onStillUpChange(minutes)}
+                    selected={stillUpMinutes === minutes}
+                    style={[styles.stillUpChip, largeText && { flexBasis: '40%' }]}
+                    title={getStillUpChoiceLabel(minutes)}
+                  />
+                ))}
+              </View>
+              <Text style={[styles.stillUpHelp, { color: colors.textSoft }]}>
+                {describeStillUpChoice(stillUpMinutes, areNotificationsOff)}
+              </Text>
             </View>
           </DisclosureContent>
         </View>
@@ -3828,6 +3869,28 @@ const styles = StyleSheet.create({
   },
   attentionNote: {
     paddingTop: Spacing.sm,
+  },
+  stillUp: {
+    gap: Spacing.md,
+    paddingTop: Spacing.xl,
+  },
+  stillUpTitle: {
+    ...TextPresets.label,
+    fontSize: 17,
+    fontWeight: '500',
+    letterSpacing: -0.2,
+    lineHeight: 23,
+  },
+  stillUpChip: {
+    // All four in one row.
+    alignItems: 'center',
+    flexBasis: '20%',
+    paddingHorizontal: Spacing.xs,
+  },
+  stillUpHelp: {
+    ...TextPresets.body,
+    fontSize: 15,
+    lineHeight: 20,
   },
   editorBlock: {
     gap: Spacing.md,

@@ -1,4 +1,6 @@
 import {
+  FEATURE_SWITCHES,
+  hasSwitchChanged,
   isSwitchedOn,
   needsSwitchCheck,
   normalizeSavedSwitches,
@@ -52,7 +54,7 @@ export async function refreshFeatureSwitches(): Promise<boolean> {
 
   try {
     const { data, error } = await waitAtMost(
-      Promise.resolve(client.from('app_switches').select('key, enabled').eq('key', 'alarms').retry(false)),
+      Promise.resolve(client.from('app_switches').select('key, enabled').in('key', [...FEATURE_SWITCHES]).retry(false)),
       REQUEST_TIME_LIMIT_MS
     );
 
@@ -60,11 +62,11 @@ export async function refreshFeatureSwitches(): Promise<boolean> {
       return false;
     }
 
-    const wasOn = isFeatureOn('alarms');
+    const before = saved;
     const rows = (data ?? []) as { key: string; enabled: boolean }[];
     saved = { checkedAt: now, off: rows.filter((row) => row.enabled === false).map((row) => row.key) };
     await writeDeviceStorageValue(SWITCHES_STORAGE_KEY, JSON.stringify(saved)).catch(() => null);
-    return isFeatureOn('alarms') !== wasOn;
+    return hasSwitchChanged(before, saved);
   } catch {
     return false;
   }

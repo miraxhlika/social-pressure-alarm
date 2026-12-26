@@ -14,6 +14,7 @@ Pod::Spec.new do |s|
   s.static_framework = true
 
   s.dependency 'ExpoModulesCore'
+  s.dependency 'ExpoNotifications'
 
   # AlarmKit ships with iOS 26. Weak-link it so the app still launches on older
   # iOS; every AlarmKit call is behind `#available(iOS 26.0, *)`.
