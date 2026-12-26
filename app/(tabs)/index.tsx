@@ -688,6 +688,7 @@ function WeekRecord({
 function OfferCard({
   actionLabel,
   body,
+  busyLabel,
   isBusy = false,
   onAction,
   onDismiss,
@@ -695,6 +696,7 @@ function OfferCard({
 }: {
   actionLabel: string;
   body: string;
+  busyLabel?: string;
   isBusy?: boolean;
   onAction: () => void;
   onDismiss: () => void;
@@ -715,7 +717,14 @@ function OfferCard({
           <Text style={[styles.offerBody, { color: colors.textSoft }]}>{body}</Text>
         </View>
         <View style={[styles.offerActions, isLargeText && styles.offerActionsStacked]}>
-          <AppButton disabled={isBusy} label={actionLabel} onPress={onAction} size="compact" style={buttonStyle} />
+          <AppButton
+            busy={isBusy}
+            busyLabel={busyLabel}
+            label={actionLabel}
+            onPress={onAction}
+            size="compact"
+            style={buttonStyle}
+          />
           <AppButton
             disabled={isBusy}
             label="Not now"
@@ -744,8 +753,9 @@ function ComebackCard({
 }) {
   return (
     <OfferCard
-      actionLabel={isSpending ? 'Using pass…' : 'Use Grace Pass'}
+      actionLabel="Use Grace Pass"
       body={`Your Grace Pass can cover it and keep your streak of ${comeback.preservedStreak}.`}
+      busyLabel="Using your pass"
       isBusy={isSpending}
       onAction={() => void onUse(comeback)}
       onDismiss={() => void onDismiss(comeback)}
@@ -1257,8 +1267,9 @@ export default function TodayScreen() {
             />
           ) : suggestedAlarm ? (
             <OfferCard
-              actionLabel={isSwitchingToAlarm ? 'Changing…' : 'Make it an alarm'}
+              actionLabel="Make it an alarm"
               body={getAlarmSuggestionBody(suggestedAlarm)}
+              busyLabel="Changing"
               isBusy={isSwitchingToAlarm}
               key="suggestion"
               onAction={() => void handleSwitchToAlarm(suggestedAlarm)}

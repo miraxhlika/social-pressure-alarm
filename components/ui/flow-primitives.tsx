@@ -255,14 +255,18 @@ export function FlowFooterButton({
   label,
   onPress,
   disabled,
+  busy,
+  busyLabel,
   icon,
 }: {
   label: string;
   onPress: () => void;
   disabled?: boolean;
+  busy?: boolean;
+  busyLabel?: string;
   icon?: IconName;
 }) {
-  return <AppButton disabled={disabled} icon={icon} label={label} onPress={onPress} />;
+  return <AppButton busy={busy} busyLabel={busyLabel} disabled={disabled} icon={icon} label={label} onPress={onPress} />;
 }
 
 export function FlowMetricTile({

@@ -261,7 +261,8 @@ export default function CircleSettingsScreen() {
           </View>
 
           <AppButton
-            disabled={isBusy}
+            busy={isBusy}
+            busyLabel="Leaving circle"
             label="Leave circle"
             onPress={() => {
               void handleLeave();

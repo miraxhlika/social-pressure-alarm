@@ -1231,8 +1231,8 @@ export default function CirclesScreen() {
         <>
           {invite ? (
             <CircleInviteCard
-              actionLabel={isSubmitting ? 'Joining…' : 'Join circle'}
-              disabled={isSubmitting}
+              actionLabel="Join circle"
+              busy={isSubmitting}
               onAction={() => {
                 void handleAcceptInvite();
               }}
@@ -1403,8 +1403,9 @@ export default function CirclesScreen() {
                     </View>
                     {canLoadOlderActivity ? (
                       <AppButton
-                        disabled={isLoadingOlderActivity}
-                        label={isLoadingOlderActivity ? 'Loading…' : 'Load older activity'}
+                        busy={isLoadingOlderActivity}
+                        busyLabel="Loading older activity"
+                        label="Load older activity"
                         onPress={() => {
                           void handleLoadOlderActivity();
                         }}
@@ -1430,8 +1431,9 @@ export default function CirclesScreen() {
                     </View>
                     {canLoadOlderActivity ? (
                       <AppButton
-                        disabled={isLoadingOlderActivity}
-                        label={isLoadingOlderActivity ? 'Loading…' : 'Look further back'}
+                        busy={isLoadingOlderActivity}
+                        busyLabel="Loading older activity"
+                        label="Look further back"
                         onPress={() => {
                           void handleLoadOlderActivity();
                         }}
@@ -1612,8 +1614,9 @@ export default function CirclesScreen() {
                       value={circleDescription}
                     />
                     <AppButton
-                      disabled={isSubmitting}
-                      label={isSubmitting ? 'Creating…' : 'Create circle'}
+                      busy={isSubmitting}
+                      busyLabel="Creating circle"
+                      label="Create circle"
                       onPress={handleCreateCircle}
                     />
                   </View>
@@ -1650,8 +1653,9 @@ export default function CirclesScreen() {
                       </View>
                     ) : null}
                     <AppButton
-                      disabled={isSubmitting}
-                      label={isSubmitting ? 'Joining…' : user ? 'Join circle' : 'Check code'}
+                      busy={isSubmitting}
+                      busyLabel="Joining"
+                      label={user ? 'Join circle' : 'Check code'}
                       onPress={handleJoinCircle}
                     />
                   </View>
@@ -1677,14 +1681,14 @@ function isInviteCode(code: string) {
 
 function CircleInviteCard({
   actionLabel,
-  disabled,
+  busy,
   onAction,
   onDismiss,
   onEdit,
   preview,
 }: {
   actionLabel: string;
-  disabled?: boolean;
+  busy?: boolean;
   onAction: () => void;
   onDismiss: () => void;
   onEdit: (event: GestureResponderEvent) => void;
@@ -1702,12 +1706,12 @@ function CircleInviteCard({
         : `${formatMemberCount(preview.memberCount)}. Only the check-ins you choose to share are visible.`}
       tone="primary">
       {preview !== null ? (
-        <AppButton disabled={disabled}
+        <AppButton busy={busy} busyLabel="Joining"
           label={preview ? actionLabel : actionLabel.startsWith('Sign') ? 'Sign in to verify' : 'Verify and join'}
           onPress={onAction} />
       ) : null}
-      <AppButton disabled={disabled} label="Edit code" onPress={onEdit} variant="secondary" />
-      <AppButton disabled={disabled} label="Cancel" onPress={onDismiss} variant="ghost" />
+      <AppButton disabled={busy} label="Edit code" onPress={onEdit} variant="secondary" />
+      <AppButton disabled={busy} label="Cancel" onPress={onDismiss} variant="ghost" />
     </StateCard>
   );
 }
@@ -1810,8 +1814,6 @@ function NudgePillButton({
   onPress: () => void;
   person: string;
 }) {
-  const isDisabled = hasNudged || isNudging;
-
   return (
     <AppButton
       accessibilityLabel={
@@ -1821,8 +1823,9 @@ function NudgePillButton({
             ? `Sending nudge to ${person}`
             : `Choose a nudge for ${person}`
       }
-      disabled={isDisabled}
-      label={hasNudged ? 'Nudged' : isNudging ? 'Sending…' : 'Nudge'}
+      busy={isNudging}
+      disabled={hasNudged}
+      label={hasNudged ? 'Nudged' : 'Nudge'}
       onPress={onPress}
       size="compact"
       variant={hasNudged ? 'secondary' : 'primary'}
@@ -2021,8 +2024,9 @@ function CircleActivityCard({
               ))}
               {item.nudges.canReply ? (
                 <AppButton
-                  disabled={isReplying}
-                  label={isReplying ? 'Sending…' : `Reply “${NUDGE_REPLY.text}”`}
+                  busy={isReplying}
+                  busyLabel="Sending reply"
+                  label={`Reply “${NUDGE_REPLY.text}”`}
                   onPress={() => onReplyToNudge(item)}
                   size="compact"
                   variant="tonal"

@@ -557,11 +557,11 @@ export default function CreateAlarmScreen() {
       footerButtonLabel = 'Link a code';
       footerHelperCopy = 'Scan a QR code or barcode at the real place or object.';
     } else {
-      footerButtonLabel = isSaving ? 'Saving…' : saveLabel;
+      footerButtonLabel = saveLabel;
       footerHelperCopy = saveHelperCopy;
     }
   } else if (shouldSaveFromDetailsStep) {
-    footerButtonLabel = isSaving ? 'Saving…' : saveLabel;
+    footerButtonLabel = saveLabel;
     footerHelperCopy = saveHelperCopy;
   } else {
     footerHelperCopy =
@@ -1668,7 +1668,8 @@ export default function CreateAlarmScreen() {
                 </Pressable>
               ) : null}
               <FlowFooterButton
-                disabled={isSaving}
+                busy={isSaving}
+                busyLabel="Saving"
                 icon={blocked || canSaveCheckpoint ? undefined : activeStep === 2 ? 'scan' : undefined}
                 label={footerButtonLabel}
                 onPress={

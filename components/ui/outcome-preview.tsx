@@ -3,6 +3,7 @@ import { Text, View } from 'react-native';
 
 import { AppButton } from '@/components/ui/app-button';
 import { Plot } from '@/components/ui/plot';
+import { SpinnerText } from '@/components/ui/spinner';
 import { AppColors, TextPresets } from '@/constants/theme';
 import { listCircleMembers } from '@/lib/social/circles';
 
@@ -62,10 +63,18 @@ export function CircleOutcomeChoices({ circleId, colors, misses, clears, childre
   if (!names?.length) {
     return (
       <View style={{ gap: 8 }}>
-        <Text style={[TextPresets.body, { color: colors.textSoft }]}>
-          {failed ? 'Couldn’t verify who can see outcomes.' : names ? 'You’re the only member.' : 'Checking circle members…'}
-          {(misses || clears) && ' Your existing sharing selection is still on. Choose Private to stop sharing.'}
-        </Text>
+        {failed || names ? (
+          <Text style={[TextPresets.body, { color: colors.textSoft }]}>
+            {failed ? 'Couldn’t verify who can see outcomes.' : 'You’re the only member.'}
+          </Text>
+        ) : (
+          <SpinnerText label="Checking circle members" textStyle={TextPresets.body} />
+        )}
+        {(misses || clears) && (
+          <Text style={[TextPresets.body, { color: colors.textSoft }]}>
+            Your existing sharing selection is still on. Choose Private to stop sharing.
+          </Text>
+        )}
         {failed && <AppButton label="Retry" onPress={() => { setFailed(false); setAttempt(value => value + 1); }} size="compact" />}
       </View>
     );

@@ -119,16 +119,20 @@ export default function SyncScreen() {
       <View style={styles.actions}>
         {supportsAppleSignIn ? (
           <AppButton
+            busy={authProviderInFlight === 'apple'}
+            busyLabel="Signing in with Apple"
             disabled={isSyncing}
             icon="logo-apple"
-            label={authProviderInFlight === 'apple' ? 'Signing in with Apple…' : 'Continue with Apple'}
+            label="Continue with Apple"
             onPress={() => void handleEnableSync('apple')}
           />
         ) : null}
         <AppButton
+          busy={authProviderInFlight === 'google'}
+          busyLabel="Signing in with Google"
           disabled={isSyncing}
           icon="logo-google"
-          label={authProviderInFlight === 'google' ? 'Signing in with Google…' : 'Continue with Google'}
+          label="Continue with Google"
           onPress={() => void handleEnableSync('google')}
           variant={supportsAppleSignIn ? 'secondary' : 'primary'}
         />

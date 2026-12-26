@@ -17,6 +17,7 @@ import { SoundscapePicker } from '@/components/soundscape-picker';
 import { LoadingBlock } from '@/components/ui/loading-block';
 import { StateCard } from '@/components/ui/state-card';
 import { StatusPill } from '@/components/ui/status-pill';
+import { Spinner, SpinnerText } from '@/components/ui/spinner';
 import { disclosureTiming } from '@/constants/motion';
 import { Fonts, Radius, Spacing, TextPresets, getAppColors, Gutter } from '@/constants/theme';
 import { useAlarmAttention } from '@/hooks/use-alarm-attention';
@@ -966,22 +967,25 @@ export default function AccountScreen() {
                     <FeedbackMessage colors={profileFeedbackColors} message={profileFeedback.message} />
                   ) : null}
                   <AppButton
-                    disabled={isProfileSubmitting || isProfileLoading}
-                    label={isProfileSubmitting || isProfileLoading ? 'Saving…' : 'Save changes'}
+                    busy={isProfileSubmitting || isProfileLoading}
+                    busyLabel="Saving"
+                    label="Save changes"
                     onPress={handleSaveProfile}
                   />
                   <Pressable
                     accessibilityLabel={isSigningOut ? 'Signing out' : 'Sign out'}
                     accessibilityRole="button"
+                    accessibilityState={{ busy: isSigningOut, disabled: isSigningOut }}
                     disabled={isSigningOut}
                     onPress={handleSignOut}
                     style={({ pressed }) => [
                       styles.signOutAction,
-                      { borderTopColor: colors.line, opacity: isSigningOut ? 0.5 : pressed ? 0.6 : 1 },
+                      { borderTopColor: colors.line, opacity: pressed ? 0.6 : 1 },
                     ]}>
-                    <Text style={[styles.signOutTitle, { color: colors.danger }]}>
-                      {isSigningOut ? 'Signing out…' : 'Sign out'}
-                    </Text>
+                    <View style={styles.signOutHeading}>
+                      <Text style={[styles.signOutTitle, { color: colors.danger }]}>Sign out</Text>
+                      {isSigningOut ? <Spinner color={colors.danger} size={18} /> : null}
+                    </View>
                     <Text style={[styles.signOutDescription, { color: colors.textSoft }]}>
                       Sync and circles stop on this device.
                     </Text>
@@ -1171,7 +1175,7 @@ export default function AccountScreen() {
           <View style={styles.settingsDetailSlot}>
             <AppCard tone="transparent" variant="inline" style={styles.settingsDetailCard}>
               {isReminderPreferencesLoading ? (
-                <Text style={[styles.helperCaption, { color: colors.muted }]}>Loading your reminders…</Text>
+                <SpinnerText label="Loading your reminders" textStyle={styles.helperCaption} />
               ) : (
                 <>
                   <PreferenceSwitch
@@ -1222,14 +1226,10 @@ export default function AccountScreen() {
                     <FeedbackMessage colors={reminderFeedbackColors} message={reminderFeedback.message} />
                   ) : null}
                   <AppButton
-                    disabled={isReminderPreferencesSubmitting || !hasUnsavedReminderChanges}
-                    label={
-                      isReminderPreferencesSubmitting
-                        ? 'Saving…'
-                        : hasUnsavedReminderChanges
-                          ? 'Save changes'
-                          : 'Saved'
-                    }
+                    busy={isReminderPreferencesSubmitting}
+                    busyLabel="Saving"
+                    disabled={!hasUnsavedReminderChanges}
+                    label={hasUnsavedReminderChanges ? 'Save changes' : 'Saved'}
                     onPress={handleSaveReminderPreferences}
                     variant={hasUnsavedReminderChanges ? 'primary' : 'secondary'}
                   />
@@ -1258,7 +1258,7 @@ export default function AccountScreen() {
           hidesSubtitle
           subtitle="Save or transfer your data"
           title="Export data"
-          value={isExportingData ? 'Working' : undefined}
+          busy={isExportingData}
           onPress={() => void runDataAction(handleExportData)}
         />
         <SettingsRow
@@ -1266,7 +1266,7 @@ export default function AccountScreen() {
           disabled={isDataBusy}
           subtitle={user ? 'Checkpoints and history. Your account stays.' : 'Permanently delete your data'}
           title="Delete data"
-          value={isDeletingData ? 'Working' : undefined}
+          busy={isDeletingData}
           onPress={() => void runDataAction(handleDeleteData)}
         />
         {user ? (
@@ -1275,7 +1275,7 @@ export default function AccountScreen() {
             disabled={isDataBusy}
             subtitle="Your account and everything in it"
             title="Delete account"
-            value={isDeletingAccount ? 'Working' : undefined}
+            busy={isDeletingAccount}
             onPress={() => void runDataAction(handleDeleteAccount)}
           />
         ) : null}
@@ -1362,6 +1362,7 @@ function SettingsPanelHeader({
 }
 
 function SettingsRow({
+  busy = false,
   destructive = false,
   disabled = false,
   hidesSubtitle = false,
@@ -1371,6 +1372,8 @@ function SettingsRow({
   title,
   value,
 }: {
+  /** Its action is under way. A spinner stands in for the arrow. */
+  busy?: boolean;
   destructive?: boolean;
   disabled?: boolean;
   /** Keeps the explanation for screen readers when the title says enough on its own. */
@@ -1392,8 +1395,8 @@ function SettingsRow({
   return (
     <Pressable
       accessibilityRole="button"
-      accessibilityLabel={`${title}. ${subtitle}${value ? `. ${value}` : ''}`}
-      accessibilityState={{ disabled, expanded: isExpanded }}
+      accessibilityLabel={`${title}. ${subtitle}${value ? `. ${value}` : ''}${busy ? '. Working' : ''}`}
+      accessibilityState={{ busy, disabled, expanded: isExpanded }}
       disabled={disabled}
       onPress={() => {
         haptics.selection();
@@ -1403,7 +1406,7 @@ function SettingsRow({
         styles.settingsRow,
         { borderTopColor: colors.line },
         pressed ? styles.rowPressed : null,
-        disabled && styles.rowDisabled,
+        disabled && !busy && styles.rowDisabled,
       ]}>
       <View style={styles.settingsCopy}>
         <Text maxFontSizeMultiplier={2.4} style={[styles.settingsTitle, { color: destructive ? colors.danger : colors.text }]}>{title}</Text>
@@ -1413,7 +1416,9 @@ function SettingsRow({
         {isStacked ? valueText : null}
       </View>
       {isStacked ? null : valueText}
-      {typeof isExpanded === 'boolean' ? (
+      {busy ? (
+        <Spinner size={18} />
+      ) : typeof isExpanded === 'boolean' ? (
         <SettingsDisclosureChevron color={colors.muted} expanded={isExpanded} size={17} />
       ) : (
         <Ionicons color={colors.muted} name="chevron-forward" size={17} />
@@ -1613,6 +1618,11 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     minHeight: 60,
     paddingTop: Spacing.lg,
+  },
+  signOutHeading: {
+    alignItems: 'center',
+    flexDirection: 'row',
+    gap: Spacing.sm,
   },
   signOutTitle: {
     ...TextPresets.label,

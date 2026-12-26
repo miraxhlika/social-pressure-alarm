@@ -26,6 +26,7 @@ import { scheduleOnRN } from 'react-native-worklets';
 
 import { AppButton } from '@/components/ui/app-button';
 import { GlassMaterial } from '@/components/ui/glass-surface';
+import { SpinnerText } from '@/components/ui/spinner';
 import { emergencyStopTiming, settleTiming } from '@/constants/motion';
 import { ClockDisplay, Fonts, Radius, Spacing, TextPresets, getAppColors, withAlpha } from '@/constants/theme';
 import { useColorScheme } from '@/hooks/use-color-scheme';
@@ -365,14 +366,14 @@ export function EmergencyStop({
   const isOff = state.phase === 'saving' || state.phase === 'unsaved';
   const title = isOff ? 'The alarm is off' : 'Emergency stop';
   const body = state.phase === 'saving'
-    ? 'Saving this run as missed…'
+    ? 'Saving this run as missed'
     : state.phase === 'unsaved'
       ? UNSAVED_COPY[state.reason]
       : canRecord
         ? `This ends the alarm without checking in, and records this run as missed.${isMissShared ? ' Your circle will see the miss.' : ''}`
         : 'This ends the alarm without checking in. The checkpoint hasn’t loaded, so the miss may not be recorded.';
   const status = state.phase === 'stopping'
-    ? 'Stopping the alarm…'
+    ? 'Stopping the alarm'
     : isRunning
       ? isCountdown ? 'You can still cancel.' : 'Let go to cancel.'
       : state.phase === 'ready' && state.note
@@ -432,7 +433,11 @@ export function EmergencyStop({
             <ScrollView alwaysBounceVertical={false} style={styles.copyScroll}>
               <View accessible accessibilityLabel={`${title}. ${body}`} accessibilityRole="header" ref={copyRef} style={styles.copy}>
                 <Text maxFontSizeMultiplier={MAX_FONT_SCALE} style={[styles.title, { color: colors.text }]}>{title}</Text>
-                <Text maxFontSizeMultiplier={MAX_FONT_SCALE} style={[styles.body, { color: colors.textSoft }]}>{body}</Text>
+                {state.phase === 'saving' ? (
+                  <SpinnerText label={body} maxFontSizeMultiplier={MAX_FONT_SCALE} textStyle={styles.body} />
+                ) : (
+                  <Text maxFontSizeMultiplier={MAX_FONT_SCALE} style={[styles.body, { color: colors.textSoft }]}>{body}</Text>
+                )}
               </View>
             </ScrollView>
 
@@ -480,14 +485,25 @@ export function EmergencyStop({
                   />
                 )}
 
-                <Text
-                  maxFontSizeMultiplier={MAX_FONT_SCALE}
-                  style={[
-                    styles.status,
-                    { color: state.phase === 'ready' && state.note === 'still-on' ? colors.danger : colors.textSoft, minHeight: statusHeight },
-                  ]}>
-                  {status}
-                </Text>
+                <View style={{ minHeight: statusHeight }}>
+                  {state.phase === 'stopping' ? (
+                    <SpinnerText
+                      label={status}
+                      maxFontSizeMultiplier={MAX_FONT_SCALE}
+                      style={styles.statusBusy}
+                      textStyle={styles.status}
+                    />
+                  ) : (
+                    <Text
+                      maxFontSizeMultiplier={MAX_FONT_SCALE}
+                      style={[
+                        styles.status,
+                        { color: state.phase === 'ready' && state.note === 'still-on' ? colors.danger : colors.textSoft },
+                      ]}>
+                      {status}
+                    </Text>
+                  )}
+                </View>
 
                 {isCountdown ? null : (
                   <Pressable
@@ -616,6 +632,9 @@ const styles = StyleSheet.create({
     fontSize: 15,
     lineHeight: STATUS_LINE_HEIGHT,
     textAlign: 'center',
+  },
+  statusBusy: {
+    justifyContent: 'center',
   },
   link: {
     alignItems: 'center',
