@@ -1602,6 +1602,12 @@ async function endRings({ alarm, scheduledFor }: ResolvedRun) {
   }
 }
 
+/** After a check-in or a miss, the reminders already shown for that run go too. Never fails. */
+async function dismissFinishedReminders(alarms: readonly Alarm[]) {
+  const { dismissFinishedRemindersAsync } = await import('@/lib/notifications');
+  await dismissFinishedRemindersAsync(alarms);
+}
+
 /**
  * Turns "Done" taps on reminders into clears. Runs before anything else looks at
  * the store, so a run finished from the Lock Screen is never marked missed first.
@@ -1662,7 +1668,10 @@ async function applyLockScreenClears(scope: string) {
   // Only now: until the clear is saved, the tap is the only record of it.
   remove();
   // Ended here because no screen opens to do it, and before iOS suspends the app again.
-  await Promise.all(clearedIds.map((alarmId) => endCheckpointActivity(alarmId)));
+  await Promise.all([
+    ...clearedIds.map((alarmId) => endCheckpointActivity(alarmId)),
+    dismissFinishedReminders(clearedRuns.map(({ alarm }) => alarm)),
+  ]);
   void flushAlarmEventQueue();
 }
 
@@ -1796,6 +1805,8 @@ async function hydrateAlarmRuntimeForCurrentUserUncached(activeScope: string) {
   const savedStore = await syncReminders(activeScope).finally(() => {
     lastReminderSyncAt = Date.now();
   });
+  // Also after a miss nobody was there for, or a check-in on another phone.
+  void dismissFinishedReminders(savedStore.alarms.filter((alarm) => alarm.isActive));
 
   if (!account || !merged.alarmIdMap) {
     return savedStore;
@@ -2306,6 +2317,7 @@ export async function resolveAlarm(
   const hasRings = updatedAlarm.notificationRegistrations?.some(({ kind }) => kind === 'ring') ?? false;
   const isOver = outcome === 'confirmed' || options.emergencyStoppedAt !== undefined || hasRings;
   await endRings({ alarm: updatedAlarm, scheduledFor: result.run });
+  void dismissFinishedReminders([updatedAlarm]);
 
   // This run may still have reminders to come: the one at its start after an
   // early check-in, or the last call. Nobody should be asked again. Alarms also
