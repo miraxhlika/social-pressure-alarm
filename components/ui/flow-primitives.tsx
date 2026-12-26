@@ -90,7 +90,7 @@ export function FlowTopBar({
         ) : null}
       </View>
 
-      <View style={[styles.topBarActionSlot, styles.topBarActionSlotEnd]}>
+      <View style={[styles.topBarActionSlot, styles.topBarActionSlotEnd, page && styles.topBarPageActionSlot]}>
         {(rightIcon || rightLabel) && onRightPress ? (
           <Pressable
             accessibilityLabel={rightActionLabel}
@@ -305,6 +305,11 @@ const styles = StyleSheet.create({
   },
   topBarActionSlotEnd: {
     alignItems: 'flex-end',
+  },
+  // Centred on the title line, not the whole block, so a subtitle never moves the button between tabs.
+  topBarPageActionSlot: {
+    alignSelf: 'flex-start',
+    marginTop: -3,
   },
   topBarAction: {
     borderRadius: Radius.pill,
