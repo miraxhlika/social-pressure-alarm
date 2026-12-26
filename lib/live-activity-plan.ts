@@ -115,18 +115,24 @@ export function getCheckpointActivityBadge(
     'completionMethod' | 'proofCodeType' | 'proofMethod' | 'proofTagId' | 'checklistItems'
   >
 ): { kind: CheckpointActivityBadgeKind; label: string } {
-  if ((alarm.checklistItems?.length ?? 0) > 0) {
+  const proof = getProof(alarm);
+  const hasChecklist = (alarm.checklistItems?.length ?? 0) > 0;
+
+  // Walking or reaching a tag takes getting up, so the list never hides it.
+  if (hasChecklist && proof !== 'walk' && proof !== 'tag') {
     return { kind: 'checklist', label: 'Checklist' };
   }
 
+  const suffix = hasChecklist ? ' and checklist' : '';
+
   // The kinds are fixed in the widget, so walking and tags share the one for opening the app.
-  switch (getProof(alarm)) {
+  switch (proof) {
     case 'scan':
       return { kind: 'scan', label: alarm.proofCodeType === 'barcode' ? 'Barcode Scan' : 'QR Scan' };
     case 'walk':
-      return { kind: 'confirm', label: `Walk ${STEPS_TO_WALK} steps` };
+      return { kind: 'confirm', label: `Walk ${STEPS_TO_WALK} steps${suffix}` };
     case 'tag':
-      return { kind: 'confirm', label: 'Tap your tag' };
+      return { kind: 'confirm', label: `Tap your tag${suffix}` };
     default:
       return { kind: 'confirm', label: 'Open to check in' };
   }

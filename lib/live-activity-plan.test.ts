@@ -89,6 +89,16 @@ Deno.test('badge reflects how the checkpoint is completed', () => {
     kind: 'confirm',
     label: 'Tap your tag',
   });
+
+  const checklistItems = [{ id: 'a', label: 'Drink water' }];
+  assertEquals(getCheckpointActivityBadge(makeAlarm({ proofMethod: 'walk', checklistItems })), {
+    kind: 'confirm',
+    label: 'Walk 30 steps and checklist',
+  });
+  assertEquals(
+    getCheckpointActivityBadge(makeAlarm({ proofMethod: 'tag', proofTagId: 'tag1:a1', checklistItems })),
+    { kind: 'confirm', label: 'Tap your tag and checklist' }
+  );
 });
 
 Deno.test('the deep link opens /ringing for the checkpoint', () => {

@@ -59,7 +59,19 @@ function hasTag(alarm: LiveCardAlarm) {
 
 /** Same as `getCheckpointActivityBadge`. */
 export function getLiveCardBadge(alarm: LiveCardAlarm) {
-  if (hasChecklist(alarm.checklist_items)) {
+  const isChecklist = hasChecklist(alarm.checklist_items);
+  const suffix = isChecklist ? ' and checklist' : '';
+
+  // Walking or reaching a tag takes getting up, so the list never hides it. A code always wins.
+  if (alarm.completion_method !== 'scan' && alarm.proof_method === 'walk') {
+    return { kind: 'confirm', label: `Walk ${STEPS_TO_WALK} steps${suffix}` };
+  }
+
+  if (hasTag(alarm)) {
+    return { kind: 'confirm', label: `Tap your tag${suffix}` };
+  }
+
+  if (isChecklist) {
     return { kind: 'checklist', label: 'Checklist' };
   }
 
@@ -67,12 +79,8 @@ export function getLiveCardBadge(alarm: LiveCardAlarm) {
     return { kind: 'scan', label: alarm.proof_code_type === 'barcode' ? 'Barcode Scan' : 'QR Scan' };
   }
 
-  if (alarm.proof_method === 'walk') {
-    return { kind: 'confirm', label: `Walk ${STEPS_TO_WALK} steps` };
-  }
-
   // Without a tag to compare with, the app falls back to its button.
-  return { kind: 'confirm', label: hasTag(alarm) ? 'Tap your tag' : 'Open to check in' };
+  return { kind: 'confirm', label: 'Open to check in' };
 }
 
 /** Same as `getEnteredPlace`: only a place the person typed. */
