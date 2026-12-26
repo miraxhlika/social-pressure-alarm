@@ -91,3 +91,19 @@ Deno.test('a newer copy without a choice keeps the choice between alarm and remi
   // Nothing to send when both agree.
   assertEquals([...mergeAlarmDefinitions([createAlarm('wake')], [createAlarm('wake')], []).dirtyAlarmIds], []);
 });
+
+Deno.test('a copy from an older version keeps the walk, and a real change replaces it', () => {
+  const TAG = `tag1:${'a1'.repeat(32)}`;
+  const newer = { updatedAt: '2026-12-13T00:00:00.000Z' };
+  const merge = (remote: Partial<AlarmDefinition>, local: Partial<AlarmDefinition>) => {
+    const { alarms, dirtyAlarmIds } = mergeAlarmDefinitions([createAlarm('wake', remote)], [createAlarm('wake', local)], []);
+    return [alarms[0].proofMethod, alarms[0].proofTagId, dirtyAlarmIds.size];
+  };
+
+  assertEquals(merge({ proofMethod: 'walk' }, newer), ['walk', undefined, 1]);
+  assertEquals(merge({ ...newer, proofMethod: undefined }, { proofMethod: 'tag', proofTagId: TAG }), ['tag', TAG, 1]);
+  assertEquals(merge({ proofMethod: 'walk' }, { ...newer, proofMethod: 'confirm' }), ['confirm', undefined, 1]);
+  // The tag goes with its method, never on its own.
+  assertEquals(merge({ proofMethod: 'tag', proofTagId: TAG }, { ...newer, proofMethod: 'walk' }), ['walk', undefined, 1]);
+  assertEquals(merge({ ...newer, proofMethod: 'confirm' }, { proofMethod: 'walk' }), ['confirm', undefined, 0]);
+});

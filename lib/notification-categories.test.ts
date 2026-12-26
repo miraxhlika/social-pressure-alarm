@@ -209,3 +209,15 @@ Deno.test('notification response intent handles custom actions and default taps'
     { type: 'ignore' }
   );
 });
+
+Deno.test('walking and tags open the app instead of offering Done', () => {
+  const medication = { completionMethod: 'confirm', useCaseType: 'medication' } as const;
+  assertEquals(
+    getCheckpointNotificationCategory({ ...medication, proofMethod: 'walk' }),
+    NOTIFICATION_CATEGORY_IDS.CHECKPOINT_CONFIRM
+  );
+  assertEquals(
+    getCheckpointNotificationCategory({ ...medication, proofMethod: 'tag', proofTagId: 'tag1:a1' }),
+    NOTIFICATION_CATEGORY_IDS.CHECKPOINT_CONFIRM
+  );
+});

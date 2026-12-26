@@ -32,10 +32,22 @@ function getAlarmSemanticKey(alarm: AlarmDefinition) {
   ].join('::');
 }
 
-/** An older app version drops `attention`. A copy without it must not turn an alarm into a reminder. */
+type LaterChoices = Pick<AlarmDefinition, 'attention' | 'proofMethod' | 'proofTagId'>;
+
+/**
+ * An older app version drops the choices it doesn't know. A copy without them must not turn an alarm
+ * into a reminder, or a walk into a button.
+ */
+function getLaterChoices(preferred: LaterChoices, other: LaterChoices): LaterChoices {
+  const { proofMethod, proofTagId } = preferred.proofMethod ? preferred : other;
+  return { attention: preferred.attention ?? other.attention, proofMethod, proofTagId };
+}
+
 function mergeAlarmDefinition(existing: AlarmDefinition, incoming: AlarmDefinition) {
   if (getAlarmUpdatedTimestamp(incoming) <= getAlarmUpdatedTimestamp(existing)) {
-    return incoming.attention && !existing.attention ? { ...existing, attention: incoming.attention } : existing;
+    const isMissingChoice =
+      (incoming.attention && !existing.attention) || (incoming.proofMethod && !existing.proofMethod);
+    return isMissingChoice ? { ...existing, ...getLaterChoices(existing, incoming) } : existing;
   }
 
   return {
@@ -43,7 +55,7 @@ function mergeAlarmDefinition(existing: AlarmDefinition, incoming: AlarmDefiniti
     id: existing.id,
     clientId: existing.clientId ?? incoming.clientId ?? incoming.id,
     createdAt: existing.createdAt,
-    attention: incoming.attention ?? existing.attention,
+    ...getLaterChoices(incoming, existing),
   };
 }
 

@@ -1,4 +1,5 @@
 import type { Alarm } from '../types/alarm';
+import { getProof } from './checkpoint-completion';
 
 /**
  * "Done" on a reminder clears a checkpoint without opening the app. The tap is
@@ -20,13 +21,14 @@ const DELIVERY_TOLERANCE_MS = 60_000;
 
 /**
  * Only for checkpoints that one tap already clears honestly. Waking up needs
- * more than a tap from bed, and codes and checklists need the app.
+ * more than a tap from bed, and codes, steps, tags and checklists need the app.
  */
 export function canFinishFromLockScreen(
-  alarm: Partial<Pick<Alarm, 'completionMethod' | 'checklistItems' | 'useCaseType'>>
+  alarm: Partial<Pick<Alarm, 'completionMethod' | 'proofMethod' | 'proofTagId' | 'checklistItems' | 'useCaseType'>>
 ) {
   return (
     alarm.completionMethod === 'confirm' &&
+    getProof(alarm) === 'confirm' &&
     (alarm.checklistItems?.length ?? 0) === 0 &&
     alarm.useCaseType !== 'wake_up'
   );

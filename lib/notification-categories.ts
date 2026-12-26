@@ -1,4 +1,4 @@
-import type { UseCaseType } from '../types/alarm';
+import type { ProofMethod, UseCaseType } from '../types/alarm';
 import { canFinishFromLockScreen } from './lock-screen-done-plan';
 
 export const NOTIFICATION_CATEGORY_IDS = {
@@ -117,6 +117,8 @@ export const NOTIFICATION_CATEGORY_DEFINITIONS: readonly NotificationCategoryDef
 
 export type CheckpointCategoryAlarmInput = {
   completionMethod?: 'confirm' | 'scan';
+  proofMethod?: ProofMethod;
+  proofTagId?: string;
   checklistItems?: { id: string; label: string }[];
   useCaseType?: UseCaseType;
 };

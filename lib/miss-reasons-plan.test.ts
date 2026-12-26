@@ -59,6 +59,13 @@ Deno.test('each reason leads to its own change', () => {
   assertEquals(suggest(walk(), misses('forgot', 'forgot')), { kind: 'turn_on_last_call' });
   assertEquals(suggest(walk(), misses('forgot', 'forgot'), true), { kind: 'longer_window', gracePeriodSeconds: 300 });
   assertEquals(suggest(walk({ completionMethod: 'scan' }), misses('not_home', 'not_home')), { kind: 'use_confirm' });
+  assertEquals(suggest(walk({ proofMethod: 'tag', proofTagId: 'tag1:a1' }), misses('not_home', 'not_home')), {
+    kind: 'use_confirm',
+  });
+  assertEquals(suggest(walk({ proofMethod: 'walk' }), misses('not_home', 'not_home')), {
+    kind: 'longer_window',
+    gracePeriodSeconds: 300,
+  });
   assertEquals(suggest(walk(), misses('not_home', 'not_home')), { kind: 'longer_window', gracePeriodSeconds: 300 });
   assertEquals(suggest(walk(), misses('did_it', 'did_it')), { kind: 'longer_window', gracePeriodSeconds: 300 });
 });
@@ -116,6 +123,9 @@ Deno.test('switching to Confirm removes the code and keeps the next run', () => 
     [next?.completionMethod, next?.expectedQrPayload, next?.proofCodeType, next?.scheduledFor],
     ['confirm', '', undefined, '2026-12-16T07:00:00.000Z']
   );
+
+  const untagged = applySuggestionToAlarm(walk({ proofMethod: 'tag', proofTagId: 'tag1:a1' }), { kind: 'use_confirm' }, now);
+  assertEquals([untagged?.proofMethod, untagged?.proofTagId], ['confirm', undefined]);
 });
 
 Deno.test('damaged reasons are dropped', () => {

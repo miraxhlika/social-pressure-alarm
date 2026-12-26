@@ -1,5 +1,5 @@
 // Runs every migration in a real Postgres 17 (PGlite) and checks the choice between alarm and
-// reminder, and the switch that turns alarms off, as the real roles.
+// reminder, how a checkpoint is finished, and the switch that turns alarms off, as the real roles.
 import { PGlite } from 'npm:@electric-sql/pglite@0.4.6';
 import { pgcrypto } from 'npm:@electric-sql/pglite@0.4.6/contrib/pgcrypto';
 
@@ -95,13 +95,13 @@ Deno.test('alarms and reminders on the server', async (t) => {
   });
 
   // Written the way the app does it. An older version leaves `attention` out.
-  const save = (columns: string, values: string, updates: string) => `
+  const save = (columns: string, values: string, updates: string, returning = 'attention') => `
     insert into user_alarms (
       user_id, id, label, expected_qr_payload, completion_method, hour, minute, repeat_schedule,
       grace_period_seconds${columns}
     ) values ('${PERSON}', 'wake', 'Wake up', '', 'confirm', 7, 0, 'daily', 900${values})
     on conflict (user_id, id) do update set label = excluded.label${updates}
-    returning attention`;
+    returning ${returning}`;
 
   await t.step('an older app version neither sets nor clears the choice', async () => {
     assertEquals(await as(db, 'authenticated', save('', '', '')), [{ attention: null }]);
@@ -117,6 +117,47 @@ Deno.test('alarms and reminders on the server', async (t) => {
       await as(db, 'authenticated', save(', attention', `, 'loud'`, ', attention = excluded.attention')),
       '23514'
     );
+  });
+
+  const TAG = `tag1:${'a1'.repeat(32)}`;
+  const saveProof = (method: string, tagId: string | null = null) =>
+    save(
+      ', proof_method, proof_tag_id',
+      `, '${method}', ${tagId ? `'${tagId}'` : 'null'}`,
+      ', proof_method = excluded.proof_method, proof_tag_id = excluded.proof_tag_id',
+      'proof_method, proof_tag_id'
+    );
+
+  await t.step('an older app version neither sets nor clears how a checkpoint is finished', async () => {
+    const saveOlder = save('', '', '', 'proof_method, proof_tag_id');
+    assertEquals(await as(db, 'authenticated', saveOlder), [{ proof_method: null, proof_tag_id: null }]);
+
+    for (const row of [{ proof_method: 'walk', proof_tag_id: null }, { proof_method: 'tag', proof_tag_id: TAG }]) {
+      assertEquals(await as(db, 'authenticated', saveProof(row.proof_method, row.proof_tag_id)), [row]);
+      assertEquals(await as(db, 'authenticated', saveOlder), [row]);
+    }
+
+    // It can still change a tag to a code, which it knows and the tag it doesn't.
+    assertEquals(
+      await as(
+        db,
+        'authenticated',
+        save('', '', `, completion_method = 'scan', expected_qr_payload = 'sink'`, 'completion_method, proof_method')
+      ),
+      [{ completion_method: 'scan', proof_method: 'tag' }]
+    );
+    assertEquals(await as(db, 'authenticated', saveProof('confirm')), [{ proof_method: 'confirm', proof_tag_id: null }]);
+  });
+
+  await t.step('a tag is saved as a hash, and only together with its method', async () => {
+    for (const [method, tagId] of [
+      ['jump', null],
+      ['tag', null],
+      ['tag', '04A2B91C5F6180'],
+      ['walk', TAG],
+    ] as const) {
+      assertEquals(await as(db, 'authenticated', saveProof(method, tagId)), '23514');
+    }
   });
 
   await db.close();
