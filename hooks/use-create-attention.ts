@@ -6,7 +6,7 @@ import type { CreateSchedule } from '@/hooks/use-create-schedule';
 import { useCrowdingAlarm } from '@/hooks/use-crowding-alarm';
 import { fitWindow, getReach, type WindowChoice } from '@/lib/attention-choice-plan';
 import { getDefaultAttention } from '@/lib/attention-plan';
-import { combineDateAndTime, getDefaultScheduleDate } from '@/lib/create-schedule-plan';
+import { combineDateAndTime } from '@/lib/create-schedule-plan';
 import { getExactAlarmAccessState } from '@/lib/exact-alarm-access';
 import { getNotificationPermissionState, type NotificationPermissionState } from '@/lib/notifications';
 import type { Alarm, CheckpointAttention, StillUpMinutes, UseCaseType } from '@/types/alarm';
@@ -18,12 +18,12 @@ import type { Alarm, CheckpointAttention, StillUpMinutes, UseCaseType } from '@/
 export function useCreateAttention({
   clearWindowError,
   editedAlarmId,
-  schedule: { pickedDate, repeatDays, repeatSchedule, time },
+  schedule: { repeatDays, repeatSchedule, scheduleDate, time },
   useCaseType,
 }: {
   clearWindowError: () => void;
   editedAlarmId: string | undefined;
-  schedule: Pick<CreateSchedule, 'pickedDate' | 'repeatDays' | 'repeatSchedule' | 'time'>;
+  schedule: Pick<CreateSchedule, 'repeatDays' | 'repeatSchedule' | 'scheduleDate' | 'time'>;
   useCaseType: UseCaseType;
 }) {
   const { alarmAccess, askToReach, canChooseAttention, explainRefusal } = useAskToReach();
@@ -32,6 +32,9 @@ export function useCreateAttention({
   // Undefined until someone picks, and that is off.
   const [stillUpMinutes, setStillUpMinutes] = useState<StillUpMinutes | undefined>(undefined);
   const [windowChoice, setWindowChoice] = useState<WindowChoice>({ seconds: '120', raisedFrom: null });
+  // One that someone set is never replaced by a routine's suggestion.
+  const [isWindowSet, setIsWindowSet] = useState(false);
+  const [loadedWindowSeconds, setLoadedWindowSeconds] = useState(120);
   // What the window was last made to fit. Null makes it fit again.
   const [fittedAttention, setFittedAttention] = useState<CheckpointAttention | null>(null);
   // The other checkpoints, because two alarms can't start close together.
@@ -49,10 +52,10 @@ export function useCreateAttention({
       repeatDays: repeatSchedule === 'custom' ? repeatDays : undefined,
       scheduledFor:
         repeatSchedule === 'once'
-          ? combineDateAndTime(pickedDate ?? getDefaultScheduleDate(time), time).toISOString()
+          ? combineDateAndTime(scheduleDate, time).toISOString()
           : undefined,
     }),
-    [editedAlarmId, pickedDate, repeatDays, repeatSchedule, time]
+    [editedAlarmId, repeatDays, repeatSchedule, scheduleDate, time]
   );
   const crowding = useCrowdingAlarm({ alarms: savedAlarms, chosen: chosenAttention, start });
   const attention = crowding.attention;
@@ -82,9 +85,11 @@ export function useCreateAttention({
     return () => subscription.remove();
   }, [refreshNotifications]);
 
-  /** A window from a routine or a saved checkpoint. It is made to fit the attention again. */
-  const loadWindow = useCallback((seconds: number) => {
+  /** It is made to fit the attention again. */
+  const loadWindow = useCallback((seconds: number, isSet: boolean) => {
     setWindowChoice({ seconds: String(seconds), raisedFrom: null });
+    setLoadedWindowSeconds(seconds);
+    setIsWindowSet(isSet);
     setFittedAttention(null);
   }, []);
 
@@ -97,10 +102,15 @@ export function useCreateAttention({
     alarmAccess,
     attention,
     canChooseAttention,
+    chosenAttention,
     crowding,
     /** An alarm is saved either way. A reminder with notifications off would never be noticed. */
     isAlarmChosen: canChooseAttention && attention === 'alarm',
+    /** It was picked, and iOS doesn't allow it, so it comes as a reminder. */
+    isAlarmRefused: canChooseAttention && attention === 'alarm' && alarmAccess === 'denied',
     isTimingBlocked,
+    /** What the form opened with, or what the routine suggests. */
+    loadedWindowSeconds,
     notifications,
     reach: getReach({ access: alarmAccess, attention, notifications }),
     start,
@@ -115,8 +125,15 @@ export function useCreateAttention({
     setPickedAttention,
     setSavedAlarms,
     setStillUpMinutes,
+    suggestWindow: (seconds: number) => {
+      if (!isWindowSet) {
+        loadWindow(seconds, false);
+        clearWindowError();
+      }
+    },
     changeWindow: (seconds: string) => {
       setWindowChoice({ seconds, raisedFrom: null });
+      setIsWindowSet(true);
       clearWindowError();
     },
   };

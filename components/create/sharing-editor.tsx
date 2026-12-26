@@ -1,16 +1,16 @@
-import { Ionicons } from '@expo/vector-icons';
+import { type ReactNode } from 'react';
 import { StyleSheet, Text, View } from 'react-native';
 
 import { OptionChip } from '@/components/create/option-chip';
 import { AppButton } from '@/components/ui/app-button';
-import { FlowListRow, FlowPanel } from '@/components/ui/flow-primitives';
 import { CircleOutcomeChoices } from '@/components/ui/outcome-preview';
 import { SkeletonTextStack } from '@/components/ui/skeleton';
 import { Spacing, TextPresets, getAppColors } from '@/constants/theme';
 import { useColorScheme } from '@/hooks/use-color-scheme';
 import type { CreateSharing } from '@/hooks/use-create-sharing';
 
-export function AccountabilityEditor({
+/** Only you, or one circle and what it hears about. Without a circle it says how to get one. */
+export function SharingEditor({
   onOpenAccount,
   onOpenCircles,
   sharing,
@@ -20,160 +20,111 @@ export function AccountabilityEditor({
   sharing: CreateSharing;
 }) {
   const colors = getAppColors(useColorScheme());
-  const {
-    changeMode: onSocialModeChange,
-    chooseCircle: onSelectedCircleChange,
-    circleId: selectedCircleId,
-    circles,
-    error,
-    mode: socialMode,
-    session: sessionState,
-    shareMisses,
-    shareSuccesses,
-    toggleMisses: onShareMissesToggle,
-    toggleSuccesses: onShareSuccessesToggle,
-  } = sharing;
-  const hasCircles = circles.length > 0;
-  const canSelectCircle = sessionState.configured && sessionState.signedIn && sessionState.isProfileComplete && hasCircles;
+  const { choose, circleId, circles, error, session, shareMisses, shareSuccesses, toggleMisses, toggleSuccesses } =
+    sharing;
+  const isListed = circles.some((circle) => circle.id === circleId);
 
   return (
-    <View style={styles.accountabilityEditor}>
+    <View style={styles.editor}>
       <View style={styles.optionGrid}>
-        <OptionChip
-          description="Only you can see outcomes"
-          onPress={() => onSocialModeChange('private')}
-          selected={socialMode === 'private'}
-          title="Private"
-        />
-        <OptionChip
-          description={canSelectCircle ? 'Share selected outcomes' : 'Requires a circle'}
-          onPress={() => {
-            if (canSelectCircle) {
-              onSocialModeChange('circle');
-            }
-          }}
-          selected={socialMode === 'circle'}
-          title="Circle"
-        />
+        <OptionChip onPress={() => choose(null)} selected={!circleId} style={styles.choice} title="Only you" />
+        {circles.map((circle) => (
+          <OptionChip
+            description={`${circle.memberCount} member${circle.memberCount === 1 ? '' : 's'}`}
+            key={circle.id}
+            onPress={() => choose(circle.id)}
+            selected={circleId === circle.id}
+            style={styles.choice}
+            title={circle.name}
+          />
+        ))}
+        {/* Saved with a circle that can't be shown now. It stays picked until someone changes it. */}
+        {circleId && !isListed ? (
+          <OptionChip onPress={() => choose(circleId)} selected style={styles.choice} title="Your circle" />
+        ) : null}
       </View>
 
-      {!sessionState.configured ? (
-        <FlowPanel tone="muted">
-          <Text style={[TextPresets.label, { color: colors.text }]}>Circles unavailable</Text>
-          <Text style={[TextPresets.body, styles.smallBody, { color: colors.textSoft }]}>
-            Private checkpoints still work. Add backend configuration before sharing outcomes.
-          </Text>
-        </FlowPanel>
-      ) : sessionState.isLoading ? (
-        <FlowPanel tone="muted">
-          <SkeletonTextStack lines={2} widths={['64%', '42%']} />
-        </FlowPanel>
-      ) : !sessionState.signedIn ? (
-        <FlowPanel tone="muted">
-          <Text style={[TextPresets.label, { color: colors.text }]}>Sign in to share</Text>
-          <Text style={[TextPresets.body, styles.smallBody, { color: colors.textSoft }]}>
-            Private checkpoint creation is always available.
-          </Text>
-          <AppButton label="Go to account" onPress={onOpenAccount} size="compact" variant="secondary" />
-        </FlowPanel>
-      ) : sessionState.isProfileUnavailable ? (
-        <FlowPanel tone="warning">
-          <Text style={[TextPresets.label, { color: colors.text }]}>Can’t reach your circles</Text>
-          <Text style={[TextPresets.body, styles.smallBody, { color: colors.textSoft }]}>
-            Check your connection. Private checkpoints still save normally.
-          </Text>
-          <AppButton label="Retry" onPress={sessionState.onRetryProfile} size="compact" variant="secondary" />
-        </FlowPanel>
-      ) : !sessionState.isProfileComplete ? (
-        <FlowPanel tone="muted">
-          <Text style={[TextPresets.label, { color: colors.text }]}>Finish your profile</Text>
-          <Text style={[TextPresets.body, styles.smallBody, { color: colors.textSoft }]}>
-            Save a display name before sharing checkpoint outcomes.
-          </Text>
-          <AppButton label="Complete profile" onPress={onOpenAccount} size="compact" variant="secondary" />
-        </FlowPanel>
+      {!session.configured ? (
+        <WayIn text="Circles aren’t available here." />
+      ) : session.isLoading && circles.length === 0 ? (
+        <SkeletonTextStack lines={2} widths={['64%', '42%']} />
+      ) : !session.signedIn ? (
+        <WayIn text="Sign in to let people you trust see how it went.">
+          <AppButton label="Sign in" onPress={onOpenAccount} size="compact" variant="secondary" />
+        </WayIn>
+      ) : session.isProfileUnavailable ? (
+        <WayIn text="Can’t reach your circles. Check your connection. You can still save.">
+          <AppButton label="Try again" onPress={session.onRetryProfile} size="compact" variant="secondary" />
+        </WayIn>
+      ) : !session.isProfileComplete ? (
+        <WayIn text="Add your name first, so your circle knows who you are.">
+          <AppButton label="Finish your profile" onPress={onOpenAccount} size="compact" variant="secondary" />
+        </WayIn>
       ) : error ? (
-        <FlowPanel tone="warning">
-          <Text style={[TextPresets.label, { color: colors.text }]}>Circles did not load</Text>
-          <Text style={[TextPresets.body, styles.smallBody, { color: colors.textSoft }]}>
-            {error} Private checkpoints still save normally.
-          </Text>
-        </FlowPanel>
-      ) : !hasCircles ? (
-        <FlowPanel tone="muted">
-          <Text style={[TextPresets.label, { color: colors.text }]}>No circles yet</Text>
-          <Text style={[TextPresets.body, styles.smallBody, { color: colors.textSoft }]}>
-            Create or join a circle, then come back to share checkpoint outcomes.
-          </Text>
+        <WayIn text={`${error} You can still save.`} />
+      ) : circles.length === 0 ? (
+        <WayIn text="A circle is a few people you trust. Start one, or join with an invite.">
           <AppButton label="Create or join" onPress={onOpenCircles} size="compact" variant="secondary" />
-        </FlowPanel>
+        </WayIn>
       ) : null}
 
-      {canSelectCircle && socialMode === 'circle' ? (
-        <>
-          <View style={styles.circlePickerList}>
-            {circles.map((circle) => (
-              <FlowListRow
-                grouped
-                key={circle.id}
-                description={`${circle.memberCount} member${circle.memberCount === 1 ? '' : 's'}`}
-                leading={
-                  <Ionicons
-                    color={selectedCircleId === circle.id ? colors.success : colors.primary}
-                    name={selectedCircleId === circle.id ? 'checkmark-circle' : 'people-outline'}
-                    size={20}
-                  />
-                }
-                onPress={() => onSelectedCircleChange(circle.id)}
-                statusLabel={selectedCircleId === circle.id ? 'Selected' : undefined}
-                statusTone="success"
-                title={circle.name}
-              />
-            ))}
+      {circleId && isListed ? (
+        <CircleOutcomeChoices
+          key={circleId}
+          circleId={circleId}
+          colors={colors}
+          misses={shareMisses}
+          clears={shareSuccesses}>
+          <View style={styles.optionGrid}>
+            <OptionChip
+              description="Tell them when you miss it"
+              onPress={toggleMisses}
+              selected={shareMisses}
+              title="Share misses"
+            />
+            <OptionChip
+              description="Tell them when you clear it"
+              onPress={toggleSuccesses}
+              selected={shareSuccesses}
+              title="Share clears"
+            />
           </View>
-
-          {selectedCircleId && circles.some(circle => circle.id === selectedCircleId) ? (
-            <CircleOutcomeChoices
-              key={selectedCircleId}
-              circleId={selectedCircleId}
-              colors={colors}
-              misses={shareMisses}
-              clears={shareSuccesses}>
-              <View style={styles.optionGrid}>
-                <OptionChip
-                  description="Tell the circle when this is missed"
-                  onPress={onShareMissesToggle}
-                  selected={shareMisses}
-                  title="Share misses"
-                />
-                <OptionChip
-                  description="Tell the circle when this is cleared"
-                  onPress={onShareSuccessesToggle}
-                  selected={shareSuccesses}
-                  title="Share clears"
-                />
-              </View>
-            </CircleOutcomeChoices>
-          ) : null}
-        </>
+        </CircleOutcomeChoices>
       ) : null}
     </View>
   );
 }
 
+function WayIn({ children, text }: { children?: ReactNode; text: string }) {
+  const colors = getAppColors(useColorScheme());
+
+  return (
+    <View style={styles.wayIn}>
+      <Text style={[styles.wayInText, { color: colors.textSoft }]}>{text}</Text>
+      {children}
+    </View>
+  );
+}
+
 const styles = StyleSheet.create({
+  editor: {
+    gap: Spacing.md,
+  },
   optionGrid: {
     flexDirection: 'row',
     flexWrap: 'wrap',
     gap: Spacing.sm,
   },
-  accountabilityEditor: {
+  choice: {
+    // Two in a row, also with long circle names.
+    flexBasis: '40%',
+  },
+  wayIn: {
+    alignItems: 'flex-start',
     gap: Spacing.md,
   },
-  circlePickerList: {
-    gap: Spacing.sm,
-  },
-  smallBody: {
+  wayInText: {
+    ...TextPresets.body,
     fontSize: 15,
     lineHeight: 21,
   },

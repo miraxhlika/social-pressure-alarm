@@ -71,12 +71,6 @@ export function useCreateSharing() {
     };
   }, [configured, isProfileComplete, user?.id]);
 
-  useEffect(() => {
-    if (mode === 'circle' && !circleId && circles.length > 0) {
-      setCircleId(circles[0].id);
-    }
-  }, [circleId, circles, mode]);
-
   const load = useCallback((settings?: AlarmSocialSettings) => {
     const nextMode = getSocialSettingsMode(settings);
     const isShared = nextMode === 'circle';
@@ -87,20 +81,23 @@ export function useCreateSharing() {
     setShareMisses(isShared ? Boolean(settings?.shareMisses) : false);
   }, []);
 
-  /** Opened from a circle: that one is ready to pick, but nothing is shared yet. */
+  /** Opened from a circle: that one is picked, but nothing is shared until someone says what. */
   const startWithCircle = useCallback(
     (nextCircleId: string | null) => {
       load(undefined);
-      setCircleId(nextCircleId);
+      if (nextCircleId) {
+        setMode('circle');
+        setCircleId(nextCircleId);
+      }
     },
     [load]
   );
 
   return {
-    circleId,
+    /** The circle that was picked. It hears nothing until an outcome is picked too. */
+    circleId: mode === 'circle' ? circleId : null,
     circles,
     error,
-    mode,
     session: {
       configured,
       isLoading: isSessionLoading || isLoadingCircles || (isProfileUnavailable && isProfileLoading),
@@ -117,24 +114,16 @@ export function useCreateSharing() {
     user,
     load,
     startWithCircle,
-    changeMode: (nextMode: SocialMode) => {
-      setMode(nextMode);
-
-      if (nextMode === 'private') {
-        setCircleId(null);
-        setShareSuccesses(false);
-        setShareMisses(false);
+    /** Null keeps it to yourself. What was shared with one circle never moves on to the next. */
+    choose: (nextCircleId: string | null) => {
+      if (nextCircleId === circleId && mode === 'circle') {
         return;
       }
 
-      setCircleId((currentCircleId) => currentCircleId ?? circles[0]?.id ?? null);
-    },
-    chooseCircle: (nextCircleId: string) => {
-      if (nextCircleId !== circleId) {
-        setShareMisses(false);
-        setShareSuccesses(false);
-        setCircleId(nextCircleId);
-      }
+      setMode(nextCircleId ? 'circle' : 'private');
+      setCircleId(nextCircleId);
+      setShareMisses(false);
+      setShareSuccesses(false);
     },
     toggleMisses: () => setShareMisses((currentValue) => !currentValue),
     toggleSuccesses: () => setShareSuccesses((currentValue) => !currentValue),

@@ -3,6 +3,7 @@ import { useEffect, useState } from 'react';
 import { Platform, StyleSheet, View, useWindowDimensions } from 'react-native';
 
 import { CreateFooter } from '@/components/create/create-footer';
+import { CreateSummaryLine } from '@/components/create/create-summary';
 import { CreateDetailsStep } from '@/components/create/details-step';
 import { LinkCodeStep } from '@/components/create/link-code-step';
 import { CreateStepProgress } from '@/components/create/step-progress';
@@ -25,9 +26,12 @@ import { useCreateSharing } from '@/hooks/use-create-sharing';
 import { useCreateSteps } from '@/hooks/use-create-steps';
 import { trackAnalyticsEvent } from '@/lib/analytics';
 import { getProof, getProofFields } from '@/lib/checkpoint-completion';
-import { getCheckpointTemplate } from '@/lib/checkpoint-templates';
-import { getFirstRunCopy, getFooter, getSaveHelper } from '@/lib/create-footer-plan';
-import { getFormErrors } from '@/lib/create-save-plan';
+import { getWalkFallbackNote } from '@/lib/checkpoint-steps-plan';
+import { isTagReaderAvailable } from '@/lib/checkpoint-tag';
+import { FIRST_RUN_GRACE_SECONDS, getCheckpointTemplate } from '@/lib/checkpoint-templates';
+import { getFooter, getSaveHelper } from '@/lib/create-footer-plan';
+import { type FormErrors, getFormErrors, getWindowError } from '@/lib/create-save-plan';
+import { getCreateSummary } from '@/lib/create-summary-plan';
 import { haptics } from '@/lib/haptics';
 import { openNotificationSettingsAsync } from '@/lib/notifications';
 import type { Alarm } from '@/types/alarm';
@@ -36,9 +40,6 @@ const SETUP_STEP_BY_CREATE_STEP = { 1: 'schedule', 2: 'proof_code' } as const;
 
 /** Makes, edits or copies a checkpoint: the form, and a second step when it needs a code or a tag. */
 export default function CreateAlarmScreen() {
-  // React Compiler would keep the helper under the button from when the form opened, also after its time has passed.
-  'use no memo';
-
   const router = useRouter();
   const form = useCreateParams();
   const { isEditMode, isFromSetup, params, returnTo } = form;
@@ -88,7 +89,6 @@ export default function CreateAlarmScreen() {
   const sticker = useCodeSticker(code.payload, placeObject.trim() || details.label.trim() || 'Checkpoint');
   const chooseRoutine = useCreateRoutine({
     attention,
-    clearWindowError: clearWindow,
     details,
     isEditMode,
     isFirstCheckpoint,
@@ -108,6 +108,18 @@ export default function CreateAlarmScreen() {
     goBackToDetails();
   };
 
+  const showErrors = (found: FormErrors) => {
+    if (found.label) {
+      steps.focusName();
+    } else if (found.schedule) {
+      steps.showTop();
+    } else if (found.gracePeriodSeconds) {
+      steps.showMoreField('window');
+    } else {
+      steps.setActiveStep(2);
+    }
+  };
+
   const goToLinkStep = () => {
     const found = getFormErrors({
       attention: attention.attention,
@@ -118,11 +130,8 @@ export default function CreateAlarmScreen() {
 
     if (Object.keys(found).length > 0) {
       setErrors((current) => ({ ...current, ...found }));
-      if (found.label) {
-        steps.focusName();
-      } else {
-        steps.setExpandedField(found.schedule ? 'schedule' : 'window');
-      }
+      haptics.warning();
+      showErrors(found);
       return;
     }
 
@@ -150,14 +159,7 @@ export default function CreateAlarmScreen() {
     }
 
     haptics.warning();
-    if (found.label) {
-      steps.focusName();
-    } else if (found.schedule || found.gracePeriodSeconds) {
-      steps.setActiveStep(1);
-      steps.setExpandedField(found.schedule ? 'schedule' : 'window');
-    } else {
-      steps.setActiveStep(2);
-    }
+    showErrors(found);
     return false;
   };
 
@@ -220,7 +222,8 @@ export default function CreateAlarmScreen() {
     }
   }, [needsCameraFirst, scrollRef]);
 
-  const saveLabel = useWindowDimensions().fontScale >= 2 ? 'Save' : isEditMode ? 'Save changes' : 'Save checkpoint';
+  const { fontScale } = useWindowDimensions();
+  const saveLabel = fontScale >= 2 ? 'Save' : isEditMode ? 'Save changes' : 'Save checkpoint';
   const footer = getFooter({
     activeStep,
     canSave: proof.canSave,
@@ -231,13 +234,8 @@ export default function CreateAlarmScreen() {
     reach: attention.reach,
     saveHelper: getSaveHelper({
       asksForSteps: proof.asksForSteps,
-      // Edits can be on a day off, so they skip it.
-      firstRunCopy: getFirstRunCopy({
-        firstRun: isEditMode ? null : schedule.firstRun,
-        formattedTime: schedule.formattedTime,
-        reach: attention.reach,
-      }),
       isAlarmChosen: attention.isAlarmChosen,
+      isSummaryShown: activeStep === 1,
       reach: attention.reach,
     }),
     saveLabel,
@@ -251,13 +249,47 @@ export default function CreateAlarmScreen() {
     'tap-tag': tag.tap,
   }[footer.action];
 
+  const summary = getCreateSummary(
+    {
+      canTapTag: isTagReaderAvailable(),
+      canWalk: getWalkFallbackNote(proof.stepAccess) === null,
+      // An edit can be on a day off.
+      firstRun: isEditMode ? null : schedule.firstRun,
+      formattedTime: schedule.formattedTime,
+      isAlarmRefused: attention.isAlarmRefused,
+      isWindowValid: getWindowError(windowSeconds, attention.attention) === undefined,
+      proof: proof.value,
+      reach: attention.reach,
+      repeatDays: schedule.repeatDays,
+      repeatSchedule: schedule.repeatSchedule,
+      scheduleDate: schedule.scheduleDate,
+      time: schedule.time,
+      windowSeconds,
+    },
+    schedule.now
+  );
+  const summaryLine = (
+    <CreateSummaryLine
+      onPress={() => {
+        if (summary.kind === 'past') {
+          steps.showTop();
+        } else {
+          steps.showMoreField(attention.canChooseAttention ? 'attention' : 'window');
+        }
+      }}
+      summary={summary}
+    />
+  );
+  // Large text would fill the screen with it, so there it scrolls with the form.
+  const isSummaryInForm = fontScale >= 1.3;
+
   const linkStepTitle = isTag ? 'Your tag' : 'Proof code';
-  const stepLabel = activeStep === 2 ? linkStepTitle : 'Schedule';
+  const stepLabel = activeStep === 2 ? linkStepTitle : 'Details';
   const stepStage =
     activeStep === 2
       ? isTag ? (tag.isLinked ? 'Tag linked' : 'Tap it twice') : code.isLinked ? 'Code linked' : 'Choose a code'
       : proof.needsLink ? `Next · ${linkStepTitle}`
-      : details.label.trim() ? 'Ready to save' : 'Details';
+      : details.label.trim() ? 'Ready to save' : 'Not named yet';
   const stepProgress = (
     <CreateStepProgress current={activeStep} label={stepLabel} stageName={stepStage} total={proof.needsLink ? 2 : 1} />
   );
@@ -275,6 +307,7 @@ export default function CreateAlarmScreen() {
               isTimingBlocked={attention.isTimingBlocked}
               onDone={steps.dismissKeyboard}
               onPress={() => void runFooterAction()}
+              summary={activeStep === 1 && !isSummaryInForm ? summaryLine : null}
             />
           )
         }
@@ -312,9 +345,8 @@ export default function CreateAlarmScreen() {
             details={details}
             errors={errors}
             globalSoundId={globalSoundId}
-            guidedFirstRun={isFirstCheckpoint && !params.prefillCircleId}
             isForCircle={Boolean(params.prefillCircleId)}
-            key={details.nameRevision}
+            key={details.loadRevision}
             onLinkPress={goToLinkStep}
             onOpenAccount={() => router.push('/account')}
             onOpenCircles={() => router.push('/circles')}
@@ -327,6 +359,10 @@ export default function CreateAlarmScreen() {
             showStepProgress={proof.needsLink}
             stepProgress={stepProgress}
             steps={steps}
+            suggestedWindowSeconds={
+              isFirstCheckpoint ? FIRST_RUN_GRACE_SECONDS : getCheckpointTemplate(details.useCaseType).gracePeriodSeconds
+            }
+            summary={isSummaryInForm ? summaryLine : null}
             nameInputRef={steps.nameInputRef}
             releaseScrollRef={steps.releaseScrollRef}
             scrollRef={scrollRef}

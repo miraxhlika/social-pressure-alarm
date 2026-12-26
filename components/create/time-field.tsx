@@ -1,11 +1,12 @@
 import { DateTimePickerAndroid } from '@react-native-community/datetimepicker';
 import { useRef, useState } from 'react';
-import { Keyboard, Platform, Pressable, ScrollView, StyleSheet, Text, View, type ViewInstance } from 'react-native';
+import { Keyboard, Platform, Pressable, StyleSheet, Text, View, type ViewInstance } from 'react-native';
 
+import { QuickPick, QuickPicks } from '@/components/create/quick-picks';
 import { RollingClock } from '@/components/ui/clock-text';
 import { DateTimeSheet } from '@/components/ui/date-time-sheet';
 import { TimeGlyph } from '@/components/ui/day-dial';
-import { Gutter, Radius, Spacing, TabularType, TextPresets, getAppColors } from '@/constants/theme';
+import { Radius, Spacing, TextPresets, getAppColors } from '@/constants/theme';
 import { useColorScheme } from '@/hooks/use-color-scheme';
 import type { CreateSchedule } from '@/hooks/use-create-schedule';
 import { QUICK_TIME_PRESETS } from '@/lib/create-schedule-plan';
@@ -51,62 +52,42 @@ export function TimeField({ error, schedule }: { error?: string; schedule: Creat
         </RollingClock>
         <TimeGlyph minutes={time.getHours() * 60 + time.getMinutes()} size={62} />
       </Pressable>
-      <ScrollView
-        contentContainerStyle={styles.quickTimeRow}
-        horizontal
-        keyboardShouldPersistTaps="handled"
-        showsHorizontalScrollIndicator={false}
-        style={styles.quickTimeScroll}>
+      <QuickPicks>
         {QUICK_TIME_PRESETS.map((preset) => {
-          const isSelected =
-            preset.kind === 'fixed' &&
-            time.getHours() === preset.hour &&
-            time.getMinutes() === preset.minute;
-          const isRelative = preset.kind === 'relative';
-          const presetLabel = isRelative ? preset.label : new Date(2000, 0, 1, preset.hour, preset.minute)
-            .toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
-
-          return (
-            <Pressable
-              accessibilityLabel={
-                preset.kind === 'relative'
-                  ? `Set time to ${preset.offsetMinutes} minutes from now`
-                  : `Set time to ${presetLabel}`
-              }
-              accessibilityRole="button"
-              accessibilityState={{ selected: isSelected }}
-              key={preset.id}
-              onPress={() => {
-                Keyboard.dismiss();
-                haptics.selection();
-                if (preset.kind === 'relative') {
+          if (preset.kind === 'relative') {
+            return (
+              <QuickPick
+                accessibilityLabel={`Set time to ${preset.offsetMinutes} minutes from now`}
+                key={preset.id}
+                label={preset.label}
+                onPress={() => {
                   const nextDate = new Date(Date.now() + preset.offsetMinutes * 60_000);
                   nextDate.setSeconds(0, 0);
                   changeTime(nextDate, { relative: true });
-                } else {
-                  const nextDate = new Date(time);
-                  nextDate.setHours(preset.hour, preset.minute, 0, 0);
-                  changeTime(nextDate);
-                }
-              }}
-              style={({ pressed }) => [styles.quickTime, pressed && styles.pressed]}>
-              <Text
-                style={[
-                  styles.quickTimeLabel,
-                  {
-                    color: isSelected ? colors.text : colors.textSoft,
-                    fontWeight: isSelected ? '600' : '500',
-                  },
-                ]}>
-                {presetLabel}
-              </Text>
-              <View
-                style={[styles.quickTimeIndex, { backgroundColor: isSelected ? colors.accent : 'transparent' }]}
+                }}
+                selected={false}
               />
-            </Pressable>
+            );
+          }
+
+          const label = new Date(2000, 0, 1, preset.hour, preset.minute)
+            .toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+
+          return (
+            <QuickPick
+              accessibilityLabel={`Set time to ${label}`}
+              key={preset.id}
+              label={label}
+              onPress={() => {
+                const nextDate = new Date(time);
+                nextDate.setHours(preset.hour, preset.minute, 0, 0);
+                changeTime(nextDate);
+              }}
+              selected={time.getHours() === preset.hour && time.getMinutes() === preset.minute}
+            />
           );
         })}
-      </ScrollView>
+      </QuickPicks>
       {error ? (
         <View
           accessibilityLiveRegion="polite"
@@ -160,31 +141,6 @@ const styles = StyleSheet.create({
   },
   pressed: {
     opacity: 0.6,
-  },
-  quickTimeScroll: {
-    flexGrow: 0,
-    marginHorizontal: -Gutter,
-  },
-  quickTimeRow: {
-    gap: Spacing.xl,
-    paddingHorizontal: Gutter,
-  },
-  quickTime: {
-    justifyContent: 'center',
-    minHeight: 44,
-  },
-  quickTimeLabel: {
-    ...TabularType,
-    fontSize: 16,
-    lineHeight: 21,
-  },
-  quickTimeIndex: {
-    borderRadius: 1,
-    bottom: 2,
-    height: 3,
-    left: 0,
-    position: 'absolute',
-    width: 14,
   },
   timeSection: {
     gap: Spacing.xs,

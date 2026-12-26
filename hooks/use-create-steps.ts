@@ -3,25 +3,26 @@ import { AccessibilityInfo, Keyboard, Platform, TextInput, type ScrollViewInstan
 import { useAnimatedRef } from 'react-native-reanimated';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
+import type { MoreField } from '@/lib/create-more-plan';
+import { useMaterialPreferences } from '@/providers/material-preferences';
+
 export type CreateStep = 1 | 2;
 export type ExpandedField =
   | 'name'
-  | 'category'
-  | 'schedule'
-  | 'window'
   | 'completion'
-  | 'checklist'
-  | 'accountability'
-  | 'place'
-  | 'notes'
-  | 'sound'
+  | 'sharing'
+  | MoreField
   | null;
 
 /** Which step and which row are open, and where the page is scrolled to. */
 export function useCreateSteps() {
+  const { reduceMotion } = useMaterialPreferences();
   const { top: safeTop } = useSafeAreaInsets();
   const [activeStep, setActiveStep] = useState<CreateStep>(1);
   const [expandedField, setExpandedField] = useState<ExpandedField>(null);
+  const [isMoreOpen, setIsMoreOpen] = useState(false);
+  // Counts up, so the same row can be asked for again.
+  const [revealed, setRevealed] = useState<{ field: ExpandedField; request: number }>({ field: null, request: 0 });
   const [nameFocusRequest, setNameFocusRequest] = useState(0);
   const scrollRef = useAnimatedRef<ScrollViewInstance>();
   const releaseScrollRef = useRef<(() => void) | null>(null);
@@ -64,18 +65,38 @@ export function useCreateSteps() {
   const goToStep = useCallback((step: CreateStep, field: ExpandedField = null) => {
     setActiveStep(step);
     setExpandedField(field);
+    setRevealed((current) => ({ ...current, field: null }));
   }, []);
 
   return {
     activeStep,
     expandedField,
+    isMoreOpen,
     nameInputRef,
     releaseScrollRef,
     scrollRef,
     dismissKeyboard,
     goToStep,
     setActiveStep,
-    setExpandedField,
+    getRevealRequest: (field: MoreField) => (revealed.field === field ? revealed.request : 0),
+    /** Opens a row under More and scrolls to it. */
+    showMoreField: (field: MoreField) => {
+      goToStep(1, field);
+      setIsMoreOpen(true);
+      setRevealed((current) => ({ field, request: current.request + 1 }));
+    },
+    showTop: () => {
+      setActiveStep(1);
+      scrollRef.current?.scrollTo({ y: 0, animated: !reduceMotion });
+    },
+    startNaming: () => {
+      setExpandedField(null);
+      setIsMoreOpen(false);
+    },
+    toggleMore: () => {
+      dismissKeyboard();
+      setIsMoreOpen((isOpen) => !isOpen);
+    },
     focusName: () => {
       goToStep(1, 'name');
       setNameFocusRequest((currentRequest) => currentRequest + 1);

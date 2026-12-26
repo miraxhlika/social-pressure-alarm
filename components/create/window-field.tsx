@@ -8,13 +8,7 @@ import type { CreateAttention } from '@/hooks/use-create-attention';
 import { getMinGraceSeconds, getRepeatRingOffsets } from '@/lib/attention-plan';
 import type { CheckpointProof } from '@/lib/checkpoint-completion';
 import { formatGracePeriodLabel } from '@/lib/checkpoint-templates';
-
-const GRACE_PRESET_OPTIONS = [
-  { value: 120, label: '2 min' },
-  { value: 300, label: '5 min' },
-  { value: 600, label: '10 min' },
-  { value: 900, label: '15 min' },
-] as const;
+import { getWindowChoices, readWindowMinutes, showWindowMinutes } from '@/lib/create-window-plan';
 
 /** How long there is to check in. */
 export function WindowField({
@@ -23,16 +17,17 @@ export function WindowField({
   expanded,
   onToggle,
   proof,
-  showsAccessNote,
+  revealRequest,
 }: {
   attention: CreateAttention;
   error?: string;
   expanded: boolean;
   onToggle: () => void;
   proof: CheckpointProof;
-  showsAccessNote: boolean;
+  revealRequest: number;
 }) {
-  const { attention, changeWindow, isAlarmChosen, windowRaisedFrom, windowSeconds } = form;
+  const { attention, changeWindow, isAlarmChosen, isAlarmRefused, loadedWindowSeconds, windowRaisedFrom, windowSeconds } =
+    form;
   const parsedSeconds = Number.parseInt(windowSeconds, 10);
   const previewSeconds = Number.isFinite(parsedSeconds) ? Math.max(parsedSeconds, 0) : 0;
   const startNoun = isAlarmChosen ? 'alarm' : 'reminder';
@@ -43,7 +38,7 @@ export function WindowField({
       : `Now ${formatGracePeriodLabel(minGraceSeconds)} instead of ${formatGracePeriodLabel(
           Number.parseInt(windowRaisedFrom, 10)
         )}, so the alarm can ring again.`;
-  const note = isAlarmChosen && !showsAccessNote && getRepeatRingOffsets(previewSeconds).length
+  const note = isAlarmChosen && !isAlarmRefused && getRepeatRingOffsets(previewSeconds).length
     ? 'If you leave an alarm on screen, the next one may be silent. Tap Stop to allow another ring.'
     : raisedNote;
 
@@ -57,26 +52,28 @@ export function WindowField({
       expanded={expanded}
       note={note}
       onPress={onToggle}
+      revealRequest={revealRequest}
       title="Time to check in"
-      value={formatGracePeriodLabel(previewSeconds)}>
+      value={previewSeconds > 0 ? formatGracePeriodLabel(previewSeconds) : 'Not set'}>
       <View style={styles.optionGrid}>
-        {GRACE_PRESET_OPTIONS.filter((option) => option.value >= minGraceSeconds).map((option) => (
+        {getWindowChoices(attention, loadedWindowSeconds).map(({ label, seconds }) => (
           <OptionChip
-            key={option.value}
-            onPress={() => changeWindow(String(option.value))}
-            selected={parsedSeconds === option.value}
-            title={option.label}
+            key={seconds}
+            onPress={() => changeWindow(String(seconds))}
+            selected={parsedSeconds === seconds}
+            title={label}
           />
         ))}
       </View>
       <AppInput
         error={error}
-        helper={attention === 'alarm' ? 'Minimum 300 seconds (5 min)' : 'Minimum 15 seconds'}
+        helper={attention === 'alarm' ? 'At least 5 minutes, so an alarm can ring again' : undefined}
         keyboardType="number-pad"
-        label="Custom seconds"
-        onChangeText={changeWindow}
-        placeholder="600"
-        value={windowSeconds}
+        label="Minutes"
+        maxLength={4}
+        onChangeText={(text) => changeWindow(readWindowMinutes(text))}
+        placeholder="Type your own"
+        value={showWindowMinutes(windowSeconds)}
       />
     </CreateFieldRow>
   );

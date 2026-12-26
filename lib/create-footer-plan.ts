@@ -1,31 +1,21 @@
 import type { Reach } from './attention-choice-plan';
-import { formatScheduleDateLabel } from './create-schedule-plan';
 
 /**
  * The button at the bottom of the form and the line under it. No React Native
  * imports so Deno can test it.
  */
 
-/** The one thing worth checking before saving: when it will actually go off. */
-export function getFirstRunCopy(
-  { firstRun, formattedTime, reach }: { firstRun: Date | null; formattedTime: string; reach: Reach },
-  now = Date.now()
-) {
-  return firstRun && firstRun.getTime() > now
-    ? `First ${reach === 'alarm' ? 'alarm' : 'reminder'} ${formatScheduleDateLabel(firstRun, new Date(now)).replace(/^T/, 't')} at ${formattedTime}`
-    : '';
-}
-
-/** What iOS will ask on saving, or when it first goes off. */
+/** What iOS will ask on saving, or why nothing can reach them. When it goes off is in the summary. */
 export function getSaveHelper({
   asksForSteps,
-  firstRunCopy,
   isAlarmChosen,
+  isSummaryShown,
   reach,
 }: {
   asksForSteps: boolean;
-  firstRunCopy: string;
   isAlarmChosen: boolean;
+  /** The sentence that already says when nothing can reach them. */
+  isSummaryShown: boolean;
   reach: Reach;
 }) {
   switch (reach) {
@@ -35,10 +25,10 @@ export function getSaveHelper({
       return `You’ll be asked to allow notifications${asksForSteps ? ' and step counting' : ''} when you save.`;
     case 'nothing':
       return isAlarmChosen
-        ? 'Alarms and notifications are off. You can still save.'
+        ? `${isSummaryShown ? '' : 'Alarms and notifications are off. '}You can still save.`
         : 'Allow notifications to save a reminder.';
     default:
-      return asksForSteps ? 'You’ll be asked to allow step counting when you save.' : firstRunCopy;
+      return asksForSteps ? 'You’ll be asked to allow step counting when you save.' : '';
   }
 }
 

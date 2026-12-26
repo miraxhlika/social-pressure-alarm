@@ -10,7 +10,7 @@ import {
   useRef,
   useState,
 } from 'react';
-import { I18nManager, Keyboard, Platform, StyleSheet, type ScrollViewInstance, type ViewInstance } from 'react-native';
+import { AccessibilityInfo, I18nManager, Keyboard, Platform, StyleSheet, type ScrollViewInstance, type ViewInstance } from 'react-native';
 import Animated, {
   type AnimatedRef,
   type SharedValue,
@@ -55,6 +55,8 @@ function animateDisclosure(value: SharedValue<number>, target: number, onFinish?
 }
 
 export const DisclosureReport = createContext<(change: DisclosureChange) => void>(() => {});
+/** Scrolls a part of the form to the top of the page. */
+export const DisclosureReveal = createContext<(node: ViewInstance) => void>(() => {});
 
 /**
  * Moves the form in the same motion as the sections that open and close. The resting layout is
@@ -77,6 +79,18 @@ export function useDisclosureScroll(
   const report = useCallback((change: DisclosureChange) => {
     changes.current.push(change);
   }, []);
+
+  const reveal = useCallback(
+    (node: ViewInstance) => {
+      const scroll = scrollRef.current;
+      const content = scroll?.getInnerViewRef();
+      if (!scroll || !content) return;
+      node.measureLayout(content, (_x, y) => {
+        scroll.scrollTo({ y: Math.max(0, y - Spacing.md), animated: !reduceMotion });
+      });
+    },
+    [reduceMotion, scrollRef]
+  );
 
   // A drag takes over from the automatic scroll.
   useEffect(() => {
@@ -123,8 +137,9 @@ export function useDisclosureScroll(
       return { ...change, height, top };
     });
     const from = offset.get();
-    let to = measured.reduce((y, change) => (change.compensate ? y + change.delta : y), from);
     const opened = measured.find((change) => change.reveal);
+    // With a section to reveal, everything above it is counted below.
+    let to = opened ? from : measured.reduce((y, change) => (change.compensate ? y + change.delta : y), from);
     if (opened) {
       const top = measured.reduce((y, change) => (change.top < opened.top ? y + change.delta : y), opened.top);
       const bottom = top + opened.height + opened.delta;
@@ -149,7 +164,30 @@ export function useDisclosureScroll(
     });
   });
 
-  return { headroomStyle, report };
+  return { headroomStyle, report, reveal };
+}
+
+/** Brings a section into view for a tap elsewhere, once everything that opened on the way has settled. */
+export function useRevealOnRequest(
+  node: RefObject<ViewInstance | null>,
+  /** What VoiceOver goes to. */
+  header: RefObject<ViewInstance | null>,
+  request: number
+) {
+  const { reduceMotion } = useMaterialPreferences();
+  const reveal = useContext(DisclosureReveal);
+
+  useEffect(() => {
+    if (request === 0) return;
+    const timer = setTimeout(
+      () => {
+        if (node.current) reveal(node.current);
+        if (header.current) AccessibilityInfo.sendAccessibilityEvent(header.current, 'focus');
+      },
+      reduceMotion ? 50 : disclosureTiming.duration + 100
+    );
+    return () => clearTimeout(timer);
+  }, [header, node, reduceMotion, request, reveal]);
 }
 
 /** 0 when closed, 1 when open. Everything in a section moves on this one curve. */

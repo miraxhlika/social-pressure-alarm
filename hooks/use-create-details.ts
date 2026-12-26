@@ -24,6 +24,8 @@ export function useCreateDetails(clearLabelError: () => void) {
   const [label, setLabel] = useState('');
   // Let iOS own the composing text. Remount only when hydration or a template replaces the name.
   const [nameRevision, setNameRevision] = useState(0);
+  // The form starts over with what was loaded, already open where it should be.
+  const [loadRevision, setLoadRevision] = useState(0);
   const [useCaseType, setUseCaseType] = useState<UseCaseType>('custom');
   const [enteredPlace, setEnteredPlace] = useState<string | null>(null);
   const [notes, setNotes] = useState('');
@@ -37,6 +39,7 @@ export function useCreateDetails(clearLabelError: () => void) {
 
   const load = useCallback(
     (saved: SavedDetails) => {
+      setLoadRevision((revision) => revision + 1);
       setUseCaseType(saved.useCaseType);
       replaceName(saved.label);
       setEnteredPlace(saved.place);
@@ -51,6 +54,7 @@ export function useCreateDetails(clearLabelError: () => void) {
     checklistItems,
     enteredPlace,
     label,
+    loadRevision,
     nameRevision,
     notes,
     soundId,
