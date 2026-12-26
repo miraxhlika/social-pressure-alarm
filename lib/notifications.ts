@@ -18,9 +18,11 @@ import {
   setRings,
 } from '@/lib/alarm-engine';
 import { withFallbackDates } from '@/lib/attention-choice-plan';
+import { describeBedtimeNotice, getBedtimeProblemKey, type BedtimeNotice } from '@/lib/bedtime-check-plan';
 import { loadFeatureSwitches } from '@/lib/feature-switches';
 import { getHeldDays, getHeldRuns } from '@/lib/held-reminders';
 import {
+  BEDTIME_CHECK_KIND,
   getNotificationAlarmId,
   getNotificationIdsForAlarms,
   getOptionalNotificationsToEvict,
@@ -70,6 +72,8 @@ const NOTIFICATION_PREFERENCES_STORAGE_KEY = 'social-pressure-alarm/notification
 const WEEKLY_REVIEW_NOTIFICATION_STORAGE_KEY = 'social-pressure-alarm/weekly-review-notification';
 const CHECKPOINT_NOTIFICATION_ID_PREFIX = 'checkpoint';
 const WEEKLY_REVIEW_NOTIFICATION_ID = 'weekly-review:1';
+/** Not under the checkpoint prefix, because it can be about several and goes by its own rules. */
+const BEDTIME_CHECK_NOTIFICATION_ID = 'bedtime-check:1';
 const IOS_PENDING_NOTIFICATION_LIMIT = 64;
 
 /** Real alarms are set by `lib/alarm-engine.ts`. */
@@ -948,6 +952,85 @@ export async function cancelOrphanedAlarmNotificationsAsync(activeAlarmIds: Iter
 
 export async function cancelAllCheckpointNotificationsAsync() {
   await cancelOrphanedAlarmNotificationsAsync([]);
+  await setBedtimeNoticeAsync(null, []).catch(() => null);
+}
+
+/**
+ * Makes this the only evening notice, or removes it. One that was already shown stays as long as
+ * its problem is in `knownProblemKeys`.
+ */
+export async function setBedtimeNoticeAsync(notice: BedtimeNotice | null, knownProblemKeys: readonly string[]) {
+  const [scheduled, presented] = await Promise.all([
+    Notifications.getAllScheduledNotificationsAsync(),
+    Notifications.getPresentedNotificationsAsync(),
+  ]);
+  const isNotice = ({ identifier }: { identifier: string }) => identifier === BEDTIME_CHECK_NOTIFICATION_ID;
+  const shown = presented.find(({ request }) => isNotice(request))?.request;
+  const waiting = scheduled.find(isNotice);
+
+  if (shown && !knownProblemKeys.includes(String(shown.content.data?.problemKey))) {
+    await Notifications.dismissNotificationAsync(BEDTIME_CHECK_NOTIFICATION_ID).catch(() => null);
+  }
+
+  if (!notice) {
+    if (waiting) {
+      await Notifications.cancelScheduledNotificationAsync(BEDTIME_CHECK_NOTIFICATION_ID);
+    }
+    return;
+  }
+
+  const { body, fix, title } = describeBedtimeNotice(notice, (atMs) => {
+    const time = new Date(atMs);
+    return formatAlarmTime(time.getHours(), time.getMinutes());
+  });
+  const { channelId, sound, soundId } = getNotificationSound(null, await readNotificationPreferences(), BEDTIME_CHECK_KIND);
+  const problemKey = getBedtimeProblemKey(notice.problem);
+  const signature = JSON.stringify({ title, body, soundId, problemKey, noticeAtMs: notice.noticeAtMs });
+
+  if (waiting?.content.data?.triggerSignature === signature) {
+    return;
+  }
+
+  if (Platform.OS === 'ios' && !waiting && scheduled.length >= IOS_PENDING_NOTIFICATION_LIMIT) {
+    // A last call or evening prep can go for this. A checkpoint's own reminder can't.
+    const evictedIds = getOptionalNotificationsToEvict(scheduled, null, scheduled.length - IOS_PENDING_NOTIFICATION_LIMIT + 1);
+
+    if (evictedIds.length === 0) {
+      return;
+    }
+
+    await cancelAlarmNotificationAsync(evictedIds);
+    await forgetReminders(evictedIds).catch(() => null);
+  }
+
+  await ensureAndroidNotificationChannelsAsync().catch(() => null);
+  await scheduleLocalNotificationAsync(
+    {
+      // The same id replaces the one that is waiting.
+      identifier: BEDTIME_CHECK_NOTIFICATION_ID,
+      content: {
+        title,
+        body,
+        sound,
+        // It can only be put right tonight, so it doesn't wait for the scheduled summary.
+        interruptionLevel: 'timeSensitive',
+        data: {
+          kind: BEDTIME_CHECK_KIND,
+          // Not `alarmId`: this is not one of that checkpoint's reminders, and a tap doesn't check in.
+          checkpointId: notice.problem.alarmId,
+          fix,
+          problemKey,
+          triggerSignature: signature,
+        },
+      },
+      trigger: {
+        type: Notifications.SchedulableTriggerInputTypes.DATE,
+        date: new Date(notice.noticeAtMs),
+        channelId,
+      },
+    },
+    'The bedtime check could not be scheduled.'
+  );
 }
 
 export async function syncWeeklyReviewReminderAsync(

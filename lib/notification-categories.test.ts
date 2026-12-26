@@ -202,6 +202,18 @@ Deno.test('notification response intent handles custom actions and default taps'
     );
   }
 
+  for (const [fix, checkpointId] of [['alarms', 'wake'], ['camera', 'wake'], ['checkpoint', null]] as const) {
+    assertEquals(
+      resolveNotificationResponseIntent({
+        actionIdentifier: 'expo.modules.notifications.actions.DEFAULT',
+        kind: 'bedtime-check',
+        fix,
+        checkpointId,
+      }),
+      { type: 'open-fix', fix, checkpointId }
+    );
+  }
+
   assertEquals(
     resolveNotificationResponseIntent({
       actionIdentifier: 'expo.modules.notifications.actions.DEFAULT',

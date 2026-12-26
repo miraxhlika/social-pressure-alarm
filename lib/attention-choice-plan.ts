@@ -69,27 +69,32 @@ export function withFallbackDates(registrations: AlarmNotificationRegistration[]
 
 type Fallback = { date: string; hasReminder: boolean };
 
+/** The runs still to come that have no alarm of their own, earliest first. */
+export function getFallbacks(
+  registrations: Alarm['notificationRegistrations'],
+  areNotificationsOn: boolean,
+  now = Date.now()
+): Fallback[] {
+  const dates = registrations?.find(({ kind }) => kind === 'ring')?.fallbackDates ?? [];
+  return dates
+    .filter((date) => Date.parse(date) > now)
+    .map((date) => ({
+      date,
+      // Dated primary reminders use the run's ISO date as their last identifier field.
+      hasReminder:
+        areNotificationsOn &&
+        registrations!.some(({ kind, identifier }) => kind === 'primary' && identifier.endsWith(':' + date)),
+    }));
+}
+
 /** The first run with no alert, or the first that will come as a reminder instead. */
 export function getNextFallback(
   registrations: Alarm['notificationRegistrations'],
   areNotificationsOn: boolean,
   now = Date.now()
 ): Fallback | null {
-  const dates = registrations?.find(({ kind }) => kind === 'ring')?.fallbackDates;
-  if (!dates || !registrations) return null;
-
-  let firstReminder: Fallback | null = null;
-  for (const date of dates) {
-    if (Date.parse(date) <= now) continue;
-    // Dated primary reminders use the run's ISO date as their last identifier field.
-    if (!areNotificationsOn || !registrations.some(({ kind, identifier }) =>
-      kind === 'primary' && identifier.endsWith(':' + date)
-    )) {
-      return { date, hasReminder: false };
-    }
-    firstReminder ??= { date, hasReminder: true };
-  }
-  return firstReminder;
+  const fallbacks = getFallbacks(registrations, areNotificationsOn, now);
+  return fallbacks.find(({ hasReminder }) => !hasReminder) ?? fallbacks[0] ?? null;
 }
 
 export type ReachWarning =

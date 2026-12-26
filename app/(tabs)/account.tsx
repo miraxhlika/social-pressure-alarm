@@ -3,7 +3,7 @@ import { type ReactNode, useCallback, useEffect, useLayoutEffect, useRef, useSta
 import { Ionicons } from '@expo/vector-icons';
 import { useCameraPermissions } from 'expo-camera';
 import type { User } from '@supabase/supabase-js';
-import { type Href, useFocusEffect, useRouter } from 'expo-router';
+import { type Href, useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router';
 import { AccessibilityInfo, AppState, I18nManager, Linking, Platform, Pressable, Share, StyleSheet, Switch, Text, View, useWindowDimensions } from 'react-native';
 import Animated, { useAnimatedStyle, useSharedValue, withTiming } from 'react-native-reanimated';
 
@@ -24,9 +24,10 @@ import { useAlarmAttention } from '@/hooks/use-alarm-attention';
 import { useColorScheme } from '@/hooks/use-color-scheme';
 import { clearAlarmTestResult, readAlarmTestResult } from '@/lib/alarm-test';
 import { type AlarmTestResult, getAlarmTestSummary } from '@/lib/alarm-test-plan';
-import { hydrateAlarmRuntimeForCurrentUser, readAlarmStore, readLocalAlarmStore, resetAlarmStore } from '@/lib/alarms';
+import { formatAlarmTime, hydrateAlarmRuntimeForCurrentUser, readAlarmStore, readLocalAlarmStore, resetAlarmStore } from '@/lib/alarms';
 import { readUsageSharingPreference, saveUsageSharingPreference } from '@/lib/analytics';
 import type { AlarmAccess } from '@/lib/attention-plan';
+import { BEDTIME_HOUR } from '@/lib/bedtime-check-plan';
 import { syncCrashReports } from '@/lib/crash-reports';
 import { legalLinks, openLegalLink } from '@/lib/legal-links';
 import { clearDayOffRecords } from '@/lib/day-off';
@@ -279,6 +280,21 @@ export default function AccountScreen() {
   const isDataBusy = isExportingData || isDeletingData || isDeletingAccount;
   const [deviceFeedback, setDeviceFeedback] = useState<FormFeedback | null>(null);
   const [activeSettingsPanel, setActiveSettingsPanel] = useState<SettingsPanel>(null);
+  const { panel } = useLocalSearchParams<{ panel?: string }>();
+
+  const [linkedPanel, setLinkedPanel] = useState<string>();
+
+  // The bedtime check links to the camera switch.
+  if (panel !== linkedPanel) {
+    setLinkedPanel(panel);
+    if (panel === 'camera') setActiveSettingsPanel('camera');
+  }
+
+  // Cleared, so the same link works again later.
+  useEffect(() => {
+    if (panel) router.setParams({ panel: undefined });
+  }, [panel, router]);
+
   const suggestedDisplayName = createSuggestedDisplayName(user);
   const suggestedHandle = createSuggestedHandle(user);
   const signedInAccountLabel = getAccountLabel(user);
@@ -800,7 +816,9 @@ export default function AccountScreen() {
     const wantsOptionalReminder =
       reminderPreferences.urgencyRemindersEnabled ||
       reminderPreferences.eveningReadinessRemindersEnabled ||
-      reminderPreferences.weeklyReviewRemindersEnabled;
+      reminderPreferences.weeklyReviewRemindersEnabled ||
+      // It starts on, so only switching it on is a reason to ask for notifications.
+      (reminderPreferences.bedtimeCheckEnabled && !savedReminderPreferences.bedtimeCheckEnabled);
 
     setIsReminderPreferencesSubmitting(true);
     setReminderFeedback(null);
@@ -1194,6 +1212,15 @@ export default function AccountScreen() {
                     value={reminderPreferences.eveningReadinessRemindersEnabled}
                     onValueChange={(value) => {
                       setReminderPreferences((current) => ({ ...current, eveningReadinessRemindersEnabled: value }));
+                      setReminderFeedback(null);
+                    }}
+                  />
+                  <PreferenceSwitch
+                    label="Bedtime check"
+                    description={`At ${formatAlarmTime(BEDTIME_HOUR, 0)}, only if something looked wrong with the next morning when you last opened the app.`}
+                    value={reminderPreferences.bedtimeCheckEnabled}
+                    onValueChange={(value) => {
+                      setReminderPreferences((current) => ({ ...current, bedtimeCheckEnabled: value }));
                       setReminderFeedback(null);
                     }}
                   />

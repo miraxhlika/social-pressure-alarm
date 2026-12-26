@@ -9,6 +9,8 @@ export type NotificationPreferences = {
   urgencyRemindersEnabled: boolean;
   eveningReadinessRemindersEnabled: boolean;
   weeklyReviewRemindersEnabled: boolean;
+  /** Only heard when something is wrong with the next morning, so it is on for everybody. */
+  bedtimeCheckEnabled: boolean;
   /** Global soundscape. A checkpoint's own `soundId` overrides it. */
   soundId?: NotificationSoundId;
 };
@@ -18,6 +20,7 @@ export const DEFAULT_NOTIFICATION_PREFERENCES: NotificationPreferences = {
   urgencyRemindersEnabled: false,
   eveningReadinessRemindersEnabled: false,
   weeklyReviewRemindersEnabled: false,
+  bedtimeCheckEnabled: true,
   soundId: 'terracotta-chime',
 };
 
@@ -51,6 +54,10 @@ export function normalizeNotificationPreferences(value: unknown): NotificationPr
       typeof value.weeklyReviewRemindersEnabled === 'boolean'
         ? value.weeklyReviewRemindersEnabled
         : DEFAULT_NOTIFICATION_PREFERENCES.weeklyReviewRemindersEnabled,
+    bedtimeCheckEnabled:
+      typeof value.bedtimeCheckEnabled === 'boolean'
+        ? value.bedtimeCheckEnabled
+        : DEFAULT_NOTIFICATION_PREFERENCES.bedtimeCheckEnabled,
     soundId: normalizeNotificationSoundId(value.soundId) ?? DEFAULT_NOTIFICATION_PREFERENCES.soundId,
   };
 }
