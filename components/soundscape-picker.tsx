@@ -64,7 +64,7 @@ export function SoundscapePicker({ inheritFrom, onChange, showUrgencyHint = fals
             value: undefined,
             previewSoundId: inheritFrom,
             label: 'Same as the rest',
-            description: `${getNotificationSoundOption(inheritFrom).label}, from Settings.`,
+            description: `${getNotificationSoundOption(inheritFrom).label}, from the You tab.`,
             previewDurationMs: getNotificationSoundOption(inheritFrom).previewDurationMs,
           },
         ]

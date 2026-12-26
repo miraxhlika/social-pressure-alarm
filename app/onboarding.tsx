@@ -543,7 +543,7 @@ function WelcomeStep({ onNext, onSignIn }: { onNext: () => void; onSignIn?: () =
           <AppButton label="Get started" onPress={onNext} />
           {onSignIn ? <AppButton label="I already have an account" onPress={onSignIn} variant="ghost" /> : null}
           <Text style={styles.smallPrint}>
-            No account needed. We collect anonymous usage and crash reports. You can turn that off in Settings.
+            No account needed. We collect anonymous usage and crash reports. You can turn that off in the You tab.
           </Text>
         </View>
       </ScrollView>
