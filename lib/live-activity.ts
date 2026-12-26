@@ -1,6 +1,6 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import Constants from 'expo-constants';
-import { requireOptionalNativeModule } from 'expo-modules-core';
+import { requireOptionalNativeModule, type EventSubscription } from 'expo-modules-core';
 import { AppState, Platform } from 'react-native';
 
 import {
@@ -28,7 +28,16 @@ type CheckpointLiveActivityNativeModule = {
   getActiveAlarmIds(): string[];
   startOrUpdate(payload: CheckpointActivityPayload): Promise<string | null>;
   end(alarmId: string | null): Promise<void>;
+  getStartToken(): string | null;
+  getPushEnvironment(): PushEnvironment;
+  addListener(event: 'onStartToken', listener: () => void): EventSubscription;
+  addListener(event: 'onActivityStarted', listener: (event: { alarmId: string }) => void): EventSubscription;
 };
+
+/** Which of Apple's servers knows this build's tokens. */
+export type PushEnvironment = 'development' | 'production';
+
+export type ShownCard = { alarmId: string; scheduledFor: string };
 
 export type LiveActivityAvailability =
   /** Not iOS 16.2+, or the native module is missing (Expo Go, web, Android). */
@@ -43,6 +52,13 @@ let nativeModuleCache: CheckpointLiveActivityNativeModule | null | undefined;
 let preferenceCache: boolean | null = null;
 let lastSyncedKey: string | null = null;
 let operationQueue: Promise<unknown> = Promise.resolve();
+/** The last card this app put up itself, so it can tell when the server did. */
+let lastStarted: { alarmId: string; at: number } | null = null;
+let shownListener: ((card: ShownCard) => void) | null = null;
+let preferenceListener: (() => void) | null = null;
+
+/** iOS reports a new card within moments of the request. */
+const OWN_START_MS = 10_000;
 
 function getNativeModule() {
   if (Platform.OS !== 'ios') {
@@ -125,10 +141,58 @@ export async function readLiveActivityPreference() {
 export async function saveLiveActivityPreference(enabled: boolean) {
   preferenceCache = enabled;
   await AsyncStorage.setItem(PREFERENCE_STORAGE_KEY, enabled ? 'true' : 'false');
+  preferenceListener?.();
 
   if (!enabled) {
     await endCheckpointActivity();
   }
+}
+
+/** What the server needs to start a card on this phone. Null below iOS 17.2, and until iOS gives it. */
+export function getServerCardToken(): { token: string; environment: PushEnvironment } | null {
+  try {
+    const nativeModule = getNativeModule();
+    const token = nativeModule?.getStartToken();
+    return nativeModule && token ? { token, environment: nativeModule.getPushEnvironment() } : null;
+  } catch {
+    return null;
+  }
+}
+
+/** For keeping the server up to date. Only one listener of each, which `useSocialRuntime` sets. */
+export function watchServerCardChanges(listeners: {
+  /** The token, or whether cards are wanted at all, may have changed. */
+  onChange: () => void;
+  /** This app shows the run, so the server doesn't have to. */
+  onShown: (card: ShownCard) => void;
+}) {
+  preferenceListener = listeners.onChange;
+  shownListener = listeners.onShown;
+  const subscription = getNativeModule()?.addListener('onStartToken', listeners.onChange);
+
+  return () => {
+    preferenceListener = null;
+    shownListener = null;
+    subscription?.remove();
+  };
+}
+
+/**
+ * Tells when the server put a card up. iOS wakes the app for it, and the run may have been checked in
+ * here meanwhile, so the caller compares it with the checkpoints on this phone.
+ */
+export function addServerCardListener(listener: () => void): EventSubscription | null {
+  return (
+    getNativeModule()?.addListener('onActivityStarted', ({ alarmId }) => {
+      if (lastStarted?.alarmId === alarmId && Date.now() - lastStarted.at < OWN_START_MS) {
+        return;
+      }
+
+      // It isn't the card that was last synced, even when it says the same.
+      lastSyncedKey = null;
+      listener();
+    }) ?? null
+  );
 }
 
 /**
@@ -170,8 +234,15 @@ export async function startOrUpdateCheckpointActivity(
       return false;
     }
 
+    if (!isAlreadyShowing) {
+      lastStarted = { alarmId: alarm.id, at: Date.now() };
+    }
+
     await nativeModule.startOrUpdate(payload);
     lastSyncedKey = key;
+
+    // Also for a card that was up already, because it can now be about the next run.
+    shownListener?.({ alarmId: alarm.id, scheduledFor: new Date(payload.firesAtMs).toISOString() });
     return true;
   });
 

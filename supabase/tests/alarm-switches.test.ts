@@ -70,7 +70,7 @@ async function as(db: PGlite, role: 'anon' | 'authenticated' | 'service_role', s
 
 Deno.test('alarms and reminders on the server', async (t) => {
   const db = await createDatabase();
-  const READ_SWITCHES = 'select key, enabled from app_switches';
+  const READ_SWITCHES = `select key, enabled from app_switches where key = 'alarms'`;
   const NOT_ALLOWED = '42501';
 
   await t.step('everyone can read the switches, and nobody can change them through the API', async () => {

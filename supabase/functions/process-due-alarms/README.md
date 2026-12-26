@@ -19,3 +19,5 @@ npx supabase db query --linked --read-only "select jobname, schedule, active fro
 The worker claims at most 100 overdue alarms and consumes at most 100 outbox records per invocation; retries are safe because occurrence, outbox, and per-device delivery keys are unique.
 
 Alerts more than an hour old are marked processed without being sent. This stops a run after an outage from sending everything queued in the meantime. Misses are still recorded: an alarm that is many runs behind catches up by one run per invocation.
+
+As its last step the worker starts Lock Screen cards for checkpoints that are about to open. It needs the three `APNS_` secrets, takes 8 seconds at most, and never holds up misses or alerts. See "Starting the card from the server" in the main README.

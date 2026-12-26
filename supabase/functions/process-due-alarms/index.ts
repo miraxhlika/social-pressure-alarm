@@ -2,7 +2,9 @@ import { createClient, type SupabaseClient } from 'https://esm.sh/@supabase/supa
 
 import { getBlockedIds } from '../_shared/blocks.ts';
 import { isAlertStillUseful } from './alert-freshness.ts';
+import { readApnsKey, sendLiveActivityStart, type ApnsKey } from './apns.ts';
 import { alertOwnerAboutReports, countAcceptedTickets } from './report-alert.ts';
+import { startLiveCards, type LiveCardStart } from './start-live-cards.ts';
 
 type OutboxRow = {
   id: number;
@@ -25,6 +27,10 @@ const SUPABASE_SERVICE_ROLE_KEY = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY') ?? '
 const WORKER_SECRET = Deno.env.get('DUE_ALARM_WORKER_SECRET') ?? '';
 /** The account that is told about new reports. Without it nobody is. */
 const REPORT_ALERT_USER_ID = (Deno.env.get('REPORT_ALERT_USER_ID') ?? '').trim();
+/** The Lock Screen card is the least important thing here, so it never holds up the job for longer. */
+const LIVE_CARDS_TIME_LIMIT_MS = 8_000;
+/** What Postgres and its API say about a table or function that isn't there yet. */
+const MISSING_IN_DATABASE = ['42P01', '42883', 'PGRST202', 'PGRST205'];
 const EXPO_PUSH_URL = 'https://exp.host/--/api/v2/push/send';
 const SOCIAL_PUSH_CHANNEL_ID = 'social-pressure-social-alerts';
 
@@ -214,6 +220,57 @@ async function sendReportAlerts(admin: SupabaseClient, ownerId: string) {
   });
 }
 
+async function sendLiveCards(admin: SupabaseClient, key: ApnsKey) {
+  const signal = AbortSignal.timeout(LIVE_CARDS_TIME_LIMIT_MS);
+
+  return await startLiveCards({
+    isSwitchedOn: async () => {
+      const { data, error } = await admin
+        .from('app_switches')
+        .select('enabled')
+        .eq('key', 'server_card')
+        .abortSignal(signal)
+        .maybeSingle();
+      // Not knowing counts as off. A missing row doesn't.
+      return !error && data?.enabled !== false;
+    },
+    claimStarts: async (leadSeconds) => {
+      const { data, error } = await admin
+        .rpc('claim_live_activity_starts', { lead_seconds_input: leadSeconds })
+        .abortSignal(signal);
+      if (error && MISSING_IN_DATABASE.includes(error.code)) return null;
+      if (error) throw error;
+      return (data ?? []) as LiveCardStart[];
+    },
+    send: (start, payload, expiresAtMs) =>
+      sendLiveActivityStart({
+        environment: start.environment,
+        expiresAtMs,
+        key,
+        payload,
+        signal,
+        token: start.start_token,
+      }),
+    release: async (start) => {
+      await admin
+        .from('live_activity_deliveries')
+        .delete()
+        .eq('token_id', start.token_id)
+        .eq('alarm_id', start.alarm.id)
+        .eq('scheduled_for', start.alarm.scheduled_for)
+        .abortSignal(signal);
+    },
+    forgetToken: async (start) => {
+      await admin
+        .from('live_activity_tokens')
+        .delete()
+        .eq('id', start.token_id)
+        .eq('updated_at', start.token_updated_at)
+        .abortSignal(signal);
+    },
+  });
+}
+
 Deno.serve(async (req) => {
   if (!SUPABASE_URL || !SUPABASE_SERVICE_ROLE_KEY || !WORKER_SECRET) {
     return json({ error: 'Worker environment is not configured.' }, 500);
@@ -267,6 +324,20 @@ Deno.serve(async (req) => {
       }
     }
 
+    const apnsKey = readApnsKey((name) => Deno.env.get(name));
+    let cardsStarted: number | undefined;
+
+    if (apnsKey) {
+      // Last and on its own, so misses and alerts are done whatever happens here.
+      try {
+        const { started, problems } = await sendLiveCards(admin, apnsKey);
+        cardsStarted = started;
+        if (problems.length > 0) console.error('Lock Screen cards not started:', problems.join(', '));
+      } catch (error) {
+        console.error('Lock Screen cards failed:', (error as { code?: string } | null)?.code ?? 'unknown error');
+      }
+    }
+
     return json({
       claimed: Number(claimed ?? 0),
       delivered,
@@ -274,6 +345,7 @@ Deno.serve(async (req) => {
       processed: (data ?? []).length,
       reportsAlerted,
       ...(reportAlertError ? { reportAlertError } : {}),
+      ...(cardsStarted === undefined ? {} : { cardsStarted }),
     });
   } catch (error) {
     return json({ error: error instanceof Error ? error.message : 'Due-alarm processing failed.' }, 500);

@@ -23,8 +23,38 @@ final class LiveActivitiesDisabledException: Exception {
 }
 
 public class CheckpointLiveActivityModule: Module {
+  private var observers: [Task<Void, Never>] = []
+
   public func definition() -> ModuleDefinition {
     Name("CheckpointLiveActivity")
+
+    /// `onStartToken`: iOS gave this phone a new token for cards started by the
+    /// server. `onActivityStarted`: a card went up, from the app or the server.
+    Events("onStartToken", "onActivityStarted")
+
+    // From the first moment, because iOS launches the app in the background
+    // when the server starts a card.
+    OnCreate {
+      self.observe()
+    }
+
+    OnDestroy {
+      self.observers.forEach { $0.cancel() }
+      self.observers = []
+    }
+
+    /// Null below iOS 17.2, and until iOS has given one.
+    Function("getStartToken") { () -> String? in
+      if #available(iOS 17.2, *) {
+        return CheckpointActivityController.CheckpointActivity.pushToStartToken.map(Self.describe)
+      }
+      return nil
+    }
+
+    /// Which of Apple's servers knows this build's tokens.
+    Function("getPushEnvironment") { () -> String in
+      PushEnvironment.current
+    }
 
     /// ActivityKit with `ActivityContent` and stale dates needs iOS 16.2.
     Function("isSupported") { () -> Bool in
@@ -65,6 +95,64 @@ public class CheckpointLiveActivityModule: Module {
         await CheckpointActivityController.end(alarmId: alarmId)
       }
     }
+  }
+
+  private func observe() {
+    if #available(iOS 16.2, *) {
+      observers.append(
+        Task { [weak self] in
+          for await activity in CheckpointActivityController.CheckpointActivity.activityUpdates {
+            await CheckpointActivityController.tidy()
+            self?.sendEvent("onActivityStarted", ["alarmId": activity.attributes.alarmId])
+          }
+        })
+    }
+
+    if #available(iOS 17.2, *) {
+      observers.append(
+        Task { [weak self] in
+          for await token in CheckpointActivityController.CheckpointActivity.pushToStartTokenUpdates {
+            self?.sendEvent("onStartToken", ["token": Self.describe(token)])
+          }
+        })
+    }
+  }
+
+  private static func describe(_ token: Data) -> String {
+    token.map { String(format: "%02x", $0) }.joined()
+  }
+}
+
+/// How the app was signed decides which of Apple's servers its tokens belong to.
+enum PushEnvironment {
+  static let current: String = {
+    #if targetEnvironment(simulator)
+      return "development"
+    #else
+      // The App Store and TestFlight leave the profile out, and always use production.
+      guard
+        let url = Bundle.main.url(forResource: "embedded", withExtension: "mobileprovision"),
+        let profile = try? Data(contentsOf: url)
+      else {
+        return "production"
+      }
+      return read(profile: profile)
+    #endif
+  }()
+
+  /// The profile is a signed file with a property list inside.
+  static func read(profile: Data) -> String {
+    guard
+      let start = profile.range(of: Data("<?xml".utf8)),
+      let end = profile.range(of: Data("</plist>".utf8), in: start.lowerBound..<profile.endIndex),
+      let plist = try? PropertyListSerialization.propertyList(
+        from: profile.subdata(in: start.lowerBound..<end.upperBound), format: nil) as? [String: Any],
+      let entitlements = plist["Entitlements"] as? [String: Any],
+      let environment = entitlements["aps-environment"] as? String
+    else {
+      return "production"
+    }
+    return environment
   }
 }
 
@@ -127,6 +215,19 @@ enum CheckpointActivityController {
   static func end(alarmId: String?) async {
     for activity in CheckpointActivity.activities where alarmId == nil || activity.attributes.alarmId == alarmId {
       await activity.end(nil, dismissalPolicy: .immediate)
+    }
+  }
+
+  /// The server can start a card for a run the app is already showing, and iOS
+  /// doesn't mind two. The first by id stays, so that doing this twice is safe.
+  /// Cards of runs that are over go too, as nobody may have opened the app since.
+  static func tidy() async {
+    var shown = Set<String>()
+    for activity in CheckpointActivity.activities.filter(isLive).sorted(by: { $0.id < $1.id }) {
+      let isOver = activity.content.state.deadline < Date()
+      if isOver || !shown.insert(activity.attributes.alarmId).inserted {
+        await activity.end(nil, dismissalPolicy: .immediate)
+      }
     }
   }
 
