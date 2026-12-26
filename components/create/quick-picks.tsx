@@ -45,6 +45,8 @@ export function QuickPick({
       }}
       style={({ pressed }) => [styles.pick, pressed && styles.pressed]}>
       <Text
+        // Never larger than the time they are shortcuts for.
+        maxFontSizeMultiplier={2}
         style={[
           styles.label,
           { color: selected ? colors.text : colors.textSoft, fontWeight: selected ? '600' : '500' },

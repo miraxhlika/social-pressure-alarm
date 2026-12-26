@@ -908,7 +908,7 @@ export default function AccountScreen() {
 
       {/* The week is the way to History too, so the row only stands in while there is nothing to count. */}
       {week && week.countedDays > 0 ? (
-        <WeekRecord onPress={() => router.push('/history')} record={week} />
+        <WeekRecord isFirst onPress={() => router.push('/history')} record={week} />
       ) : (
         <GlassSurface style={[styles.settingsList, styles.firstList]}>
           <SettingsRow

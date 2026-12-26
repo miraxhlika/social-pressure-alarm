@@ -53,7 +53,7 @@ Deno.test('a phone that can’t ring doesn’t mention the choice', () => {
 
 Deno.test('the subtitle names the changes, or else what is there', () => {
   assertEquals(getMoreSubtitle(['Reminder', 'Notes'], true), 'Reminder · Notes');
-  assertEquals(getMoreSubtitle([], true).startsWith('Alarm or reminder'), true);
+  assertEquals(getMoreSubtitle([], true).startsWith('Alarm, time to check in'), true);
   assertEquals(getMoreSubtitle([], false).startsWith('Time to check in'), true);
 });
 

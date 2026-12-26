@@ -7,6 +7,7 @@ import {
   useContext,
   useEffect,
   useLayoutEffect,
+  useReducer,
   useRef,
   useState,
 } from 'react';
@@ -34,6 +35,8 @@ type DisclosureChange = {
   compensate: boolean;
   /** How much taller the form ends up once this change has finished. */
   delta: number;
+  /** Reported after the commit that opened it, so nothing else sets off the scroll. */
+  isLate?: boolean;
   node: ViewInstance;
   /** Scroll this into view if it would otherwise open off screen. */
   reveal: boolean;
@@ -64,7 +67,9 @@ export const DisclosureReveal = createContext<(node: ViewInstance) => void>(() =
  */
 export function useDisclosureScroll(
   scrollRef: AnimatedRef<ScrollViewInstance>,
-  releaseRef: RefObject<(() => void) | null>
+  releaseRef: RefObject<(() => void) | null>,
+  /** A new number scrolls to the start of the form, together with what opens or closes. */
+  topRequest: number
 ) {
   const { reduceMotion } = useMaterialPreferences();
   const offset = useScrollOffset(scrollRef);
@@ -76,8 +81,11 @@ export function useDisclosureScroll(
   const changes = useRef<DisclosureChange[]>([]);
   const keyboardVisible = useKeyboardVisible();
   const restingViewport = useRef(0);
+  const handledTopRequest = useRef(topRequest);
+  const [, planAgain] = useReducer((count: number) => count + 1, 0);
   const report = useCallback((change: DisclosureChange) => {
     changes.current.push(change);
+    if (change.isLate) planAgain();
   }, []);
 
   const reveal = useCallback(
@@ -115,7 +123,9 @@ export function useDisclosureScroll(
     if (!keyboardVisible && !Keyboard.isVisible()) {
       scroll?.measure((_x, _y, _width, height) => { restingViewport.current = height; });
     }
-    if (changes.current.length === 0) return;
+    const goesToTop = handledTopRequest.current !== topRequest;
+    handledTopRequest.current = topRequest;
+    if (changes.current.length === 0 && !goesToTop) return;
     const pending = changes.current;
     changes.current = [];
     const content = scroll?.getInnerViewRef();
@@ -149,7 +159,7 @@ export function useDisclosureScroll(
       to = Math.min(Math.max(to, bottom + Spacing.md - viewport), top - Spacing.md);
     }
     const finalHeight = measured.reduce((height, change) => height + change.delta, contentHeight);
-    to = Math.max(0, Math.min(to, finalHeight - viewport));
+    to = goesToTop ? 0 : Math.max(0, Math.min(to, finalHeight - viewport));
     if (Math.abs(to - from) < 1) return;
 
     if (reduceMotion) {
@@ -224,6 +234,8 @@ export function DisclosureContent({
   const report = useContext(DisclosureReport);
   const [keepMounted, setKeepMounted] = useState(expanded);
   const expandedRef = useRef(expanded);
+  // A native control, like the calendar, only knows its size a moment after it first appears.
+  const awaitsHeight = useRef(false);
   const clip = useRef<ViewInstance>(null);
   const body = useRef<ViewInstance>(null);
   const progress = useSharedValue(expanded ? 1 : 0);
@@ -242,10 +254,12 @@ export function DisclosureContent({
     let height = 0;
     body.current?.measure((_x, _y, _width, bodyHeight) => { height = bodyHeight; });
     if (height > 0) contentHeight.set(height);
-    const distance = (height || contentHeight.get()) - headerOverlap;
+    const fullHeight = height || contentHeight.get();
+    awaitsHeight.current = expanded && fullHeight === 0;
+    const distance = fullHeight - headerOverlap;
     const fraction = progress.get();
     const node = revealRef?.current ?? clip.current;
-    if (node) {
+    if (node && !awaitsHeight.current) {
       report({
         compensate: keepsPlaceBelow,
         // Without motion the new layout is already in place.
@@ -264,6 +278,21 @@ export function DisclosureContent({
       if (finished) scheduleOnRN(unmountIfClosed);
     });
   }, [contentHeight, expanded, headerOverlap, keepsPlaceBelow, progress, reduceMotion, report, revealRef, unmountIfClosed]);
+
+  const handleBodyLayout = (height: number) => {
+    contentHeight.set(height);
+    if (!awaitsHeight.current || height === 0) return;
+    awaitsHeight.current = false;
+    const node = revealRef?.current ?? clip.current;
+    if (!node) return;
+    report({
+      compensate: keepsPlaceBelow,
+      delta: reduceMotion ? 0 : (height - headerOverlap) * (1 - progress.get()),
+      isLate: true,
+      node,
+      reveal: Boolean(revealRef),
+    });
+  };
 
   const clipStyle = useAnimatedStyle(() => {
     const fraction = reduceMotion ? 1 : progress.get();
@@ -285,7 +314,7 @@ export function DisclosureContent({
       ref={clip}
       style={[styles.disclosureClip, clipStyle]}>
       <Animated.View
-        onLayout={({ nativeEvent }) => contentHeight.set(nativeEvent.layout.height)}
+        onLayout={({ nativeEvent }) => handleBodyLayout(nativeEvent.layout.height)}
         pointerEvents="box-none"
         ref={body}
         style={[styles.disclosureBody, bodyStyle]}>

@@ -4,7 +4,6 @@ import { useAnimatedRef } from 'react-native-reanimated';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import type { MoreField } from '@/lib/create-more-plan';
-import { useMaterialPreferences } from '@/providers/material-preferences';
 
 export type CreateStep = 1 | 2;
 export type ExpandedField =
@@ -16,7 +15,6 @@ export type ExpandedField =
 
 /** Which step and which row are open, and where the page is scrolled to. */
 export function useCreateSteps() {
-  const { reduceMotion } = useMaterialPreferences();
   const { top: safeTop } = useSafeAreaInsets();
   const [activeStep, setActiveStep] = useState<CreateStep>(1);
   const [expandedField, setExpandedField] = useState<ExpandedField>(null);
@@ -24,6 +22,7 @@ export function useCreateSteps() {
   // Counts up, so the same row can be asked for again.
   const [revealed, setRevealed] = useState<{ field: ExpandedField; request: number }>({ field: null, request: 0 });
   const [nameFocusRequest, setNameFocusRequest] = useState(0);
+  const [topRequest, setTopRequest] = useState(0);
   const scrollRef = useAnimatedRef<ScrollViewInstance>();
   const releaseScrollRef = useRef<(() => void) | null>(null);
   const nameInputRef = useRef<TextInputInstance | null>(null);
@@ -93,9 +92,11 @@ export function useCreateSteps() {
       setIsMoreOpen(true);
       setRevealed((current) => ({ field, request: current.request + 1 }));
     },
+    /** Counts up each time the form should scroll to its start. */
+    topRequest,
     showTop: () => {
       setActiveStep(1);
-      scrollRef.current?.scrollTo({ y: 0, animated: !reduceMotion });
+      setTopRequest((current) => current + 1);
     },
     startNaming: () => {
       setExpandedField(null);
@@ -109,6 +110,9 @@ export function useCreateSteps() {
     },
     focusName: () => {
       goToStep(1, 'name');
+      // Everything folds up in the scroll to the top. Later, on focus, it would stop that scroll halfway.
+      setIsMoreOpen(false);
+      setTopRequest((current) => current + 1);
       setNameFocusRequest((currentRequest) => currentRequest + 1);
     },
     // Each step mounts its own scroll view. Reset it after native layout, once

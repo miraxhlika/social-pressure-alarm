@@ -1,5 +1,6 @@
 import DateTimePicker, { DateTimePickerAndroid, type DateTimePickerEvent } from '@react-native-community/datetimepicker';
-import { Keyboard, Platform, StyleSheet, View } from 'react-native';
+import { useRef } from 'react';
+import { Keyboard, Platform, StyleSheet, View, type ViewInstance } from 'react-native';
 
 import { DisclosureContent } from '@/components/create/disclosure';
 import { OptionChip } from '@/components/create/option-chip';
@@ -31,7 +32,8 @@ export function DaysField({
 }) {
   const colorScheme = useColorScheme();
   const colors = getAppColors(colorScheme);
-  const { changeDate, changeDays, now, scheduleDate, scheduleDateLabel, toggleDay } = schedule;
+  const { changeDate, changeDays, now, scheduleDate, toggleDay } = schedule;
+  const dateSection = useRef<ViewInstance>(null);
   const activePreset = getRepeatPreset(schedule);
   const today = startOfLocalDay(now);
   const tomorrow = addLocalDays(today, 1);
@@ -83,39 +85,51 @@ export function DaysField({
         </QuickPicks>
       </View>
       <DisclosureContent expanded={activePreset === 'once'}>
-        <View style={styles.dates}>
-          <OptionChip onPress={() => pickDate(today)} selected={isSameLocalDay(scheduleDate, today)} title="Today" />
-          <OptionChip
-            onPress={() => pickDate(tomorrow)}
-            selected={isSameLocalDay(scheduleDate, tomorrow)}
-            title="Tomorrow"
-          />
-          <OptionChip
-            onPress={openScheduleDatePicker}
-            selected={isCustomScheduleDate}
-            title={isCustomScheduleDate ? scheduleDateLabel : 'Pick date'}
-          />
-        </View>
-        {Platform.OS === 'ios' ? (
-          <DisclosureContent expanded={isCalendarVisible}>
-            <DateTimePicker
-              accentColor={colors.primary}
-              display="inline"
-              maximumDate={maximumScheduleDate}
-              minimumDate={today}
-              mode="date"
-              onChange={handleScheduleDatePicked}
-              themeVariant={colorScheme === 'dark' ? 'dark' : 'light'}
-              value={scheduleDate}
+        <View ref={dateSection}>
+          <View style={styles.dates}>
+            <OptionChip onPress={() => pickDate(today)} selected={isSameLocalDay(scheduleDate, today)} title="Today" />
+            <OptionChip
+              onPress={() => pickDate(tomorrow)}
+              selected={isSameLocalDay(scheduleDate, tomorrow)}
+              title="Tomorrow"
             />
-          </DisclosureContent>
-        ) : null}
+            <OptionChip
+              onPress={openScheduleDatePicker}
+              selected={isCustomScheduleDate}
+              // The weekday is in the summary. Here it would need a second line.
+              title={
+                isCustomScheduleDate
+                  ? scheduleDate.toLocaleDateString([], { day: 'numeric', month: 'short' })
+                  : 'Pick date'
+              }
+            />
+          </View>
+          {Platform.OS === 'ios' ? (
+            <DisclosureContent expanded={isCalendarVisible} revealRef={dateSection}>
+              <DateTimePicker
+                accentColor={colors.primary}
+                display="inline"
+                maximumDate={maximumScheduleDate}
+                minimumDate={today}
+                mode="date"
+                onChange={handleScheduleDatePicked}
+                style={styles.calendar}
+                themeVariant={colorScheme === 'dark' ? 'dark' : 'light'}
+                value={scheduleDate}
+              />
+            </DisclosureContent>
+          ) : null}
+        </View>
       </DisclosureContent>
     </View>
   );
 }
 
 const styles = StyleSheet.create({
+  // It keeps its own width.
+  calendar: {
+    alignSelf: 'center',
+  },
   presets: {
     paddingTop: Spacing.xs,
   },

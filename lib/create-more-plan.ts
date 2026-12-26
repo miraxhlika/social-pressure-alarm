@@ -78,6 +78,6 @@ export function getMoreSubtitle(changes: readonly string[], canChooseAttention: 
   }
 
   return canChooseAttention
-    ? 'Alarm or reminder, time to check in, checklist, notes'
+    ? 'Alarm, time to check in, checklist, notes'
     : 'Time to check in, checklist, sound, notes';
 }

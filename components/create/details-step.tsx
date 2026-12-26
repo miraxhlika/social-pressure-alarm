@@ -86,7 +86,14 @@ export function CreateDetailsStep({
   stepProgress: ReactNode;
   steps: Pick<
     CreateSteps,
-    'dismissKeyboard' | 'expandedField' | 'getRevealRequest' | 'isMoreOpen' | 'startNaming' | 'toggleField' | 'toggleMore'
+    | 'dismissKeyboard'
+    | 'expandedField'
+    | 'getRevealRequest'
+    | 'isMoreOpen'
+    | 'startNaming'
+    | 'toggleField'
+    | 'toggleMore'
+    | 'topRequest'
   >;
   /** What this routine starts with. */
   suggestedWindowSeconds: number;
@@ -97,7 +104,7 @@ export function CreateDetailsStep({
   const { dismissKeyboard, expandedField, isMoreOpen, toggleField } = steps;
   const canAskStillUp = useCanAskStillUp();
   const [isCalendarVisible, setIsCalendarVisible] = useState(false);
-  const { headroomStyle, report, reveal } = useDisclosureScroll(scrollRef, releaseScrollRef);
+  const { headroomStyle, report, reveal } = useDisclosureScroll(scrollRef, releaseScrollRef, steps.topRequest);
   const template = getCheckpointTemplate(details.useCaseType);
   const { checklistItems, notes, soundId } = details;
   const asksStillUp = canAskStillUp && attention.attention === 'alarm';
@@ -170,7 +177,7 @@ export function CreateDetailsStep({
 
             {/* Never hidden: it changes what will happen. Next to the choice itself while that is on screen. */}
             <AttentionNotes attention={attention} isShown={!isMoreOpen} keepsPlaceBelow />
-            {summary ? <View style={styles.summary}>{summary}</View> : null}
+            {summary ? <View style={[styles.summary, { borderBottomColor: colors.line }]}>{summary}</View> : null}
 
             <MoreDisclosure
               error={errors.gracePeriodSeconds}
@@ -305,6 +312,7 @@ const styles = StyleSheet.create({
     paddingBottom: Spacing.xl,
   },
   summary: {
+    borderBottomWidth: StyleSheet.hairlineWidth,
     paddingVertical: Spacing.md,
   },
   fieldList: {

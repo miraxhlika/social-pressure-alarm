@@ -1,5 +1,5 @@
 import { Ionicons } from '@expo/vector-icons';
-import { Pressable, StyleSheet, Text } from 'react-native';
+import { Pressable, StyleSheet, Text, useWindowDimensions } from 'react-native';
 
 import { Spacing, TextPresets, getAppColors } from '@/constants/theme';
 import { useColorScheme } from '@/hooks/use-color-scheme';
@@ -13,9 +13,14 @@ const ICONS = {
   past: 'time-outline',
 } as const;
 
+const ICON_SIZE = 20;
+
 /** What will happen, in one sentence. A tap goes to where that is set. */
 export function CreateSummaryLine({ onPress, summary }: { onPress: () => void; summary: CreateSummary }) {
   const colors = getAppColors(useColorScheme());
+  const { fontScale } = useWindowDimensions();
+  // Large text runs over many lines, so there the icon stays with the first.
+  const firstLine = fontScale >= 1.3 ? (styles.text.lineHeight * fontScale - ICON_SIZE) / 2 : null;
 
   return (
     <Pressable
@@ -26,8 +31,8 @@ export function CreateSummaryLine({ onPress, summary }: { onPress: () => void; s
         haptics.selection();
         onPress();
       }}
-      style={({ pressed }) => [styles.line, pressed && styles.pressed]}>
-      <Ionicons color={colors.text} name={ICONS[summary.kind]} size={20} />
+      style={({ pressed }) => [styles.line, firstLine !== null && styles.lineLarge, pressed && styles.pressed]}>
+      <Ionicons color={colors.text} name={ICONS[summary.kind]} size={ICON_SIZE} style={firstLine !== null && { marginTop: firstLine }} />
       <Text style={[styles.text, { color: colors.text }]}>{summary.text}</Text>
     </Pressable>
   );
@@ -39,6 +44,9 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     gap: Spacing.md,
     minHeight: 44,
+  },
+  lineLarge: {
+    alignItems: 'flex-start',
   },
   text: {
     ...TextPresets.body,

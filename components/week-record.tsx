@@ -9,7 +9,16 @@ import { haptics } from '@/lib/haptics';
 import { NOTHING_TO_COUNT, WeekRecord as WeekRecordDays, describeDay, formatDays } from '@/lib/week-marks';
 
 /** The last seven days as one reading, and the same days as a row of indices underneath. */
-export function WeekRecord({ onPress, record }: { onPress: () => void; record: WeekRecordDays }) {
+export function WeekRecord({
+  isFirst = false,
+  onPress,
+  record,
+}: {
+  /** Right under the page title, where a line would only crowd it. */
+  isFirst?: boolean;
+  onPress: () => void;
+  record: WeekRecordDays;
+}) {
   const colors = getAppColors(useColorScheme());
   const days = formatDays(record);
 
@@ -22,7 +31,12 @@ export function WeekRecord({ onPress, record }: { onPress: () => void; record: W
         haptics.selection();
         onPress();
       }}
-      style={({ pressed }) => [styles.record, { borderTopColor: colors.line }, pressed && styles.pressed]}>
+      style={({ pressed }) => [
+        styles.record,
+        { borderTopColor: colors.line },
+        isFirst && styles.first,
+        pressed && styles.pressed,
+      ]}>
       <View style={styles.header}>
         <Text style={[styles.title, { color: colors.textSoft }]}>Last 7 days</Text>
         <Ionicons color={colors.muted} name="chevron-forward" size={16} />
@@ -64,6 +78,9 @@ const styles = StyleSheet.create({
     borderTopWidth: StyleSheet.hairlineWidth,
     gap: Spacing.md,
     paddingTop: Spacing.lg,
+  },
+  first: {
+    borderTopWidth: 0,
   },
   pressed: {
     opacity: 0.6,

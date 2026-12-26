@@ -30,6 +30,7 @@ import type { ShownAttention } from '@/lib/attention-choice-plan';
 import { getProof } from '@/lib/checkpoint-completion';
 import { STEPS_TO_WALK } from '@/lib/checkpoint-steps-plan';
 import { formatGracePeriodLabel, getEnteredPlace } from '@/lib/checkpoint-templates';
+import { formatScheduleDateLabel } from '@/lib/create-schedule-plan';
 import { haptics } from '@/lib/haptics';
 import { getCheckpointSocialLabel, isCheckpointShared } from '@/lib/social/settings';
 import { useMaterialPreferences } from '@/providers/material-preferences';
@@ -389,6 +390,10 @@ function AlarmCardComponent({
     : alarm.isActive
       ? `Next ${formatScheduledFor(alarm.scheduledFor)}`
       : 'Not scheduled';
+  // A one-time run says which day it is on. VoiceOver hears that in the next run.
+  const daysCopy = alarm.repeatSchedule === 'once' && alarm.isActive && alarm.scheduledFor && phase === 'scheduled'
+    ? formatScheduleDateLabel(new Date(alarm.scheduledFor))
+    : formatRepeatSchedule(alarm);
   const noAlert = alarm.isActive && attention !== 'alarm' && (!notificationsEnabled || attention === 'not-set');
   const attentionCopy = noAlert
     ? 'No alert set'
@@ -451,7 +456,7 @@ function AlarmCardComponent({
               {formatAlarmRuntimeTime(alarm)}
             </ClockText>
             <Text numberOfLines={largeText || attention === 'alarm' ? undefined : 1} style={[styles.repeatText, { color: colors.textSoft }]}>
-              {formatRepeatSchedule(alarm)}
+              {daysCopy}
               {attention === 'alarm' ? (
                 <>
                   {'\u00A0 '}
