@@ -21,6 +21,7 @@ import { useColorScheme } from '@/hooks/use-color-scheme';
 import {
   formatEmergencyStop,
   getFailureOccurrenceTimestamp,
+  getMisses,
   hasRetried,
   getSuccessOccurrenceTimestamp,
   wasClearedEarly,
@@ -75,14 +76,14 @@ function getTodayActivityEvents(store: AlarmStore): TodayActivityEvent[] {
       title: entry.label,
       type: 'cleared',
     }));
-  const misses = store.failureHistory
+  const misses = getMisses(store)
     .filter((entry) => isSameLocalDay(getFailureOccurrenceTimestamp(entry)))
     .map<TodayActivityEvent>((entry) => ({
       alarmId: entry.alarmId,
       description: entry.doneLateAt
-        ? `${formatDoneLate(entry.doneLateAt)}${entry.gracedAt ? ' · Pass used' : ''}`
+        ? `${formatDoneLate(entry.doneLateAt)}${entry.gracedAt ? ' · Forgiven' : ''}`
         : entry.gracedAt
-          ? 'Missed, then a Grace Pass was used'
+          ? 'Missed, forgiven'
           : formatEmergencyStop(entry) ?? 'No check-in received in time',
       id: `miss-${entry.alarmId}-${entry.failedAt}`,
       occurredAt: getFailureOccurrenceTimestamp(entry),

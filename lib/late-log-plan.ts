@@ -18,8 +18,11 @@ function toTime(value: unknown) {
   return Number.isNaN(time) ? null : time;
 }
 
-/** Compares by moment, because Postgres writes `+00:00` where the phone writes `Z`. */
-function getMissKey(entry: FailureHistoryEntry) {
+/**
+ * Compares by moment, because Postgres writes `+00:00` where the phone writes `Z`. Also saved with the
+ * reason for a miss, so the format can't change.
+ */
+export function getMissKey(entry: FailureHistoryEntry) {
   return `${entry.alarmId}|${toTime(getFailureOccurrenceTimestamp(entry))}`;
 }
 

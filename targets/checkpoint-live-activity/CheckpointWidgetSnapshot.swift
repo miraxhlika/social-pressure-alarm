@@ -33,6 +33,12 @@ struct WidgetCheckpoint: Codable, Hashable {
   var placeObject: String?
 }
 
+/// Mirrors `WidgetDay` in lib/widget-snapshot-plan.ts.
+struct WidgetDay: Codable, Hashable {
+  var day: String
+  var isKept: Bool
+}
+
 /// Mirrors `WidgetSnapshot` in lib/widget-snapshot-plan.ts. The app writes it
 /// as JSON on every checkpoint or history change.
 struct WidgetSnapshot: Codable {
@@ -49,6 +55,9 @@ struct WidgetSnapshot: Codable {
   var todayKey: String
   var updatedAtISO: String
   var laterCheckpoints: [WidgetCheckpoint]
+  // Missing until the app has run once since it was updated.
+  var weekDays: [WidgetDay]?
+  var weekKnownUntilISO: String?
 }
 
 // MARK: - Resolved model
@@ -133,10 +142,45 @@ extension WidgetSnapshot {
   }
 }
 
-/// Same format as `getLocalDayKey` in lib/widget-snapshot-plan.ts.
-func checkpointLocalDayKey(_ date: Date, calendar: Calendar = .current) -> String {
-  let parts = calendar.dateComponents([.year, .month, .day], from: date)
+/// Same format as `getLocalDayKey` in lib/widget-snapshot-plan.ts, which always
+/// counts in Gregorian years, also on a phone set to another calendar.
+func checkpointLocalDayKey(_ date: Date) -> String {
+  let parts = Calendar(identifier: .gregorian).dateComponents([.year, .month, .day], from: date)
   return String(format: "%04d-%02d-%02d", parts.year ?? 0, parts.month ?? 0, parts.day ?? 0)
+}
+
+/// "5 of 7 days": how many of the last seven days had nothing missed.
+struct DaysKept: Hashable {
+  let kept: Int
+  let counted: Int
+
+  var text: String {
+    "\(kept) of \(counted) \(counted == 1 ? "day" : "days")"
+  }
+
+  var spokenText: String {
+    "Nothing missed on \(text) in the last 7 days."
+  }
+}
+
+extension WidgetSnapshot {
+  /// The week as it stands at `date`, which can be days after the app last wrote.
+  /// Days that are too old drop off at midnight. Nil once a window has closed that
+  /// the app has not reported on, because that day may have been missed.
+  func daysKept(at date: Date) -> DaysKept? {
+    if let knownUntil = ISODate.parse(weekKnownUntilISO), date > knownUntil {
+      return nil
+    }
+    guard let weekDays, let firstDay = Calendar.current.date(byAdding: .day, value: -6, to: date) else {
+      return nil
+    }
+    let week = checkpointLocalDayKey(firstDay)...checkpointLocalDayKey(date)
+    let counted = weekDays.filter { week.contains($0.day) }
+    guard !counted.isEmpty else {
+      return nil
+    }
+    return DaysKept(kept: counted.filter(\.isKept).count, counted: counted.count)
+  }
 }
 
 // MARK: - Deep links
@@ -172,7 +216,8 @@ struct CheckpointWidgetEntry: TimelineEntry {
   let date: Date
   /// First checkpoint whose grace window is still open at `date`.
   let checkpoint: ResolvedCheckpoint?
-  let currentStreak: Int
+  /// Nil when there is nothing to count, or nothing sure to say.
+  let daysKept: DaysKept?
   let todayClearedCount: Int
   let todayTotalCount: Int
 
@@ -187,13 +232,13 @@ struct CheckpointWidgetEntry: TimelineEntry {
   init(
     date: Date,
     checkpoint: ResolvedCheckpoint?,
-    currentStreak: Int,
+    daysKept: DaysKept?,
     todayClearedCount: Int,
     todayTotalCount: Int
   ) {
     self.date = date
     self.checkpoint = checkpoint
-    self.currentStreak = currentStreak
+    self.daysKept = daysKept
     self.todayClearedCount = todayClearedCount
     self.todayTotalCount = todayTotalCount
   }
@@ -205,7 +250,7 @@ struct CheckpointWidgetEntry: TimelineEntry {
 
     self.date = date
     checkpoint = checkpoints.first { $0.deadline > date }
-    currentStreak = max(0, snapshot?.currentStreak ?? 0)
+    daysKept = snapshot?.daysKept(at: date)
 
     if let snapshot, isSnapshotToday {
       todayClearedCount = snapshot.todayClearedCount
@@ -231,7 +276,7 @@ struct CheckpointWidgetEntry: TimelineEntry {
         completionMethod: "confirm",
         placeObject: "Bathroom cabinet"
       ),
-      currentStreak: 6,
+      daysKept: DaysKept(kept: 5, counted: 7),
       todayClearedCount: 2,
       todayTotalCount: 3
     )
@@ -271,6 +316,10 @@ struct CheckpointTimelineProvider: TimelineProvider {
       if checkpoint.deadline > now {
         boundaries.insert(checkpoint.deadline.addingTimeInterval(1))
       }
+    }
+
+    if let knownUntil = ISODate.parse(snapshot?.weekKnownUntilISO), knownUntil > now {
+      boundaries.insert(knownUntil.addingTimeInterval(1))
     }
 
     let startOfToday = Calendar.current.startOfDay(for: now)

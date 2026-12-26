@@ -1,4 +1,4 @@
-import type { FailureHistoryEntry, SuccessHistoryEntry } from '../types/alarm';
+import type { AlarmStore, FailureHistoryEntry, SuccessHistoryEntry } from '../types/alarm';
 
 /** A retry has taken over recovery. Its own miss, if any, is a separate occurrence. */
 export function hasRetried(entry: FailureHistoryEntry) {
@@ -29,12 +29,24 @@ export function wasClearedEarly(entry: Pick<SuccessHistoryEntry, 'scheduledFor' 
   );
 }
 
+type OutcomeHistory = Pick<AlarmStore, 'successHistory' | 'failureHistory'>;
+
+function getRunKey(entry: { alarmId: string; scheduledFor?: string }) {
+  return entry.scheduledFor ? `${entry.alarmId}|${new Date(entry.scheduledFor).getTime()}` : null;
+}
+
 /**
- * Misses that count against the user. One forgiven by a Grace Pass keeps the streak, so it is
- * left out of miss counts and completion rates as well.
+ * Every miss, except a run that was checked in after all. The account records a miss when the window
+ * closes, before a check-in made offline has reached it, and that check-in is the one that stands.
  */
-export function getCountedMisses(failureHistory: FailureHistoryEntry[]) {
-  return failureHistory.filter((entry) => !entry.gracedAt);
+export function getMisses({ failureHistory, successHistory }: OutcomeHistory) {
+  const checkedIn = new Set(successHistory.map(getRunKey));
+  return failureHistory.filter((entry) => !entry.scheduledFor || !checkedIn.has(getRunKey(entry)));
+}
+
+/** Misses that count against the user. One forgiven by a Grace Pass, before those were retired, never does. */
+export function getCountedMisses(history: OutcomeHistory) {
+  return getMisses(history).filter((entry) => !entry.gracedAt);
 }
 
 function formatStopTime(emergencyStoppedAt: string) {

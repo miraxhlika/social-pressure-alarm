@@ -26,6 +26,7 @@ import Animated, {
 import { AlarmMark } from '@/components/alarm-mark';
 import { readReachWarning, ReachWarningRow } from '@/components/reach-warning';
 import { StillUpCard } from '@/components/still-up-card';
+import { WeekRecord } from '@/components/week-record';
 import { AppButton } from '@/components/ui/app-button';
 import { AppScreen } from '@/components/ui/app-screen';
 import { registerTodayDial, todayDialFrame } from '@/lib/today-dial';
@@ -46,6 +47,7 @@ import { useStillUp } from '@/hooks/use-still-up';
 import {
   formatEmergencyStop,
   getFailureOccurrenceTimestamp,
+  getMisses,
   hasRetried,
   getSuccessOccurrenceTimestamp,
   wasClearedEarly,
@@ -55,16 +57,12 @@ import {
   formatAlarmRuntimeTime,
   hydrateAlarmRuntimeForCurrentUser,
   readLocalAlarmStore,
-  spendGracePassForMissedCheckpoint,
 } from '@/lib/alarms';
 import { rememberAlarmSuggestion, turnIntoAlarm, wasAlarmSuggested } from '@/lib/alarm-suggestion';
-import { trackAnalyticsEvent } from '@/lib/analytics';
 import { getAlarmSuggestion, getRingingCheckpoints, hasRing } from '@/lib/attention-choice-plan';
 import { getMinGraceSeconds } from '@/lib/attention-plan';
 import { getProof } from '@/lib/checkpoint-completion';
 import { STEPS_TO_WALK } from '@/lib/checkpoint-steps-plan';
-import { readOfferedComebacks, rememberComebackOffer } from '@/lib/comeback';
-import { ComebackMoment, getComebackMoment } from '@/lib/comeback-plan';
 import { getAlarmPhaseLabel, getPrimaryAlarm } from '@/lib/dashboard';
 import { canCheckInEarly } from '@/lib/early-check-in';
 import { haptics } from '@/lib/haptics';
@@ -73,9 +71,8 @@ import {
   getNotificationPermissionState,
   isNotificationPermissionEnabled,
 } from '@/lib/notifications';
-import { ProgressSummary, getProgressSummary } from '@/lib/progress';
 import type { StillUpQuestion } from '@/lib/still-up-plan';
-import { DayMark, getWeekMarks } from '@/lib/week-marks';
+import { getWeekRecord } from '@/lib/week-marks';
 import { useAppDialog } from '@/providers/app-dialog-provider';
 import { useMaterialPreferences } from '@/providers/material-preferences';
 import { Alarm, AlarmStore, FailureHistoryEntry, SuccessHistoryEntry } from '@/types/alarm';
@@ -88,10 +85,7 @@ const AnimatedPressable = Animated.createAnimatedComponent(Pressable);
 type HomeState = {
   alarms: Alarm[];
   canSuggestAlarm: boolean;
-  comeback: ComebackMoment | null;
-  currentStreak: number;
   lifetimeAlarmCreations: number;
-  progressSummary: ProgressSummary | null;
   successHistory: SuccessHistoryEntry[];
   failureHistory: FailureHistoryEntry[];
   notificationsEnabled: boolean;
@@ -109,7 +103,7 @@ type TimelineItem = {
   sortAt: number;
   timeLabel: string;
   destination: 'ringing' | 'checkpoint' | 'missed';
-  /** A miss a Grace Pass was used on. Shown, but not counted against the day. */
+  /** A miss a Grace Pass was used on, before those were retired. Shown, but not counted against the day. */
   isForgiven?: boolean;
   /** Logged after the window closed. Still a miss, but there is nothing left to recover. */
   isDoneLate?: boolean;
@@ -356,8 +350,8 @@ function getTodayClears(successHistory: SuccessHistoryEntry[]) {
   return successHistory.filter((entry) => isSameLocalDay(getSuccessOccurrenceTimestamp(entry)));
 }
 
-function getTodayMisses(failureHistory: FailureHistoryEntry[]) {
-  return failureHistory.filter((entry) => isSameLocalDay(getFailureOccurrenceTimestamp(entry)));
+function getTodayMisses(history: Pick<AlarmStore, 'successHistory' | 'failureHistory'>) {
+  return getMisses(history).filter((entry) => isSameLocalDay(getFailureOccurrenceTimestamp(entry)));
 }
 
 function normalizeTimelineTimestampKey(timestamp?: string) {
@@ -403,10 +397,10 @@ function getUniqueTodayClears(successHistory: SuccessHistoryEntry[]) {
   return [...entriesByKey.values()];
 }
 
-function getUniqueTodayMisses(failureHistory: FailureHistoryEntry[]) {
+function getUniqueTodayMisses(history: Pick<AlarmStore, 'successHistory' | 'failureHistory'>) {
   const entriesByKey = new Map<string, FailureHistoryEntry>();
 
-  for (const entry of getTodayMisses(failureHistory)) {
+  for (const entry of getTodayMisses(history)) {
     const key = getTimelineOccurrenceKey(
       entry.alarmId,
       entry.scheduledFor,
@@ -439,7 +433,7 @@ function getTodayTimeline(
   snoozedUntil: ReadonlyMap<string, number> = new Map()
 ) {
   const todayClears = getUniqueTodayClears(successHistory);
-  const todayMisses = getUniqueTodayMisses(failureHistory);
+  const todayMisses = getUniqueTodayMisses({ successHistory, failureHistory });
   const resolvedAlarmIds = new Set([
     ...todayClears.map((entry) => entry.alarmId),
     ...todayMisses.map((entry) => entry.alarmId),
@@ -460,9 +454,9 @@ function getTodayTimeline(
     alarmId: entry.alarmId,
     title: entry.label,
     detail: entry.doneLateAt
-      ? `${formatDoneLate(entry.doneLateAt)}${entry.gracedAt ? ' · Pass used' : ''}`
+      ? `${formatDoneLate(entry.doneLateAt)}${entry.gracedAt ? ' · Forgiven' : ''}`
       : entry.gracedAt
-        ? 'Covered by a Grace Pass'
+        ? 'Missed, forgiven'
         : hasRetried(entry)
           ? 'Missed, then tried again'
           : (formatEmergencyStop(entry) ?? 'Missed'),
@@ -518,23 +512,6 @@ function getUpcomingAlarms(alarms: Alarm[], primaryAlarmId?: string, nowMs = Dat
     // Anything still due today is already listed under Today.
     .filter((alarm) => !alarm.scheduledFor || !isSameLocalDay(alarm.scheduledFor, new Date(nowMs)))
     .slice(0, 3);
-}
-
-function getWeeklyReliabilityCopy(progressSummary: ProgressSummary | null) {
-  const weeklyStats = progressSummary?.weeklyStats;
-
-  if (!weeklyStats || weeklyStats.attempts === 0) {
-    return {
-      value: '—',
-      helper: 'No runs this week yet',
-    };
-  }
-
-  return {
-    value: `${weeklyStats.completionRate}%`,
-    // Rolling seven days, not the calendar week Progress uses. The heading says so, to keep the two from disagreeing.
-    helper: `${weeklyStats.successes} of ${weeklyStats.attempts} cleared`,
-  };
 }
 
 function HomeReveal({
@@ -621,78 +598,6 @@ function SpringPressable({
   );
 }
 
-/** The last seven days as a row of indices, with the streak and the rate they add up to. */
-function WeekRecord({
-  colors,
-  currentStreak,
-  marks,
-  onPress,
-  weeklyHelper,
-  weeklyValue,
-}: {
-  colors: AppColors;
-  currentStreak: number;
-  marks: DayMark[];
-  onPress: () => void;
-  weeklyHelper: string;
-  weeklyValue: string;
-}) {
-  return (
-    <SpringPressable
-      accessibilityLabel={`${currentStreak}-clear streak. ${weeklyValue === '—' ? '' : `${weeklyValue}. `}${weeklyHelper}. Open progress history.`}
-      onPress={() => {
-        haptics.selection();
-        onPress();
-      }}
-      style={[styles.record, { borderTopColor: colors.line }]}>
-      <View style={styles.recordHeader}>
-        <Text style={[styles.sectionTitle, { color: colors.textSoft }]}>Last 7 days</Text>
-        <Ionicons color={colors.muted} name="chevron-forward" size={16} />
-      </View>
-      <View style={styles.week}>
-        {marks.map((mark, index) => {
-          const isToday = index === marks.length - 1;
-          return (
-            <View key={mark.date.toISOString()} style={styles.weekDay}>
-              <View style={styles.weekMark}>
-                {mark.status === 'empty' ? (
-                  <View style={[styles.weekEmpty, { backgroundColor: colors.track }]} />
-                ) : (
-                  <Plot size={26} status={mark.status} />
-                )}
-              </View>
-              <Text
-                maxFontSizeMultiplier={1.3}
-                style={[
-                  styles.weekLabel,
-                  { color: isToday ? colors.text : colors.muted, fontWeight: isToday ? '600' : '400' },
-                ]}>
-                {mark.date.toLocaleDateString([], { weekday: 'short' })}
-              </Text>
-            </View>
-          );
-        })}
-      </View>
-      <View style={styles.recordFigures}>
-        <View style={styles.recordFigure}>
-          <ClockText color={colors.text} maxFontSizeMultiplier={1.4} size={38}>
-            {String(currentStreak)}
-          </ClockText>
-          <Text style={[styles.recordLabel, { color: colors.textSoft }]}>
-            {currentStreak === 1 ? 'clear in a row' : 'clears in a row'}
-          </Text>
-        </View>
-        <View style={styles.recordFigure}>
-          <ClockText color={colors.text} maxFontSizeMultiplier={1.4} size={38}>
-            {weeklyValue}
-          </ClockText>
-          <Text style={[styles.recordLabel, { color: colors.textSoft }]}>{weeklyHelper}</Text>
-        </View>
-      </View>
-    </SpringPressable>
-  );
-}
-
 /** One thing to decide, above the dial. Today shows at most one of these at a time. */
 function OfferCard({
   actionLabel,
@@ -748,31 +653,6 @@ function OfferCard({
   );
 }
 
-/** Offers the banked Grace Pass after a miss the user never saw happen. */
-function ComebackCard({
-  comeback,
-  isSpending,
-  onDismiss,
-  onUse,
-}: {
-  comeback: ComebackMoment;
-  isSpending: boolean;
-  onDismiss: (comeback: ComebackMoment) => Promise<void>;
-  onUse: (comeback: ComebackMoment) => Promise<void>;
-}) {
-  return (
-    <OfferCard
-      actionLabel="Use Grace Pass"
-      body={`Your Grace Pass can cover it and keep your streak of ${comeback.preservedStreak}.`}
-      busyLabel="Using your pass"
-      isBusy={isSpending}
-      onAction={() => void onUse(comeback)}
-      onDismiss={() => void onDismiss(comeback)}
-      title={`You missed ${comeback.label}`}
-    />
-  );
-}
-
 function getAlarmSuggestionBody(alarm: Alarm) {
   const minimum = getMinGraceSeconds('alarm');
   const longerWindow =
@@ -793,14 +673,10 @@ export default function TodayScreen() {
   const [nowTick, setNowTick] = useState(() => Date.now());
   const [selectedItemId, setSelectedItemId] = useState<string | null>(null);
   const { alert } = useAppDialog();
-  const [isSpendingGracePass, setIsSpendingGracePass] = useState(false);
   const [state, setState] = useState<HomeState>({
     alarms: [],
     canSuggestAlarm: false,
-    comeback: null,
-    currentStreak: 0,
     lifetimeAlarmCreations: 0,
-    progressSummary: null,
     successHistory: [],
     failureHistory: [],
     notificationsEnabled: true,
@@ -838,10 +714,9 @@ export default function TodayScreen() {
     }
 
     const showStore = async (loadStore: Promise<AlarmStore>) => {
-      const [store, notificationPermissionState, offeredComebacks, wasSuggested] = await Promise.all([
+      const [store, notificationPermissionState, wasSuggested] = await Promise.all([
         loadStore,
         getNotificationPermissionState(),
-        readOfferedComebacks(),
         wasAlarmSuggested(),
       ]);
 
@@ -850,10 +725,7 @@ export default function TodayScreen() {
         setState({
           alarms: store.alarms,
           canSuggestAlarm: !wasSuggested,
-          comeback: getComebackMoment(store, offeredComebacks),
-          currentStreak: store.currentStreak,
           lifetimeAlarmCreations: store.lifetimeAlarmCreations,
-          progressSummary: getProgressSummary(store),
           successHistory: store.successHistory,
           failureHistory: store.failureHistory,
           notificationsEnabled: isNotificationPermissionEnabled(notificationPermissionState),
@@ -898,46 +770,6 @@ export default function TodayScreen() {
       void loadHome({ isReturn: true });
     }, [loadHome])
   );
-
-  const handleDismissComeback = async (comeback: ComebackMoment) => {
-    setState((current) => ({ ...current, comeback: null }));
-    await rememberComebackOffer(comeback.offerKey).catch(() => null);
-  };
-
-  const handleUseGracePass = async (comeback: ComebackMoment) => {
-    if (isSpendingGracePass) {
-      return;
-    }
-
-    setIsSpendingGracePass(true);
-
-    try {
-      await spendGracePassForMissedCheckpoint(comeback.alarmId);
-      haptics.success();
-      await handleDismissComeback(comeback);
-
-      const alarm = state.alarms.find((candidate) => candidate.id === comeback.alarmId);
-
-      if (alarm) {
-        void trackAnalyticsEvent('miss_recovery_action', {
-          useCaseType: alarm.useCaseType,
-          repeatSchedule: alarm.repeatSchedule,
-          gracePeriodSeconds: alarm.gracePeriodSeconds,
-          action: 'grace_pass',
-        }).catch(() => null);
-      }
-    } catch (error) {
-      haptics.error();
-      void alert({
-        title: 'Couldn’t use Grace Pass',
-        description: error instanceof Error ? error.message : 'The Grace Pass could not be used right now.',
-        tone: 'warning',
-      });
-    } finally {
-      setIsSpendingGracePass(false);
-      await loadHome();
-    }
-  };
 
   const closeAlarmTestOffer = () => {
     setHasNewAlarm(false);
@@ -1020,7 +852,6 @@ export default function TodayScreen() {
     [primaryAlarm, primaryDoneLateAt, focusedPhaseLabel, nowDate, snoozedUntil]
   );
 
-  const weeklyReliability = getWeeklyReliabilityCopy(state.progressSummary);
   const todayTimeline = useMemo(
     () => getTodayTimeline(state.successHistory, state.failureHistory, state.alarms, nowDate, snoozedUntil),
     [nowDate, snoozedUntil, state.alarms, state.failureHistory, state.successHistory]
@@ -1051,10 +882,7 @@ export default function TodayScreen() {
     [todayTimeline]
   );
 
-  const weekMarks = useMemo(
-    () => getWeekMarks(state.successHistory, state.failureHistory, nowDate),
-    [nowDate, state.failureHistory, state.successHistory]
-  );
+  const weekRecord = useMemo(() => getWeekRecord(state, nowDate), [nowDate, state]);
   const upcomingAlarms = useMemo(
     () => getUpcomingAlarms(state.alarms, primaryAlarm?.id, nowTick),
     [nowTick, primaryAlarm?.id, state.alarms]
@@ -1200,7 +1028,7 @@ export default function TodayScreen() {
       : null;
   const isRealAlarm = (alarm: Alarm | null | undefined) => Boolean(alarm && getShown(alarm) === 'alarm');
   const isCentreAlarm = isRealAlarm(selectedItem ? selectedAlarm : primaryAlarm);
-  const hasRecord = state.currentStreak > 0 || Boolean(state.progressSummary?.weeklyStats.attempts);
+  const hasRecord = state.successHistory.length > 0 || state.failureHistory.length > 0;
 
   return (
     <AppScreen hasDock contentStyle={styles.screenContent}>
@@ -1268,13 +1096,6 @@ export default function TodayScreen() {
               key={stillUpCard.ringId}
               onGone={() => setStillUpCard(null)}
               question={stillUpCard}
-            />
-          ) : state.comeback ? (
-            <ComebackCard
-              comeback={state.comeback}
-              isSpending={isSpendingGracePass}
-              onDismiss={handleDismissComeback}
-              onUse={handleUseGracePass}
             />
           ) : isAlarmTestOffered ? (
             <OfferCard
@@ -1415,14 +1236,7 @@ export default function TodayScreen() {
 
           {hasRecord ? (
             <HomeReveal delayMs={0}>
-              <WeekRecord
-                colors={colors}
-                currentStreak={state.currentStreak}
-                marks={weekMarks}
-                onPress={() => router.push('/history')}
-                weeklyHelper={weeklyReliability.helper}
-                weeklyValue={weeklyReliability.value}
-              />
+              <WeekRecord onPress={() => router.push('/history')} record={weekRecord} />
             </HomeReveal>
           ) : null}
         </>
@@ -1704,53 +1518,5 @@ const styles = StyleSheet.create({
     ...TextPresets.body,
     borderTopWidth: StyleSheet.hairlineWidth,
     paddingVertical: Spacing.lg,
-  },
-  record: {
-    borderTopWidth: StyleSheet.hairlineWidth,
-    gap: Spacing.lg,
-    paddingTop: Spacing.lg,
-  },
-  recordHeader: {
-    alignItems: 'center',
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-  },
-  week: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-  },
-  weekDay: {
-    alignItems: 'center',
-    gap: Spacing.sm,
-    minWidth: 36,
-  },
-  weekMark: {
-    alignItems: 'center',
-    height: 26,
-    justifyContent: 'center',
-  },
-  weekEmpty: {
-    borderRadius: 2,
-    height: 4,
-    width: 4,
-  },
-  weekLabel: {
-    fontFamily: Fonts.sans,
-    fontSize: 13,
-    lineHeight: 17,
-  },
-  recordFigures: {
-    flexDirection: 'row',
-    gap: Spacing.lg,
-    paddingTop: Spacing.xs,
-  },
-  recordFigure: {
-    flex: 1,
-    gap: 2,
-  },
-  recordLabel: {
-    ...TabularType,
-    fontSize: 14,
-    lineHeight: 19,
   },
 });

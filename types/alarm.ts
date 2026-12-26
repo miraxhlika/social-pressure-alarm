@@ -90,7 +90,10 @@ export type FailureHistoryEntry = {
   label: string;
   scheduledFor?: string;
   failedAt: string;
-  /** Set when a banked Grace Pass forgave this miss; forgiven misses don't break the streak. */
+  /**
+   * Set when a Grace Pass forgave this miss, on this phone before those were retired or on one with an
+   * older version. A forgiven miss never counts.
+   */
   gracedAt?: string;
   /** Exact occurrence started from this miss. Does not change historical scoring. */
   retryScheduledFor?: string;
@@ -190,7 +193,7 @@ export type Alarm = AlarmDefinition & AlarmRuntimeMetadata;
 export type AlarmStore = {
   alarms: Alarm[];
   lifetimeAlarmCreations: number;
-  /** The longest run going right now on any one checkpoint. See `getHeadlineStreak`. */
+  /** The longest run going right now on any one checkpoint. Not shown; kept for older versions. */
   currentStreak: number;
   /** The best run any one checkpoint has ever had. */
   longestStreak: number;
@@ -199,8 +202,8 @@ export type AlarmStore = {
   /** Per checkpoint id. Missing until history first overflows. */
   streakCarry?: Record<string, StreakCarry>;
   checkpointPresets: CheckpointPreset[];
-  /** Banked Grace Passes (0 or 1). Earned every 7 consecutive clears. */
+  /** Banked Grace Passes (0 or 1). Retired, and kept as they were for older versions. See lib/grace-pass-sync.ts. */
   gracePasses: number;
-  /** When the currently banked Grace Pass was earned (matches a success `confirmedAt`). */
+  /** When the currently banked Grace Pass was earned. */
   gracePassEarnedAt?: string;
 };

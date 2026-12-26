@@ -9,8 +9,8 @@ import {
 
 /**
  * A planned day off moves a checkpoint's next run past the ones being skipped.
- * A skipped run is neither a clear nor a miss, so the streak carries on from
- * where it was, here and on the server.
+ * A skipped run is neither a clear nor a miss, so its day is left out of the
+ * week, here and on the server.
  */
 
 /** One skipped run per checkpoint in this many days, so a skip stays the exception. */
