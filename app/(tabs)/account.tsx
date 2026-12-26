@@ -1237,7 +1237,7 @@ export default function AccountScreen() {
                     <View style={styles.preferenceCopy}>
                       <Text style={[styles.preferenceLabel, { color: colors.text }]}>Sound</Text>
                       <Text style={[styles.preferenceDescription, { color: colors.textSoft }]}>
-                        For every checkpoint that doesn’t have its own.
+                        For reminders and other notifications. Alarms always use Crisp Beacon.
                       </Text>
                     </View>
                     <SoundscapePicker
