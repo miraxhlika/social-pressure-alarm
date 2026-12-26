@@ -1065,6 +1065,12 @@ function publishStore(scope: string, store: AlarmStore) {
   // Every create, edit, delete, clear, miss, and hydration lands here, so the
   // Home Screen and Lock Screen widgets always see the latest checkpoint list.
   syncWidgetSnapshot(store);
+  lookAtTomorrowMorning();
+}
+
+/** The evening notice depends on every checkpoint, so any change asks for another look. */
+function lookAtTomorrowMorning() {
+  void import('@/lib/bedtime-check').then(({ requestBedtimeCheck }) => requestBedtimeCheck()).catch(() => null);
 }
 
 function shouldSyncRemoteAlarms() {
@@ -1947,6 +1953,8 @@ export async function resetAlarmStore() {
       removeScopedStorageValueForScope(RUNTIME_STORAGE_KEY, activeScope),
     ]);
   });
+  // A look that began before this could still set a notice about what is gone.
+  lookAtTomorrowMorning();
 
   if (shouldSyncRemoteAlarms()) {
     try {

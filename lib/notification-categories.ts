@@ -1,5 +1,7 @@
 import type { UseCaseType } from '../types/alarm';
+import { normalizeBedtimeFix, type BedtimeFix } from './bedtime-check-plan';
 import { canFinishFromLockScreen } from './lock-screen-done-plan';
+import { BEDTIME_CHECK_KIND } from './notification-identity';
 
 export const NOTIFICATION_CATEGORY_IDS = {
   CHECKPOINT_SCAN: 'checkpoint-scan',
@@ -165,12 +167,15 @@ export type NotificationResponseIntent =
   | { type: 'open-circles' }
   | { type: 'reply-nudge'; alarmEventId: string }
   | { type: 'open-history' }
+  | { type: 'open-fix'; fix: BedtimeFix; checkpointId: string | null }
   | { type: 'ignore' };
 
 export function resolveNotificationResponseIntent(input: {
   actionIdentifier?: string | null;
   alarmId?: string | null;
   alarmEventId?: unknown;
+  checkpointId?: unknown;
+  fix?: unknown;
   kind?: unknown;
 }): NotificationResponseIntent {
   const actionId = typeof input.actionIdentifier === 'string' ? input.actionIdentifier : undefined;
@@ -214,6 +219,14 @@ export function resolveNotificationResponseIntent(input: {
 
   if (input.kind === 'weekly-review') {
     return { type: 'open-history' };
+  }
+
+  if (input.kind === BEDTIME_CHECK_KIND) {
+    return {
+      type: 'open-fix',
+      fix: normalizeBedtimeFix(input.fix),
+      checkpointId: typeof input.checkpointId === 'string' && input.checkpointId ? input.checkpointId : null,
+    };
   }
 
   return { type: 'ignore' };

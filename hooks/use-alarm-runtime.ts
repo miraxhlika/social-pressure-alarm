@@ -362,6 +362,8 @@ export function useAlarmRuntime() {
         actionIdentifier: response.actionIdentifier,
         alarmId: getAlarmIdFromNotification(response),
         alarmEventId: getNotificationPayload(response)?.alarmEventId,
+        checkpointId: getNotificationPayload(response)?.checkpointId,
+        fix: getNotificationPayload(response)?.fix,
         kind: getNotificationKind(response),
       });
 
@@ -395,6 +397,17 @@ export function useAlarmRuntime() {
           return true;
         case 'open-history':
           router.push('/history');
+          await Notifications.clearLastNotificationResponseAsync().catch(() => null);
+          return true;
+        case 'open-fix':
+          if (intent.fix === 'camera') {
+            router.replace({ pathname: '/account', params: { panel: 'camera' } });
+          } else if (intent.fix === 'checkpoint' && intent.checkpointId) {
+            router.push(`/checkpoint/${intent.checkpointId}`);
+          } else {
+            // Today has the row that allows alarms, or says how.
+            router.replace('/');
+          }
           await Notifications.clearLastNotificationResponseAsync().catch(() => null);
           return true;
         default:

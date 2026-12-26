@@ -212,6 +212,12 @@ Checkpoint alarms and **Test my alarm** use the bundled Crisp Beacon tone. The d
 
 A check-in, the emergency stop, or a miss the app has seen removes every ring left in the run.
 
+### Bedtime check
+
+A notice at 21:00 the evening before, only when something would go wrong with a checkpoint before noon: alarms aren't allowed, iOS doesn't hold the alarm, that run fell back to a reminder, or a scan checkpoint has no camera access. One notice names the worst and counts the others. **Bedtime check** in Settings turns it off.
+
+iOS can't check anything at 21:00 by itself. Each time checkpoints load or change, `lib/bedtime-check.ts` sets one dated notification if there is a problem now, and removes it once it's fixed. So a permission switched off afterwards isn't noticed until the app opens again, and with notifications off nothing can be said. The rules are in `lib/bedtime-check-plan.ts`.
+
 ### Where things are
 
 - `lib/attention-plan.ts` and `lib/ring-spacing-plan.ts`: the rules and numbers. `FollowUpTime.swift` repeats some of them.

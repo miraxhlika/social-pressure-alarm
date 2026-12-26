@@ -55,6 +55,16 @@ Deno.test('a partial or corrupt saved choice leaves the last call off', () => {
   }
 });
 
+Deno.test('the bedtime check is on for everybody until they switch it off', () => {
+  // Saved before the check existed.
+  const { bedtimeCheckEnabled: _, ...before } = DEFAULT_NOTIFICATION_PREFERENCES;
+
+  assertEquals(resolve({}).bedtimeCheckEnabled, true);
+  assertEquals(resolve({ newUserSince: null }).bedtimeCheckEnabled, true);
+  assertEquals(resolve({ scoped: JSON.stringify(before) }).bedtimeCheckEnabled, true);
+  assertEquals(resolve({ scoped: JSON.stringify({ ...before, bedtimeCheckEnabled: false }) }).bedtimeCheckEnabled, false);
+});
+
 Deno.test('someone who had the app before keeps the last call off', () => {
   assertEquals(resolve({ newUserSince: null }), DEFAULT_NOTIFICATION_PREFERENCES);
   assertEquals(resolve({ newUserSince: 'not a date' }), DEFAULT_NOTIFICATION_PREFERENCES);
