@@ -12,6 +12,7 @@ import {
 } from 'react';
 import {
   Modal,
+  Platform,
   Pressable,
   StyleSheet,
   Text,
@@ -24,6 +25,7 @@ import Animated, {
   withSpring,
   withTiming,
 } from 'react-native-reanimated';
+import { FullWindowOverlay } from 'react-native-screens';
 import { scheduleOnRN } from 'react-native-worklets';
 
 import { dialogExitTiming, dialogSpring } from '@/constants/motion';
@@ -81,6 +83,26 @@ export function useModalAccessibility(mounted: boolean) {
     changeCount(1);
     return () => changeCount(-1);
   }, [changeCount, mounted]);
+}
+
+/**
+ * iOS refuses a `Modal` from here while a screen is presented as a sheet, such as the checkpoint
+ * form. The dialog would never show, and whatever waits for its answer would wait forever.
+ */
+function DialogLayer({ children, isMounted, onRequestClose }: {
+  children: ReactNode;
+  isMounted: boolean;
+  onRequestClose: () => void;
+}) {
+  if (Platform.OS === 'ios') {
+    return isMounted ? <FullWindowOverlay>{children}</FullWindowOverlay> : null;
+  }
+
+  return (
+    <Modal animationType="none" onRequestClose={onRequestClose} statusBarTranslucent transparent visible={isMounted}>
+      {children}
+    </Modal>
+  );
 }
 
 export function AppDialogProvider({ children }: { children: ReactNode }) {
@@ -221,12 +243,7 @@ export function AppDialogProvider({ children }: { children: ReactNode }) {
           </CoveredContext.Provider>
         </View>
       </SheetContext.Provider>
-      <Modal
-        animationType="none"
-        onRequestClose={() => dismiss(false)}
-        statusBarTranslucent
-        transparent
-        visible={Boolean(dialog)}>
+      <DialogLayer isMounted={Boolean(dialog)} onRequestClose={() => dismiss(false)}>
         <View style={styles.modalRoot}>
           <Animated.View accessibilityElementsHidden importantForAccessibility="no-hide-descendants"
             style={[
@@ -291,7 +308,7 @@ export function AppDialogProvider({ children }: { children: ReactNode }) {
             </Animated.View>
           ) : null}
         </View>
-      </Modal>
+      </DialogLayer>
     </AppDialogContext.Provider>
   );
 }
