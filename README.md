@@ -245,7 +245,7 @@ A check-in, the emergency stop, or a miss the app has seen removes every ring le
 - **Never silent.** iOS gets only a file name and doesn’t say when it can’t play it. So `AlarmSound.swift` opens the file first, each time an alarm is set, also after Stop. A missing, damaged or too long file becomes Crisp Beacon, and only without that the system sound, which failed to load on two iOS 27.2 simulators.
 - **Under 30 seconds.** Apple asks for that. A sound of your own is cut to 29 seconds, turned into a 16-bit WAV, made louder if it’s quiet, and repeated inside the file until it lasts at least 15.
 - **No gentle rise.** AlarmKit has no volume or fade, so a rise can only be drawn into the file. Each time the file starts over it would go quiet again.
-- **On this phone only.** The choice and the file are never synced or backed up. The file is in `Library/Sounds`. Signing out, **Delete data** and **Delete account** remove both. A file goes only once no alarm that is set needs it.
+- **On this phone only.** Nothing is synced. The file is in `Library/Sounds` and left out of backups, so a restored phone uses Crisp Beacon until the sound is replaced. Signing out, **Delete data** and **Delete account** remove both. A file goes only once no alarm that is set needs it.
 - The file name is part of a ring’s signature, so a change replaces the alarms that are set, new ones first.
 - `lib/alarm-sound-plan.ts` has the rules, `lib/alarm-sound.ts` keeps the choice, and `OwnSound.swift` converts the file. `npm run sounds:generate` makes the tones.
 - To go back to Crisp Beacon everywhere, set `enabled` to `false` for `alarm_sounds` in the `app_switches` table. `supabase/migrations/20261229093000_alarm_sounds_switch.sql` adds it. Without the row the feature is on.
