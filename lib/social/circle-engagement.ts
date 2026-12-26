@@ -1,3 +1,5 @@
+import { formatDays, getWeekOfRuns } from '../week-marks';
+
 export const CIRCLE_REACTION_TYPES = ['cheer', 'fire', 'proud'] as const;
 export type CircleReactionType = (typeof CIRCLE_REACTION_TYPES)[number];
 
@@ -86,66 +88,26 @@ export function applyCheerToggle<T extends EventReactionState>(item: T, reaction
   };
 }
 
-type StreakActivity = {
+type CircleRun = {
   outcome: 'confirmed' | 'missed';
+  scheduledFor?: string;
   resolvedAt: string;
 };
 
-function getLocalDayKey(date: Date) {
-  return `${date.getFullYear()}-${date.getMonth()}-${date.getDate()}`;
-}
+/** With fewer kept days the line would only point at whoever missed. */
+const MIN_CIRCLE_DAYS = 2;
 
 /**
- * Consecutive local days where the circle cleared at least once and missed nothing.
- * Today still counts as "in progress": no activity yet today doesn't break the run,
- * but a miss today does.
+ * The days on which nobody in the circle missed anything, such as "5 of 7 days", from what the circle
+ * can see. Counted by the same rule as a person's own days. Null when there is nothing kind to say, or
+ * when `loadedBackTo`, the oldest check-in loaded while there are older ones, leaves part of the week out.
  */
-export function computeCircleStreak(items: StreakActivity[], now = new Date()) {
-  const dayTotals = new Map<string, { cleared: number; missed: number }>();
+export function formatCircleDays(items: readonly CircleRun[], now = new Date(), loadedBackTo?: string) {
+  const { marks, ...days } = getWeekOfRuns(
+    items.map((item) => ({ at: item.scheduledFor ?? item.resolvedAt, isMissed: item.outcome === 'missed' })),
+    now
+  );
+  const isWeekLoaded = loadedBackTo === undefined || new Date(loadedBackTo) < marks[0].date;
 
-  for (const item of items) {
-    const date = new Date(item.resolvedAt);
-
-    if (Number.isNaN(date.getTime()) || date.getTime() > now.getTime()) {
-      continue;
-    }
-
-    const key = getLocalDayKey(date);
-    const totals = dayTotals.get(key) ?? { cleared: 0, missed: 0 };
-
-    if (item.outcome === 'confirmed') {
-      totals.cleared += 1;
-    } else {
-      totals.missed += 1;
-    }
-
-    dayTotals.set(key, totals);
-  }
-
-  const cursor = new Date(now.getFullYear(), now.getMonth(), now.getDate());
-  const today = dayTotals.get(getLocalDayKey(cursor));
-
-  if (today?.missed) {
-    return 0;
-  }
-
-  let streak = 0;
-
-  if (today?.cleared) {
-    streak += 1;
-  }
-
-  // Walk back from yesterday. setDate handles month/DST boundaries in local time.
-  for (;;) {
-    cursor.setDate(cursor.getDate() - 1);
-    const totals = dayTotals.get(getLocalDayKey(cursor));
-
-    if (!totals || totals.missed > 0 || totals.cleared === 0) {
-      break;
-    }
-
-    streak += 1;
-  }
-
-  return streak;
+  return isWeekLoaded && days.keptDays >= MIN_CIRCLE_DAYS ? formatDays(days) : null;
 }

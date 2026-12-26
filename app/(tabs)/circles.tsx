@@ -80,8 +80,8 @@ import {
   CircleReactionType,
   EventReactionState,
   applyCheerToggle,
-  computeCircleStreak,
   createEmptyReactionSummary,
+  formatCircleDays,
 } from '@/lib/social/circle-engagement';
 import { listVisibleSocialFeed, toggleEventCheer } from '@/lib/social/feed';
 import { CircleInvite, buildCircleInviteUrl, extractCircleInviteCode } from '@/lib/social/invite-link';
@@ -153,6 +153,7 @@ type CircleActivityItem = EventReactionState & {
   person: string;
   handle: string;
   checkpointLabel: string;
+  scheduledFor?: string;
   resolvedAt: string;
   canSendNudge: boolean;
   canCheer: boolean;
@@ -243,6 +244,7 @@ function buildCircleActivityFeed(
       person: 'You',
       handle: '',
       checkpointLabel: event.alarmLabel,
+      scheduledFor: event.scheduledFor,
       resolvedAt: event.resolvedAt,
       canSendNudge: false,
       canCheer: false,
@@ -267,6 +269,7 @@ function buildCircleActivityFeed(
       person: item.isOwnEvent ? 'You' : item.actorDisplayName,
       handle: item.actorHandle,
       checkpointLabel: item.alarmLabel,
+      scheduledFor: item.scheduledFor,
       resolvedAt: item.resolvedAt,
       // Nothing to nudge about once it is done. A nudge already sent stays, with its reply.
       canSendNudge:
@@ -1130,7 +1133,10 @@ export default function CirclesScreen() {
     [filteredActivityItems, nudgedEventIds, profile?.displayName]
   );
 
-  const circleStreak = useMemo(() => computeCircleStreak(filteredActivityItems), [filteredActivityItems]);
+  const circleDays = useMemo(() => {
+    const oldestItem = activityItems.filter((item) => !item.isPending).at(-1);
+    return formatCircleDays(filteredActivityItems, new Date(), hasOlderActivity ? oldestItem?.resolvedAt : undefined);
+  }, [activityItems, filteredActivityItems, hasOlderActivity]);
 
   const pulseScopeTitle = activeCircle
     ? `Today in ${activeCircle.name}`
@@ -1345,7 +1351,7 @@ export default function CirclesScreen() {
 
               <CircleReveal delayMs={0}>
                 <CirclePulseHero
-                  circleStreak={circleStreak}
+                  circleDays={circleDays}
                   clearedToday={pulseSummary.clearedToday}
                   colors={colors}
                   isRefreshing={isRefreshing}
@@ -1752,7 +1758,7 @@ function CircleReveal({
 }
 
 function CirclePulseHero({
-  circleStreak,
+  circleDays,
   clearedToday,
   colors,
   isRefreshing,
@@ -1762,7 +1768,7 @@ function CirclePulseHero({
   participants,
   title,
 }: {
-  circleStreak: number;
+  circleDays: string | null;
   clearedToday: number;
   colors: AppColors;
   isRefreshing: boolean;
@@ -1787,10 +1793,8 @@ function CirclePulseHero({
         <Text accessibilityRole="header" numberOfLines={2} style={[styles.heroTitle, { color: colors.text }]}>
           {title}
         </Text>
-        {circleStreak >= 2 ? (
-          <Text style={[styles.heroStreak, { color: colors.textSoft }]}>
-            {circleStreak} days running with none missed
-          </Text>
+        {circleDays ? (
+          <Text style={[styles.heroDays, { color: colors.textSoft }]}>None missed on {circleDays}</Text>
         ) : null}
       </View>
       <CircleTable clearedToday={clearedToday} detail={detail} memberCount={memberCount} seats={participants} />
@@ -2405,7 +2409,7 @@ const styles = StyleSheet.create({
     fontSize: 20,
     lineHeight: 26,
   },
-  heroStreak: {
+  heroDays: {
     ...TabularType,
     fontSize: 15,
     lineHeight: 21,
