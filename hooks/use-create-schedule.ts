@@ -52,7 +52,8 @@ export function useCreateSchedule(clearError: () => void) {
   const [time, setTime] = useState(() => createInitialTime());
   // null = no explicit date; the one-time date follows the time (today/tomorrow).
   const [pickedDate, setPickedDate] = useState<Date | null>(null);
-  const [repeat, setRepeat] = useState<RepeatChoice>({ repeatSchedule: 'once' });
+  // Like most routines, so the form rarely moves once it is filled in.
+  const [repeat, setRepeat] = useState<RepeatChoice>({ repeatSchedule: 'daily' });
   // Days that someone set are never replaced by a routine's suggestion.
   const [areDaysSet, setAreDaysSet] = useState(false);
   const { repeatDays, repeatSchedule } = repeat;
