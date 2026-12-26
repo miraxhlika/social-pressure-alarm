@@ -276,7 +276,7 @@ export default function SuccessScreen() {
         <View style={styles.footerGroup}>
           <View style={[styles.next, { borderTopColor: colors.line }]}>
             <Text style={[styles.nextEyebrow, { color: colors.textSoft }]}>
-              {shouldPromptSecondCheckpoint ? 'Next step' : successState.nextAlarm ? 'Next reminder' : 'Today'}
+              {shouldPromptSecondCheckpoint ? 'Next step' : successState.nextAlarm ? 'Next checkpoint' : 'Today'}
             </Text>
             <Text style={[styles.nextTitle, { color: colors.text }]}>{nextTitle}</Text>
             {shouldPromptSecondCheckpoint || practiceDeferredCopy || successState.nextAlarm ? (

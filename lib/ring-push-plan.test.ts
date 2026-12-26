@@ -1,3 +1,5 @@
+import { FOLLOW_UP_LEAD_MS } from './alarm-engine-plan.ts';
+import { LAST_RING_LEAD_SECONDS, RING_DISTANCE_MINUTES } from './attention-plan.ts';
 import { buildRingPush, describeExpoPushReceipt, describeExpoPushResponse, isExpoPushToken } from './ring-push-plan.ts';
 import { buildRingTests, describeRingStatus, type RingEvent } from './ring-test-plan.ts';
 
@@ -7,7 +9,15 @@ function assertEquals<T>(actual: T, expected: T) {
   }
 }
 
-const SHARED_SWIFT = ['AlarmController.swift', 'RingLog.swift', 'StopRingIntent.swift'];
+const SHARED_SWIFT = [
+  'AlarmController.swift',
+  'FollowUpRing.swift',
+  'FollowUpTime.swift',
+  'OpenRingIntent.swift',
+  'RingLog.swift',
+  'RingRegister.swift',
+  'StopRingIntent.swift',
+];
 const extensionSource = () => Deno.readTextFile('targets/checkpoint-ring-push/NotificationService.swift');
 
 Deno.test('the push runs the extension and carries what it needs to set the alarm', () => {
@@ -115,4 +125,16 @@ Deno.test('the ring log and the extension use the app’s App Group and alarm wo
 
   assertEquals(ringLog.includes(`"${app.entitlements['com.apple.security.application-groups'][0]}"`), true);
   assertEquals(infoPlist.includes(`<string>${app.infoPlist.NSAlarmKitUsageDescription}</string>`), true);
+});
+
+Deno.test('the app and the ring after Stop use the same distances', async () => {
+  const source = await Deno.readTextFile('modules/checkpoint-alarm/ios/FollowUpTime.swift');
+  const readSeconds = (name: string) => {
+    const value = new RegExp(`static let ${name}: Double = ([\\d* ]+)`).exec(source)?.[1] ?? '';
+    return value.split('*').reduce((product, factor) => product * Number(factor), 1);
+  };
+
+  assertEquals(readSeconds('ringDistance'), RING_DISTANCE_MINUTES * 60);
+  assertEquals(readSeconds('leadBeforeOther') * 1000, FOLLOW_UP_LEAD_MS);
+  assertEquals(readSeconds('lastRingLead'), LAST_RING_LEAD_SECONDS);
 });

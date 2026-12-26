@@ -11,6 +11,7 @@ import {
   readLateLog,
   resolveLateTime,
   setLateLog,
+  wasClosedByStop,
 } from './late-log-plan.ts';
 import { getProgressSummary, getWeeklyCompletionStats } from './progress.ts';
 import { getWeekMarks } from './week-marks.ts';
@@ -203,4 +204,23 @@ Deno.test('a Grace Pass and a late time survive each other', () => {
   const loggedAfter = setLateLog(miss({ gracedAt: iso(HOUR_MS) }), at(2 * HOUR_MS), at(2 * HOUR_MS));
   assertEquals(loggedAfter.gracedAt, iso(HOUR_MS));
   assertEquals(setLateLog(loggedAfter, null, at(3 * HOUR_MS)).gracedAt, iso(HOUR_MS));
+});
+
+Deno.test('after an emergency stop, a late time counts from the stop', () => {
+  const stopped = miss({ failedAt: iso(3 * MINUTE_MS), emergencyStoppedAt: iso(3 * MINUTE_MS) });
+  const closedAt = getWindowClosedAt(stopped, 600);
+  assertEquals(closedAt.toISOString(), iso(3 * MINUTE_MS));
+  assertEquals(wasClosedByStop(stopped, closedAt), true);
+
+  // Saving the stop failed, and the window then ran out.
+  const savedLater = { ...stopped, failedAt: iso(10 * MINUTE_MS) };
+  assertEquals(wasClosedByStop(savedLater, getWindowClosedAt(savedLater, 600)), false);
+  assertEquals(wasClosedByStop(miss(), getWindowClosedAt(miss(), 600)), false);
+});
+
+Deno.test('a late time keeps the emergency stop on the miss', () => {
+  const stopped = miss({ emergencyStoppedAt: iso(MINUTE_MS) });
+  const logged = setLateLog(stopped, at(HOUR_MS), at(HOUR_MS));
+  assertEquals(logged.emergencyStoppedAt, iso(MINUTE_MS));
+  assertEquals(applyLateLogs([stopped], [logged])[0].emergencyStoppedAt, iso(MINUTE_MS));
 });

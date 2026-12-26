@@ -197,9 +197,44 @@ Until all three are set, `plugins/with-sentry-crash-reports.js` leaves the uploa
 
 Sentry has native code, so recreate the native project once before the next local build: `npx expo prebuild --platform ios --clean`.
 
+## Alarms (iOS 26+)
+
+Each checkpoint is an **Alarm**, which rings through silent mode and Focus, or a **Reminder**, a normal notification. Below iOS 26, on Android, or with alarms refused or switched off, every checkpoint is a reminder. Nothing sets both for one run.
+
+### How it rings
+
+Checkpoint alarms and **Test my alarm** use the bundled Crisp Beacon tone. The default system tone failed to load on two iOS 27.2 simulators. The sound picker applies to reminders.
+
+- The first ring is set in advance. For the next three runs, if the window lasts at least 17 minutes and there’s room, the app also tries one backup at +16 minutes. An immediate retry starts with a short delay.
+- **An untouched alarm can silence the next one.** On 25 December 2026, two iOS 27.2 simulators each ran once locked and once unlocked, with the app closed. The first tone stopped after about 15 minutes. At +16 minutes all four alarms fired. Playback started on both locked phones and neither unlocked phone during at least 65 seconds of observation. A pending banner can outlast its sound. This may also affect another checkpoint. Don’t rely on an unattended repeat.
+- After Stop, the alert’s Check in button or opening the ringing screen, Swift tries to set one follow-up. It waits 2 minutes, increasing to 5 after 10 minutes of the run and 15 after 30 minutes. It can shorten the delay near the deadline, leaving at least a minute to check in. It replaces the backup only after scheduling succeeds. This needs iOS to run the code.
+- Two alarm starts need at least 16 minutes between them. The forms explain conflicts. Sync can leave a run to a reminder or, with notifications off, without an alert. A follow-up can ring as little as 5 minutes before another checkpoint’s alarm. If nobody touches it by then, both go silent. Closer than that, or within 16 minutes after the other alarm, it moves later or is dropped. Spacing reduces overlap but cannot clear an untouched banner.
+
+A check-in, the emergency stop, or a miss the app has seen removes every ring left in the run.
+
+### Where things are
+
+- `lib/attention-plan.ts` and `lib/ring-spacing-plan.ts`: the rules and numbers. `FollowUpTime.swift` repeats some of them.
+- `lib/alarm-engine-plan.ts` decides which rings are needed, and `lib/alarm-engine.ts` sets them. Only `lib/notifications.ts` calls it, so alarms and reminders are always decided together.
+- `modules/checkpoint-alarm/` is the bridge to AlarmKit. The push extension in `targets/checkpoint-ring-push/` keeps copies of the shared Swift files, and `npm run test:scheduling` fails if they differ.
+- `lib/ring-record.ts` compares what was due with the native ring log, for **Alarms stopped** in History. Each run counts once. A recorded stop, open or silence confirms an alert. A late stop is shown separately. iOS doesn’t report sound or its exact start time.
+
+### Turning it on
+
+Apply both migrations **before** any build with this code uses the live server:
+
+- `supabase/migrations/20261227090000_checkpoint_attention.sql` adds `user_alarms.attention`. Without it checkpoints stop syncing, because the app asks for that column.
+- `supabase/migrations/20261227091000_app_switches.sql` adds the remote switch below.
+
+Neither changes anything for app versions already out.
+
+### Switching alarms off remotely
+
+If alarms misbehave, set `enabled` to `false` for `alarms` in the `app_switches` table. Phones ask at most every 4 hours, when the app opens, then use reminders. A phone where the app isn't opened keeps the alarms it already has.
+
 ## Ring test (iOS 26+)
 
-Checkpoints still use notifications. The ring test checks whether Apple's alarm system, AlarmKit, is dependable enough to replace them.
+The ring test sets alarms directly, without a checkpoint. It checks whether Apple's alarm system, AlarmKit, is dependable enough on a real phone.
 
 ```bash
 npm run ios:ring-test -- --device
@@ -208,7 +243,7 @@ npm run ios:ring-test -- --device
 This installs a release build with a **Ring test** row at the bottom of Settings. Development builds have it too, and store builds leave it out. Pick the situation you are testing, then the alarm rings after the delay and again a minute after Stop. Results stay on the phone until you clear them.
 
 - `modules/checkpoint-alarm/` is a local Expo module that asks for alarm access and sets, lists and cancels alarms. `StopRingIntent` runs when Stop is tapped, also with the app closed, and sets the second ring.
-- In the simulator the first ring works, but Stop doesn't run `StopRingIntent`: iOS rejects intents from an app without a signing team, and simulator builds have none. Re-sign the built `.app` with a development certificate, or use a real iPhone.
+- One simulator build refused Stop’s intent. It worked with Xcode’s ad hoc signing on iOS 27.2 on 25 December 2026. If the alarm prompt fails, allow Alarms under Settings → Apps → Checkpoint Alarm. Confirm sound and background behavior on an iPhone.
 - `lib/checkpoint-alarm.ts` is the JS bridge. It reports `unsupported` on Android, on web, in Expo Go and below iOS 26.
 - `lib/ring-test-plan.ts` turns the native ring log into results. iOS doesn't tell a closed app when an alarm starts ringing, so each result shows how long after the due time Stop was tapped.
 

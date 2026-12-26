@@ -1,5 +1,7 @@
 import { Easing } from 'react-native-reanimated';
 
+import { EMERGENCY_STOP_MS } from '@/lib/emergency-stop-plan';
+
 export const pressInTiming = { duration: 75, easing: Easing.out(Easing.quad) };
 export const settleTiming = { duration: 180, easing: Easing.out(Easing.cubic) };
 /** Opening and closing share one curve, so a form swapping sections moves as one piece. */
@@ -14,6 +16,8 @@ export const homeRevealTiming = { duration: 260, easing: Easing.out(Easing.cubic
 export const chartBarSpring = { overshootClamping: true, damping: 28, stiffness: 220, mass: 0.85 };
 export const progressFillTiming = { duration: 420, easing: Easing.out(Easing.cubic) };
 export const HOLD_TO_CONFIRM_DURATION_MS = 650;
+/** Steady, so the bar says the same as the seconds next to it. */
+export const emergencyStopTiming = { duration: EMERGENCY_STOP_MS, easing: Easing.linear };
 /** The dial's hand: an unhurried sweep that stops without overshooting. */
 export const handTiming = { duration: 700, easing: Easing.bezier(0.3, 0, 0.1, 1) };
 /** An index filling with lume once its checkpoint is cleared. */

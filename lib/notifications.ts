@@ -10,6 +10,15 @@ import {
   isOnRepeatDay,
   shiftWeekdayAndTime,
 } from '@/lib/alarm-schedule';
+import {
+  cancelRings,
+  getAttentionOnThisPhone,
+  removeOrphanedRings,
+  removeRings,
+  setRings,
+} from '@/lib/alarm-engine';
+import { withFallbackDates } from '@/lib/attention-choice-plan';
+import { loadFeatureSwitches } from '@/lib/feature-switches';
 import { getHeldDays, getHeldRuns } from '@/lib/held-reminders';
 import {
   getNotificationAlarmId,
@@ -17,6 +26,7 @@ import {
   getOptionalNotificationsToEvict,
   getOrphanedNotificationIds,
   orderOptionalNotifications,
+  splitReminderIds,
 } from '@/lib/notification-identity';
 import {
   NOTIFICATION_ACTION_IDS,
@@ -62,9 +72,12 @@ const CHECKPOINT_NOTIFICATION_ID_PREFIX = 'checkpoint';
 const WEEKLY_REVIEW_NOTIFICATION_ID = 'weekly-review:1';
 const IOS_PENDING_NOTIFICATION_LIMIT = 64;
 
+/** Real alarms are set by `lib/alarm-engine.ts`. */
+type ReminderKind = Exclude<AlarmNotificationKind, 'ring'>;
+
 type NotificationPlanItem = {
   identifier: string;
-  kind: AlarmNotificationKind;
+  kind: ReminderKind;
   optional: boolean;
   request: Parameters<typeof Notifications.scheduleNotificationAsync>[0];
   triggerSignature: string;
@@ -208,7 +221,7 @@ function getEveningReadinessDate(scheduledFor: Date) {
 function getCheckpointNotificationId(
   alarmId: string,
   scheduleRevision: number,
-  kind: AlarmNotificationKind | 'snooze',
+  kind: ReminderKind | 'snooze',
   slot: string
 ) {
   return [CHECKPOINT_NOTIFICATION_ID_PREFIX, alarmId, `r${scheduleRevision}`, kind, slot].join(':');
@@ -302,7 +315,8 @@ export function getAlarmNotificationStrategyKey(
   scheduledFor: Date
 ) {
   return [
-    'core:6',
+    'core:7',
+    `attention:${getAttentionOnThisPhone(alarm)}`,
     `schedule:${getRepeatRuleKey(getRepeatRule(alarm))}:${alarm.hour}:${alarm.minute}:${alarm.timezone}:${alarm.scheduleRevision}`,
     `category:${getCheckpointNotificationCategory(alarm)}`,
     `urgency:${preferences.urgencyRemindersEnabled && getUrgencyReminderDelaySeconds(alarm.gracePeriodSeconds) ? 1 : 0}`,
@@ -316,7 +330,7 @@ export function getAlarmNotificationStrategyKey(
 function createPlanItem(
   alarm: Alarm,
   preferences: NotificationPreferences,
-  kind: AlarmNotificationKind,
+  kind: ReminderKind,
   slot: string,
   baseTrigger: Notifications.SchedulableNotificationTriggerInput,
   copy: { title: string; body: string },
@@ -370,7 +384,7 @@ function createPlanItem(
 function buildRecurringItems(
   alarm: Alarm,
   preferences: NotificationPreferences,
-  kind: AlarmNotificationKind,
+  kind: ReminderKind,
   hour: number,
   minute: number,
   copy: { title: string; body: string },
@@ -472,16 +486,17 @@ function buildSingleRunItems(
   return items;
 }
 
+function getTitledPrimaryCopy(alarm: Alarm) {
+  const primaryCopy = getCheckpointNotificationCopy(alarm);
+  return { ...primaryCopy, title: `${primaryCopy.title} · ${formatAlarmTime(alarm.hour, alarm.minute)}` };
+}
+
 export function buildAlarmNotificationPlan(
   alarm: Alarm,
   preferences: NotificationPreferences,
   scheduledFor: Date
 ) {
-  const primaryCopy = getCheckpointNotificationCopy(alarm);
-  const titledPrimaryCopy = {
-    ...primaryCopy,
-    title: `${primaryCopy.title} · ${formatAlarmTime(alarm.hour, alarm.minute)}`,
-  };
+  const titledPrimaryCopy = getTitledPrimaryCopy(alarm);
 
   if (alarm.repeatSchedule === 'once') {
     return buildSingleRunItems(alarm, preferences, scheduledFor, titledPrimaryCopy);
@@ -586,30 +601,95 @@ export function buildAlarmNotificationPlan(
   return items;
 }
 
-export async function reconcileAlarmNotificationPlanAsync(
+type ScheduleOptions = {
+  scheduledFor?: string;
+  /** For trying a missed run again now. Only alarms can: a reminder at this moment has no use. */
+  isOpenRun?: boolean;
+  /** Checkpoints that are set right after this one. */
+  laterAlarms?: readonly Alarm[];
+};
+
+/** What a checkpoint still needs as a notification when real alarms open its runs. */
+function buildPlanBesideRings(
   alarm: Alarm,
-  options?: { scheduledFor?: string }
+  preferences: NotificationPreferences,
+  scheduledFor: Date,
+  runsWithoutRing: readonly Date[]
 ) {
-  const permissionState = await getNotificationPermissionState();
+  return [
+    ...buildAlarmNotificationPlan(alarm, preferences, scheduledFor).filter((item) => item.kind === 'readiness'),
+    ...runsWithoutRing.flatMap((run) =>
+      buildSingleRunItems(alarm, preferences, run, getTitledPrimaryCopy(alarm), { optional: true, withLastCall: false })
+    ),
+  ];
+}
 
-  if (!isNotificationPermissionEnabled(permissionState)) {
-    throw new NotificationPermissionRequiredError();
-  }
-
-  const preferences = await readNotificationPreferences();
-  await ensureAndroidNotificationChannelsAsync().catch(() => null);
+/**
+ * Sets what calls for this checkpoint: a real alarm or a reminder, never both. The new one is in
+ * place before the old one goes, and a refused alarm becomes a reminder. With notifications off that
+ * is not possible either: then nothing is set, and `isNothingSet` says so for the caller to tell.
+ */
+export async function reconcileAlarmNotificationPlanAsync(alarm: Alarm, options?: ScheduleOptions) {
   const scheduledFor = options?.scheduledFor
     ? new Date(options.scheduledFor)
     : createNextAlarmDateForSchedule(alarm.hour, alarm.minute, getRepeatRule(alarm));
 
-  if (Number.isNaN(scheduledFor.getTime()) || scheduledFor.getTime() <= Date.now()) {
+  if (Number.isNaN(scheduledFor.getTime()) || (!options?.isOpenRun && scheduledFor.getTime() <= Date.now())) {
     throw new Error('The checkpoint time has already passed. Choose a future time and try again.');
   }
 
+  await loadFeatureSwitches();
+  const isAlarm = getAttentionOnThisPhone(alarm) === 'alarm';
+  const rings = isAlarm ? await setRings(alarm, scheduledFor, options) : null;
+
+  const ringRegistrations = rings ? withFallbackDates(rings.registrations, rings.runsWithoutRing) : [];
+
+  if (!rings && options?.isOpenRun) {
+    throw new Error('The alarm could not be set.');
+  }
+
+  if (rings && rings.evictedIds.length > 0) {
+    await forgetReminders(rings.evictedIds).catch(() => null);
+  }
+
+  const [permissionState, preferences] = await Promise.all([
+    getNotificationPermissionState(),
+    readNotificationPreferences(),
+  ]);
+
+  if (!isNotificationPermissionEnabled(permissionState)) {
+    if (!rings) {
+      // Any that are left belong to an earlier version of this checkpoint.
+      await removeRings([alarm.id]);
+
+      if (!isAlarm) {
+        throw new NotificationPermissionRequiredError();
+      }
+    }
+
+    // Waiting ones would show up next to the alarm once notifications are allowed again.
+    await Notifications.getAllScheduledNotificationsAsync()
+      .then((scheduled) => cancelAlarmNotificationAsync(getNotificationIdsForAlarms(scheduled, [alarm.id])))
+      .catch(() => null);
+
+    return {
+      evictedIds: rings?.evictedIds ?? [],
+      isNothingSet: !rings,
+      notificationIds: ringRegistrations.map((registration) => registration.identifier),
+      notificationRegistrations: ringRegistrations,
+      omittedKinds: (rings?.hasFewerRepeats ? ['ring'] : []) as AlarmNotificationKind[],
+      scheduledFor: scheduledFor.toISOString(),
+      strategyKey: getAlarmNotificationStrategyKey(alarm, preferences, scheduledFor),
+    };
+  }
+
+  await ensureAndroidNotificationChannelsAsync().catch(() => null);
   const allScheduled = await Notifications.getAllScheduledNotificationsAsync();
   const alarmScheduled = allScheduled.filter((notification) => getNotificationAlarmId(notification) === alarm.id);
   const otherScheduledCount = allScheduled.length - alarmScheduled.length;
-  const desired = buildAlarmNotificationPlan(alarm, preferences, scheduledFor);
+  const desired = rings
+    ? buildPlanBesideRings(alarm, preferences, scheduledFor, rings.runsWithoutRing)
+    : buildAlarmNotificationPlan(alarm, preferences, scheduledFor);
   const primary = desired.filter((item) => !item.optional);
   const optional = orderOptionalNotifications(
     desired.filter((item) => item.optional),
@@ -641,10 +721,17 @@ export async function reconcileAlarmNotificationPlanAsync(
   }
 
   const selected = [...primary, ...optional.slice(0, Math.max(0, available - primary.length))];
-  const omittedKinds = [...new Set(optional.slice(Math.max(0, available - primary.length)).map((item) => item.kind))];
+  const omittedKinds: AlarmNotificationKind[] = optional
+    .slice(Math.max(0, available - primary.length))
+    .map((item) => item.kind);
   const selectedIdentifiers = new Set(selected.map((item) => item.identifier));
   const existingByIdentifier = new Map(alarmScheduled.map((request) => [request.identifier, request]));
-  const registrations: AlarmNotificationRegistration[] = [];
+  const registrations: AlarmNotificationRegistration[] = [...ringRegistrations];
+
+  if (rings?.hasFewerRepeats) {
+    omittedKinds.push('ring');
+  }
+
   const cancelReplaced = () =>
     cancelAlarmNotificationAsync(
       alarmScheduled
@@ -697,8 +784,13 @@ export async function reconcileAlarmNotificationPlanAsync(
     await cancelReplaced();
   }
 
+  if (!rings) {
+    await removeRings([alarm.id]);
+  }
+
   return {
-    evictedIds,
+    evictedIds: [...evictedIds, ...(rings?.evictedIds ?? [])],
+    isNothingSet: false,
     notificationIds: registrations.map((registration) => registration.identifier),
     notificationRegistrations: registrations,
     omittedKinds: [...new Set(omittedKinds)],
@@ -709,9 +801,7 @@ export async function reconcileAlarmNotificationPlanAsync(
 
 export async function scheduleAlarmNotificationAsync(
   alarm: Alarm,
-  options?: {
-    scheduledFor?: string;
-  }
+  options?: ScheduleOptions
 ) {
   return reconcileAlarmNotificationPlanAsync(alarm, options);
 }
@@ -721,8 +811,9 @@ export async function cancelAlarmNotificationAsync(notificationIds?: string | st
     return;
   }
 
-  const ids = Array.isArray(notificationIds) ? notificationIds : [notificationIds];
-  await Promise.all(ids.map((notificationId) => Notifications.cancelScheduledNotificationAsync(notificationId)));
+  const ids = splitReminderIds(Array.isArray(notificationIds) ? notificationIds : [notificationIds]);
+  cancelRings(ids.systemAlarmIds);
+  await Promise.all(ids.notificationIds.map((notificationId) => Notifications.cancelScheduledNotificationAsync(notificationId)));
 }
 
 export async function cancelAlarmNotificationPlansAsync(
@@ -736,6 +827,9 @@ export async function cancelAlarmNotificationPlansAsync(
     return;
   }
 
+  // First, because these make a sound until someone stops them.
+  await removeRings(alarmIdList);
+
   const preservedNotificationIdSet = new Set(preservedNotificationIds);
   const [scheduledNotifications, presentedNotifications] = await Promise.all([
     Notifications.getAllScheduledNotificationsAsync(),
@@ -746,7 +840,7 @@ export async function cancelAlarmNotificationPlansAsync(
     alarmIdList,
     preservedNotificationIdSet
   );
-  const knownIds = [...knownNotificationIds].filter(
+  const knownIds = splitReminderIds(knownNotificationIds).notificationIds.filter(
     (notificationId) => !preservedNotificationIdSet.has(notificationId)
   );
   const presentedIds = getNotificationIdsForAlarms(
@@ -831,6 +925,7 @@ export async function cancelCheckpointSnoozeAsync(alarmId: string) {
 
 export async function cancelOrphanedAlarmNotificationsAsync(activeAlarmIds: Iterable<string>) {
   const activeAlarmIdList = [...new Set(activeAlarmIds)];
+  await removeOrphanedRings(activeAlarmIdList);
   const [scheduledNotifications, presentedNotifications] = await Promise.all([
     Notifications.getAllScheduledNotificationsAsync(),
     Notifications.getPresentedNotificationsAsync(),

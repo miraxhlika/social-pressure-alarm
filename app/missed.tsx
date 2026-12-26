@@ -35,6 +35,7 @@ import { Plot } from '@/components/ui/plot';
 import { LoadingBlock } from '@/components/ui/loading-block';
 import { checklistSpring, dockSpring, revealTiming } from '@/constants/motion';
 import { Gutter, Radius, Spacing, TabularType, TextPresets, getAppColors } from '@/constants/theme';
+import { useAlarmAttention } from '@/hooks/use-alarm-attention';
 import { useColorScheme } from '@/hooks/use-color-scheme';
 import {
   formatAlarmRuntimeTime,
@@ -47,7 +48,7 @@ import {
   restartAlarmNow,
   spendGracePassForMissedCheckpoint,
 } from '@/lib/alarms';
-import { getFailureOccurrenceTimestamp } from '@/lib/alarm-history';
+import { describeEmergencyStop, getFailureOccurrenceTimestamp } from '@/lib/alarm-history';
 import { trackAnalyticsEvent } from '@/lib/analytics';
 import { formatGracePeriodLabel } from '@/lib/checkpoint-templates';
 import { rememberComebackOfferForMiss } from '@/lib/comeback';
@@ -59,6 +60,7 @@ import {
   formatDoneLate,
   getWindowClosedAt,
   resolveLateTime,
+  wasClosedByStop,
 } from '@/lib/late-log-plan';
 import { endCheckpointActivity } from '@/lib/live-activity';
 import {
@@ -110,7 +112,7 @@ const RECOVERY_CONFIRMATION_COPY: Record<RecoveryAction, { title: string; detail
   },
   tomorrow: {
     title: 'Set for tomorrow',
-    detail: 'Your reminder is set.',
+    detail: 'Your checkpoint is set.',
   },
 };
 
@@ -217,6 +219,7 @@ export default function MissedScreen() {
   const router = useRouter();
   const goBack = useGoBack();
   const { alert } = useAppDialog();
+  const { getShown } = useAlarmAttention();
   const params = useLocalSearchParams<{ alarmId?: string }>();
   const colorScheme = useColorScheme();
   const colors = getAppColors(colorScheme);
@@ -346,6 +349,8 @@ export default function MissedScreen() {
           minute: '2-digit',
         })
     : 'recently';
+  const stopSentence = state.latestFailure ? describeEmergencyStop(state.latestFailure) : null;
+  const isAlarm = state.alarm !== null && getShown(state.alarm) === 'alarm';
   const largeText = useWindowDimensions().fontScale >= 1.4;
   const missedEvents = useMemo<DayDialEvent[]>(() => {
     if (!state.latestFailure) return [];
@@ -581,10 +586,14 @@ export default function MissedScreen() {
       ? getWindowClosedAt(state.latestFailure, state.alarm.gracePeriodSeconds)
       : null;
   const windowClosedLabel = windowClosedAt ? formatClockTime(windowClosedAt) : '';
+  const windowClosedBy =
+    windowClosedAt && state.latestFailure && wasClosedByStop(state.latestFailure, windowClosedAt)
+      ? 'when you stopped the alarm'
+      : 'when the window closed';
   const pickLateTime = (picked: Date) =>
     windowClosedAt && resolveLateTime(picked.getHours(), picked.getMinutes(), windowClosedAt, new Date());
   const getLateTimeProblem = (picked: Date) =>
-    `${formatClockTime(picked)} doesn’t fit. Choose between ${windowClosedLabel}, when the window closed, and now.`;
+    `${formatClockTime(picked)} doesn’t fit. Choose between ${windowClosedLabel}, ${windowClosedBy}, and now.`;
 
   const handleChangeLateTime = () => {
     if (Platform.OS === 'android') {
@@ -674,7 +683,12 @@ export default function MissedScreen() {
       <GentleReveal delayMs={0} distance={10} style={[styles.hero, largeText && styles.heroStacked]}>
         <View style={styles.heroCopy}>
           <Text accessibilityRole="header" maxFontSizeMultiplier={1.6} style={[styles.title, { color: colors.text }]}>{state.alarm.label}</Text>
-          <Text style={[styles.subtitle, { color: colors.textSoft }]}>Missed {missedAtLabel}.</Text>
+          {stopSentence ? (
+            <Text style={[styles.subtitle, { color: colors.textSoft }]}>{stopSentence}</Text>
+          ) : null}
+          <Text style={[styles.subtitle, { color: colors.textSoft }]}>
+            {stopSentence ? 'It was due' : 'Missed'} {missedAtLabel}.
+          </Text>
           {nextRunLabel ? (
             <Text style={[styles.subtitle, { color: colors.textSoft }]}>Next run {nextRunLabel}.</Text>
           ) : null}
@@ -717,7 +731,7 @@ export default function MissedScreen() {
                   ? RECOVERY_CONFIRMATION_COPY.restart.detail
                   : processingAction === 'restart'
                     ? 'Starting…'
-                    : `Opens a new ${formatGracePeriodLabel(state.alarm.gracePeriodSeconds)} window`
+                    : `Opens a new ${formatGracePeriodLabel(state.alarm.gracePeriodSeconds)} window${isAlarm ? '. The alarm can ring again' : ''}`
               }
               disabled={isBusy}
               isConfirmed={confirmedAction === 'restart'}
@@ -760,7 +774,7 @@ export default function MissedScreen() {
                 ? RECOVERY_CONFIRMATION_COPY.tomorrow.detail
                 : processingAction === 'tomorrow'
                   ? 'Scheduling…'
-                  : `Reminds you at ${formatAlarmRuntimeTime(state.alarm)}`
+                  : `${isAlarm ? 'Rings' : 'Reminds you'} at ${formatAlarmRuntimeTime(state.alarm)}`
             }
             disabled={isBusy}
             isConfirmed={confirmedAction === 'tomorrow'}
@@ -788,7 +802,7 @@ export default function MissedScreen() {
           confirmLabel="Save time"
           description={(picked) =>
             pickLateTime(picked)
-              ? `Between ${windowClosedLabel}, when the window closed, and now.`
+              ? `Between ${windowClosedLabel}, ${windowClosedBy}, and now.`
               : getLateTimeProblem(picked)
           }
           mode="time"

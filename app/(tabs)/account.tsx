@@ -3,7 +3,7 @@ import { type ReactNode, useCallback, useEffect, useLayoutEffect, useRef, useSta
 import { Ionicons } from '@expo/vector-icons';
 import { useCameraPermissions } from 'expo-camera';
 import type { User } from '@supabase/supabase-js';
-import { useFocusEffect, useRouter } from 'expo-router';
+import { type Href, useFocusEffect, useRouter } from 'expo-router';
 import { AccessibilityInfo, AppState, I18nManager, Linking, Platform, Pressable, Share, StyleSheet, Switch, Text, View, useWindowDimensions } from 'react-native';
 import Animated, { useAnimatedStyle, useSharedValue, withTiming } from 'react-native-reanimated';
 
@@ -19,9 +19,13 @@ import { StateCard } from '@/components/ui/state-card';
 import { StatusPill } from '@/components/ui/status-pill';
 import { disclosureTiming } from '@/constants/motion';
 import { Fonts, Radius, Spacing, TextPresets, getAppColors, Gutter } from '@/constants/theme';
+import { useAlarmAttention } from '@/hooks/use-alarm-attention';
 import { useColorScheme } from '@/hooks/use-color-scheme';
-import { readAlarmStore, readLocalAlarmStore, resetAlarmStore } from '@/lib/alarms';
+import { clearAlarmTestResult, readAlarmTestResult } from '@/lib/alarm-test';
+import { type AlarmTestResult, getAlarmTestSummary } from '@/lib/alarm-test-plan';
+import { hydrateAlarmRuntimeForCurrentUser, readAlarmStore, readLocalAlarmStore, resetAlarmStore } from '@/lib/alarms';
 import { readUsageSharingPreference, saveUsageSharingPreference } from '@/lib/analytics';
+import type { AlarmAccess } from '@/lib/attention-plan';
 import { syncCrashReports } from '@/lib/crash-reports';
 import { legalLinks, openLegalLink } from '@/lib/legal-links';
 import { clearDayOffRecords } from '@/lib/day-off';
@@ -51,6 +55,7 @@ import {
   syncNotificationStrategyAsync,
   syncWeeklyReviewReminderAsync,
 } from '@/lib/notifications';
+import { clearRingRecord, readRings } from '@/lib/ring-record';
 import { isRingTestAvailable } from '@/lib/ring-test-access';
 import { usesAppleSignIn } from '@/lib/social/account-deletion-plan';
 import { clearMyRemoteCheckpointData } from '@/lib/social/alarms';
@@ -77,7 +82,7 @@ type FormFeedback = {
   tone: FormFeedbackTone;
   message: string;
 };
-type SettingsPanel = 'account' | 'notifications' | 'camera' | 'reminders' | null;
+type SettingsPanel = 'account' | 'notifications' | 'alarms' | 'camera' | 'reminders' | null;
 const DEFAULT_TIMEZONE = Intl.DateTimeFormat().resolvedOptions().timeZone;
 
 function getProviderLabel(user: User | null | undefined) {
@@ -189,6 +194,23 @@ function getNotificationPermissionTone(state: NotificationPermissionState) {
   }
 }
 
+const ALARM_ACCESS_COPY: Record<
+  Exclude<AlarmAccess, 'unsupported'>,
+  { label: string; tone: 'success' | 'warning' | 'danger'; description: string }
+> = {
+  granted: { label: 'On', tone: 'success', description: 'Alarms can ring even on silent or in Focus.' },
+  denied: { label: 'Off', tone: 'danger', description: 'Turn on alarms to ring through silent mode. Reminders need notifications.' },
+  undetermined: {
+    label: 'Not asked yet',
+    tone: 'warning',
+    description: 'Allow alarms so checkpoints can ring even on silent.',
+  },
+};
+
+function formatTestDate(ms: number) {
+  return new Date(ms).toLocaleDateString([], { day: 'numeric', month: 'short' });
+}
+
 function getCameraPermissionLabel(permission: ReturnType<typeof useCameraPermissions>[0]) {
   if (!permission) {
     return undefined;
@@ -221,6 +243,9 @@ export default function AccountScreen() {
     user,
   } = useSocialSession();
   const [cameraPermission, requestCameraPermission] = useCameraPermissions();
+  const { access: alarmAccess, request: requestAlarmAccess } = useAlarmAttention();
+  const alarmAccessCopy = alarmAccess !== 'unsupported' ? ALARM_ACCESS_COPY[alarmAccess] : null;
+  const [alarmTestResult, setAlarmTestResult] = useState<AlarmTestResult | null>(null);
   const hydratedFormKeyRef = useRef<string | null>(null);
   const [displayName, setDisplayName] = useState('');
   const [handle, setHandle] = useState('');
@@ -323,13 +348,16 @@ export default function AccountScreen() {
 
   const loadReminderSettings = useCallback(async () => {
     try {
-      const [storedPreferences, scope, liveActivityPreference, usagePreference] = await Promise.all([
+      const [storedPreferences, scope, liveActivityPreference, usagePreference, testResult] = await Promise.all([
         readNotificationPreferences(),
         getActiveStorageScope(),
         readLiveActivityPreference(),
         readUsageSharingPreference(),
+        readAlarmTestResult(),
         refreshPermissionStates(),
       ]);
+
+      setAlarmTestResult(testResult);
 
       setLiveActivitiesEnabled(liveActivityPreference);
       setSharesUsage(usagePreference);
@@ -464,6 +492,26 @@ export default function AccountScreen() {
     });
   };
 
+  const handleRequestAlarmAccess = async () => {
+    if (alarmAccess === 'denied') {
+      await Linking.openSettings();
+      return;
+    }
+
+    try {
+      const answer = await requestAlarmAccess();
+      if (answer === 'granted') {
+        haptics.success();
+      } else if (answer === 'undetermined') {
+        await Linking.openSettings();
+      } else {
+        haptics.warning();
+      }
+    } catch {
+      haptics.error();
+    }
+  };
+
   const handleToggleLiveActivities = async (enabled: boolean) => {
     if (enabled && getLiveActivityAvailability() === 'disabled-by-system') {
       // iOS owns this switch; send the user to Checkpoint Alarm's settings page.
@@ -513,6 +561,7 @@ export default function AccountScreen() {
       setNotificationPermissionState(nextPermissionState);
       if (granted) {
         haptics.success();
+        void hydrateAlarmRuntimeForCurrentUser({ force: true }).catch(() => null);
         void registerSignedInDevicePushToken().catch(() => null);
       } else {
         haptics.warning();
@@ -552,10 +601,12 @@ export default function AccountScreen() {
     setDataFeedback(null);
 
     try {
-      const [store, notificationPreferences, storageScope] = await Promise.all([
+      const [store, notificationPreferences, storageScope, ringRecord, alarmTest] = await Promise.all([
         readAlarmStore(),
         readNotificationPreferences(),
         getActiveStorageScope(),
+        readRings(),
+        readAlarmTestResult(),
       ]);
       const exportedData = {
         schemaVersion: 1,
@@ -577,6 +628,8 @@ export default function AccountScreen() {
         },
         notificationPreferences,
         store,
+        ringRecord,
+        alarmTest,
       };
       const serializedData = JSON.stringify(exportedData, null, 2);
 
@@ -617,7 +670,15 @@ export default function AccountScreen() {
         // Signed in, but the session can't be renewed offline. The account's copy would come back later.
         throw new Error('Your account can’t be reached, so nothing was deleted. Check your connection and try again.');
       }
-      await Promise.all([resetAlarmStore(), resetSocialSyncState(), clearDayOffRecords(), clearMissReasons()]);
+      await Promise.all([
+        resetAlarmStore(),
+        resetSocialSyncState(),
+        clearDayOffRecords(),
+        clearMissReasons(),
+        clearAlarmTestResult(),
+      ]);
+      // Last, because removing the checkpoints still adds to it.
+      await clearRingRecord();
       await loadReminderSettings();
       haptics.success();
       setDataFeedback({
@@ -659,6 +720,7 @@ export default function AccountScreen() {
     setDataFeedback(null);
 
     try {
+      const accountScope = user?.id;
       let result = await deleteMyAccount();
 
       if (result.status === 'apple_failed') {
@@ -685,6 +747,8 @@ export default function AccountScreen() {
         return;
       }
 
+      // Again, because removing the checkpoints may have added to it, and the phone's log is not per account.
+      await clearRingRecord(accountScope ? [accountScope, GUEST_STORAGE_SCOPE] : [GUEST_STORAGE_SCOPE]).catch(() => null);
       await syncWeeklyReviewReminderAsync(undefined, { requestPermissions: false }).catch(() => null);
       setActiveSettingsPanel(null);
       await loadReminderSettings();
@@ -1014,6 +1078,41 @@ export default function AccountScreen() {
             </AppCard>
           </View>
         ) : null}
+        {alarmAccessCopy ? (
+          <SettingsRow
+            isExpanded={activeSettingsPanel === 'alarms'}
+            hidesSubtitle
+            subtitle="Checkpoints that ring even on silent"
+            title="Alarms"
+            value={alarmAccessCopy.label}
+            onPress={() => setActiveSettingsPanel(activeSettingsPanel === 'alarms' ? null : 'alarms')}
+          />
+        ) : null}
+        {alarmAccessCopy && activeSettingsPanel === 'alarms' ? (
+          <View style={styles.settingsDetailSlot}>
+            <AppCard tone="transparent" variant="inline" style={styles.settingsDetailCard}>
+              <SettingsPanelHeader
+                action={<StatusPill label={alarmAccessCopy.label} tone={alarmAccessCopy.tone} />}
+                title="Alarms"
+                description={alarmAccessCopy.description}
+              />
+              {alarmAccess !== 'granted' ? (
+                <AppButton
+                  label={alarmAccess === 'denied' ? 'Open Settings' : 'Allow alarms'}
+                  onPress={handleRequestAlarmAccess}
+                  variant="secondary"
+                />
+              ) : null}
+            </AppCard>
+          </View>
+        ) : null}
+        {alarmAccessCopy ? (
+          <SettingsRow
+            subtitle={getAlarmTestSummary(alarmTestResult, formatTestDate) ?? "Try an alarm in 10 seconds"}
+            title="Test my alarm"
+            onPress={() => router.push('/test-alarm' as Href)}
+          />
+        ) : null}
         <SettingsRow
           isExpanded={activeSettingsPanel === 'camera'}
           hidesSubtitle
@@ -1249,9 +1348,11 @@ function SettingsPanelHeader({
 }) {
   const colors = getAppColors(useColorScheme());
 
+  const { width, fontScale } = useWindowDimensions();
+  const isStacked = width / fontScale < 355;
   return (
-    <View style={styles.settingsPanelHeader}>
-      <View style={styles.settingsPanelCopy}>
+    <View style={[styles.settingsPanelHeader, isStacked && styles.settingsPanelStacked]}>
+      <View style={[styles.settingsPanelCopy, isStacked && styles.settingsPanelCopyStacked]}>
         <Text style={[styles.settingsPanelTitle, { color: colors.text }]}>{title}</Text>
         <Text style={[styles.settingsPanelDescription, { color: colors.textSoft }]}>{description}</Text>
       </View>
@@ -1281,9 +1382,10 @@ function SettingsRow({
   value?: string;
 }) {
   const colors = getAppColors(useColorScheme());
-  const isStacked = useWindowDimensions().fontScale >= 1.4;
+  const { width, fontScale } = useWindowDimensions();
+  const isStacked = fontScale >= 1.4 || width / fontScale < 355;
   const valueText = value ? (
-    <Text style={[styles.settingsValue, isStacked && styles.settingsValueStacked, { color: colors.textSoft }]}>
+    <Text maxFontSizeMultiplier={2.4} style={[styles.settingsValue, isStacked && styles.settingsValueStacked, { color: colors.textSoft }]}>
       {value}
     </Text>
   ) : null;
@@ -1304,7 +1406,7 @@ function SettingsRow({
         disabled && styles.rowDisabled,
       ]}>
       <View style={styles.settingsCopy}>
-        <Text style={[styles.settingsTitle, { color: destructive ? colors.danger : colors.text }]}>{title}</Text>
+        <Text maxFontSizeMultiplier={2.4} style={[styles.settingsTitle, { color: destructive ? colors.danger : colors.text }]}>{title}</Text>
         {hidesSubtitle ? null : (
           <Text style={[styles.settingsSubtitle, { color: colors.textSoft }]}>{subtitle}</Text>
         )}
@@ -1533,6 +1635,13 @@ const styles = StyleSheet.create({
     flex: 1,
     gap: 2,
     minWidth: 0,
+  },
+  settingsPanelStacked: {
+    flexDirection: 'column',
+  },
+  settingsPanelCopyStacked: {
+    flex: 0,
+    alignSelf: 'stretch',
   },
   settingsPanelTitle: {
     ...TextPresets.label,

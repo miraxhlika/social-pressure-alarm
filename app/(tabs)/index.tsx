@@ -1,6 +1,6 @@
-import { getEnteredPlace } from '@/lib/checkpoint-templates';
+import { formatGracePeriodLabel, getEnteredPlace } from '@/lib/checkpoint-templates';
 import { Ionicons } from '@expo/vector-icons';
-import { useFocusEffect, useRouter } from 'expo-router';
+import { useFocusEffect, useLocalSearchParams, useRouter, type Href } from 'expo-router';
 import { ReactNode, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Pressable,
@@ -23,22 +23,26 @@ import Animated, {
   withTiming,
 } from 'react-native-reanimated';
 
+import { AlarmMark } from '@/components/alarm-mark';
+import { readReachWarning, ReachWarningRow } from '@/components/reach-warning';
 import { AppButton } from '@/components/ui/app-button';
 import { AppScreen } from '@/components/ui/app-screen';
 import { registerTodayDial, todayDialFrame } from '@/lib/today-dial';
 import { ClockText } from '@/components/ui/clock-text';
 import { DayDial, DayDialEvent, TimeGlyph } from '@/components/ui/day-dial';
 import { EmptyState } from '@/components/ui/empty-state';
-import { FlowListRow, FlowPanel, FlowTopBar } from '@/components/ui/flow-primitives';
+import { FlowPanel, FlowTopBar } from '@/components/ui/flow-primitives';
 import { LoadingBlock } from '@/components/ui/loading-block';
 import { Plot, PlotStatus } from '@/components/ui/plot';
 import { dockSpring, homeRevealTiming, pressInTiming, settleTiming } from '@/constants/motion';
 import { AppColors, Fonts, Gutter, Radius, Spacing, TabularType, TextPresets, getAppColors } from '@/constants/theme';
+import { useAlarmAttention } from '@/hooks/use-alarm-attention';
 import { useColorScheme } from '@/hooks/use-color-scheme';
 import { useReturnToApp } from '@/hooks/use-return-to-app';
 import { useSavedCheckpoint } from '@/hooks/use-saved-checkpoint';
 import { useSnoozedUntil } from '@/hooks/use-snoozed-until';
 import {
+  formatEmergencyStop,
   getFailureOccurrenceTimestamp,
   hasRetried,
   getSuccessOccurrenceTimestamp,
@@ -51,7 +55,10 @@ import {
   readLocalAlarmStore,
   spendGracePassForMissedCheckpoint,
 } from '@/lib/alarms';
+import { rememberAlarmSuggestion, turnIntoAlarm, wasAlarmSuggested } from '@/lib/alarm-suggestion';
 import { trackAnalyticsEvent } from '@/lib/analytics';
+import { getAlarmSuggestion, getRingingCheckpoints, hasRing } from '@/lib/attention-choice-plan';
+import { getMinGraceSeconds } from '@/lib/attention-plan';
 import { readOfferedComebacks, rememberComebackOffer } from '@/lib/comeback';
 import { ComebackMoment, getComebackMoment } from '@/lib/comeback-plan';
 import { getAlarmPhaseLabel, getPrimaryAlarm } from '@/lib/dashboard';
@@ -75,6 +82,7 @@ const AnimatedPressable = Animated.createAnimatedComponent(Pressable);
 
 type HomeState = {
   alarms: Alarm[];
+  canSuggestAlarm: boolean;
   comeback: ComebackMoment | null;
   currentStreak: number;
   lifetimeAlarmCreations: number;
@@ -448,7 +456,7 @@ function getTodayTimeline(
         ? 'Covered by a Grace Pass'
         : hasRetried(entry)
           ? 'Missed, then tried again'
-          : 'Missed',
+          : (formatEmergencyStop(entry) ?? 'Missed'),
     statusLabel: entry.gracedAt ? 'Forgiven' : 'Missed',
     isForgiven: Boolean(entry.gracedAt),
     isDoneLate: Boolean(entry.doneLateAt),
@@ -676,49 +684,82 @@ function WeekRecord({
   );
 }
 
-/** Offers the banked Grace Pass after a miss the user never saw happen. */
-function ComebackCard({
-  colors,
-  comeback,
-  isSpending,
+/** One thing to decide, above the dial. Today shows at most one of these at a time. */
+function OfferCard({
+  actionLabel,
+  body,
+  isBusy = false,
+  onAction,
   onDismiss,
-  onUse,
+  title,
 }: {
-  colors: AppColors;
-  comeback: ComebackMoment;
-  isSpending: boolean;
-  onDismiss: (comeback: ComebackMoment) => Promise<void>;
-  onUse: (comeback: ComebackMoment) => Promise<void>;
+  actionLabel: string;
+  body: string;
+  isBusy?: boolean;
+  onAction: () => void;
+  onDismiss: () => void;
+  title: string;
 }) {
+  const colors = getAppColors(useColorScheme());
+  const { fontScale, width } = useWindowDimensions();
+  const isLargeText = fontScale >= 1.3 || width / fontScale < 375;
+  const buttonStyle = isLargeText ? undefined : styles.offerAction;
+
   return (
     <HomeReveal>
-      <FlowPanel style={styles.comebackCard}>
-        <View style={styles.comebackCopy}>
-          <Text style={[styles.comebackTitle, { color: colors.text }]}>You missed {comeback.label}</Text>
-          <Text style={[styles.comebackBody, { color: colors.textSoft }]}>
-            Your Grace Pass can cover it and keep your streak of {comeback.preservedStreak}.
+      <FlowPanel style={styles.offerCard}>
+        <View style={styles.offerCopy}>
+          <Text accessibilityRole="header" style={[styles.offerTitle, { color: colors.text }]}>
+            {title}
           </Text>
+          <Text style={[styles.offerBody, { color: colors.textSoft }]}>{body}</Text>
         </View>
-        <View style={styles.comebackActions}>
+        <View style={[styles.offerActions, isLargeText && styles.offerActionsStacked]}>
+          <AppButton disabled={isBusy} label={actionLabel} onPress={onAction} size="compact" style={buttonStyle} />
           <AppButton
-            disabled={isSpending}
-            label={isSpending ? 'Using pass…' : 'Use Grace Pass'}
-            onPress={() => void onUse(comeback)}
-            size="compact"
-            style={styles.comebackAction}
-          />
-          <AppButton
-            disabled={isSpending}
+            disabled={isBusy}
             label="Not now"
-            onPress={() => void onDismiss(comeback)}
+            onPress={onDismiss}
             size="compact"
-            style={styles.comebackAction}
+            style={buttonStyle}
             variant="secondary"
           />
         </View>
       </FlowPanel>
     </HomeReveal>
   );
+}
+
+/** Offers the banked Grace Pass after a miss the user never saw happen. */
+function ComebackCard({
+  comeback,
+  isSpending,
+  onDismiss,
+  onUse,
+}: {
+  comeback: ComebackMoment;
+  isSpending: boolean;
+  onDismiss: (comeback: ComebackMoment) => Promise<void>;
+  onUse: (comeback: ComebackMoment) => Promise<void>;
+}) {
+  return (
+    <OfferCard
+      actionLabel={isSpending ? 'Using pass…' : 'Use Grace Pass'}
+      body={`Your Grace Pass can cover it and keep your streak of ${comeback.preservedStreak}.`}
+      isBusy={isSpending}
+      onAction={() => void onUse(comeback)}
+      onDismiss={() => void onDismiss(comeback)}
+      title={`You missed ${comeback.label}`}
+    />
+  );
+}
+
+function getAlarmSuggestionBody(alarm: Alarm) {
+  const minimum = getMinGraceSeconds('alarm');
+  const longerWindow =
+    alarm.gracePeriodSeconds < minimum ? ` You’ll have ${formatGracePeriodLabel(minimum)} to check in.` : '';
+
+  return `It’s a reminder now. An alarm can ring even when your phone is silent.${longerWindow}`;
 }
 
 export default function TodayScreen() {
@@ -736,6 +777,7 @@ export default function TodayScreen() {
   const [isSpendingGracePass, setIsSpendingGracePass] = useState(false);
   const [state, setState] = useState<HomeState>({
     alarms: [],
+    canSuggestAlarm: false,
     comeback: null,
     currentStreak: 0,
     lifetimeAlarmCreations: 0,
@@ -745,6 +787,14 @@ export default function TodayScreen() {
     notificationsEnabled: true,
   });
   const savedCheckpoint = useSavedCheckpoint(state.alarms);
+  const { access: alarmAccess, getShown, request: requestAlarmAccess } = useAlarmAttention();
+  const { offerAlarmTest } = useLocalSearchParams<{ offerAlarmTest?: string }>();
+  const [hasNewAlarm, setHasNewAlarm] = useState(false);
+  // From saving one in the form, or from switching one here.
+  const isAlarmTestOffered = hasNewAlarm || offerAlarmTest === '1';
+  const [isSwitchingToAlarm, setIsSwitchingToAlarm] = useState(false);
+  // Kept apart from what is loaded, so a load that was already running can't bring it back.
+  const [isSuggestionAnswered, setIsSuggestionAnswered] = useState(false);
   const snoozedUntil = useSnoozedUntil(state.alarms);
 
   useEffect(() => {
@@ -763,16 +813,18 @@ export default function TodayScreen() {
     }
 
     const showStore = async (loadStore: Promise<AlarmStore>) => {
-      const [store, notificationPermissionState, offeredComebacks] = await Promise.all([
+      const [store, notificationPermissionState, offeredComebacks, wasSuggested] = await Promise.all([
         loadStore,
         getNotificationPermissionState(),
         readOfferedComebacks(),
+        wasAlarmSuggested(),
       ]);
 
       if (loadHomeRequestRef.current === requestId) {
         setLoadError('');
         setState({
           alarms: store.alarms,
+          canSuggestAlarm: !wasSuggested,
           comeback: getComebackMoment(store, offeredComebacks),
           currentStreak: store.currentStreak,
           lifetimeAlarmCreations: store.lifetimeAlarmCreations,
@@ -858,6 +910,68 @@ export default function TodayScreen() {
       });
     } finally {
       setIsSpendingGracePass(false);
+      await loadHome();
+    }
+  };
+
+  const closeAlarmTestOffer = () => {
+    setHasNewAlarm(false);
+    router.setParams({ offerAlarmTest: undefined });
+  };
+
+  const handleDismissAlarmSuggestion = async () => {
+    setIsSuggestionAnswered(true);
+    await rememberAlarmSuggestion().catch(() => null);
+  };
+
+  const handleSwitchToAlarm = async (alarm: Alarm) => {
+    if (isSwitchingToAlarm) {
+      return;
+    }
+
+    setIsSwitchingToAlarm(true);
+
+    try {
+      const nextAccess = alarmAccess === 'granted' ? alarmAccess : await requestAlarmAccess();
+
+      if (nextAccess === 'granted') {
+        const { changedAlarm, crowdingReason } = await turnIntoAlarm(alarm.id, nextAccess);
+
+        if (crowdingReason) {
+          void alert({
+            title: 'It’s still a reminder',
+            description: crowdingReason,
+            icon: 'notifications-outline',
+          });
+        } else if (hasRing(changedAlarm)) {
+          haptics.success();
+          setHasNewAlarm(true);
+        } else {
+          void alert({
+            title: 'It’s a reminder for now',
+            description: 'The alarm couldn’t be set, so this still comes as a normal notification.',
+            icon: 'notifications-outline',
+            tone: 'warning',
+          });
+        }
+      } else {
+        void alert({
+          title: 'It’s still a reminder',
+          description: `Alarms weren’t allowed, so nothing changed. You can allow them in Settings, then edit “${alarm.label}”.`,
+          icon: 'notifications-outline',
+        });
+      }
+
+      await handleDismissAlarmSuggestion();
+    } catch (error) {
+      haptics.error();
+      void alert({
+        title: 'Couldn’t make it an alarm',
+        description: error instanceof Error ? error.message : 'Nothing changed. Try again.',
+        tone: 'warning',
+      });
+    } finally {
+      setIsSwitchingToAlarm(false);
       await loadHome();
     }
   };
@@ -1054,6 +1168,13 @@ export default function TodayScreen() {
           title: primaryAlarm?.label ?? '',
           titleColor: colors.text,
         };
+  const reachWarning = readReachWarning(state.alarms, state.notificationsEnabled, getShown, nowTick);
+  const suggestedAlarm =
+    state.canSuggestAlarm && !isSuggestionAnswered && !reachWarning
+      ? getAlarmSuggestion(state.alarms, alarmAccess, getRingingCheckpoints(state.alarms, alarmAccess, nowDate), nowTick)
+      : null;
+  const isRealAlarm = (alarm: Alarm | null | undefined) => Boolean(alarm && getShown(alarm) === 'alarm');
+  const isCentreAlarm = isRealAlarm(selectedItem ? selectedAlarm : primaryAlarm);
   const hasRecord = state.currentStreak > 0 || Boolean(state.progressSummary?.weeklyStats.attempts);
 
   return (
@@ -1068,13 +1189,8 @@ export default function TodayScreen() {
         title={nowDate.toLocaleDateString([], { weekday: 'long' })}
       />
 
-      {!isLoading && !loadError && state.alarms.length > 0 && !state.notificationsEnabled ? (
-        <FlowListRow
-          description="Checkpoints can’t remind you until notifications are on."
-          leading={<Ionicons color={colors.danger} name="notifications-off-outline" size={22} />}
-          onPress={() => router.push('/account')}
-          title="Reminders are off"
-        />
+      {!isLoading && !loadError && reachWarning ? (
+        <ReachWarningRow onAllowed={() => void loadHome({ isReturn: true })} warning={reachWarning} />
       ) : null}
 
       {isLoading ? (
@@ -1122,11 +1238,32 @@ export default function TodayScreen() {
         <>
           {state.comeback ? (
             <ComebackCard
-              colors={colors}
               comeback={state.comeback}
               isSpending={isSpendingGracePass}
               onDismiss={handleDismissComeback}
               onUse={handleUseGracePass}
+            />
+          ) : isAlarmTestOffered ? (
+            <OfferCard
+              actionLabel="Test my alarm"
+              body="Hear how it rings before you rely on it."
+              key="test"
+              onAction={() => {
+                closeAlarmTestOffer();
+                router.push('/test-alarm' as Href);
+              }}
+              onDismiss={closeAlarmTestOffer}
+              title="Your alarm is set"
+            />
+          ) : suggestedAlarm ? (
+            <OfferCard
+              actionLabel={isSwitchingToAlarm ? 'Changing…' : 'Make it an alarm'}
+              body={getAlarmSuggestionBody(suggestedAlarm)}
+              isBusy={isSwitchingToAlarm}
+              key="suggestion"
+              onAction={() => void handleSwitchToAlarm(suggestedAlarm)}
+              onDismiss={() => void handleDismissAlarmSuggestion()}
+              title={`Should “${suggestedAlarm.label}” ring?`}
             />
           ) : null}
 
@@ -1138,7 +1275,7 @@ export default function TodayScreen() {
                 events={dayDialEvents}
                 isLive={hero.mood === 'live'}
                 accessibilityHint={canCheckIn ? 'Opens the check-in' : 'Opens the checkpoint'}
-                accessibilityLabel={`${centre.title}. ${centre.time}. ${centre.line}`}
+                accessibilityLabel={[centre.title, centre.time, centre.line, isCentreAlarm ? 'Alarm' : null].filter(Boolean).join('. ')}
                 now={nowDate}
                 onMarkPress={handleMarkPress}
                 onPress={selectedItem ? () => handleOpenItem(selectedItem) : handleHeroPrimaryPress}
@@ -1175,6 +1312,12 @@ export default function TodayScreen() {
               {hero.detail && !isDayDone ? (
                 // Keeps its line when the picked mark has nothing left to do, so the list below holds still.
                 <Text style={[styles.heroBody, { color: colors.textSoft }]}>
+                  {isCentreAlarm ? (
+                    <>
+                      <AlarmMark color={colors.textSoft} />
+                      {'\u00A0 '}
+                    </>
+                  ) : null}
                   {(selectedItem ? selectedTask : hero.detail) || ' '}
                 </Text>
               ) : null}
@@ -1197,7 +1340,15 @@ export default function TodayScreen() {
             <View style={styles.timelineList}>
               {todayTimeline.length > 0 ? (
                 todayTimeline.map((item) => (
-                  <TimelineRow item={item} key={item.id} onPress={() => handleOpenItem(item)} />
+                  <TimelineRow
+                    isAlarm={
+                      item.id.startsWith('scheduled-') &&
+                      isRealAlarm(state.alarms.find((alarm) => alarm.id === item.alarmId))
+                    }
+                    item={item}
+                    key={item.id}
+                    onPress={() => handleOpenItem(item)}
+                  />
                 ))
               ) : (
                 <Text style={[styles.emptyCopy, { borderTopColor: colors.line, color: colors.textSoft }]}>
@@ -1216,6 +1367,7 @@ export default function TodayScreen() {
                 {upcomingAlarms.map((alarm) => (
                   <UpcomingCheckpointCard
                     alarm={alarm}
+                    isAlarm={isRealAlarm(alarm)}
                     key={alarm.id}
                     onPress={() => {
                       haptics.selection();
@@ -1245,7 +1397,15 @@ export default function TodayScreen() {
   );
 }
 
-function UpcomingCheckpointCard({ alarm, onPress }: { alarm: Alarm; onPress: () => void }) {
+function UpcomingCheckpointCard({
+  alarm,
+  isAlarm,
+  onPress,
+}: {
+  alarm: Alarm;
+  isAlarm: boolean;
+  onPress: () => void;
+}) {
   const colors = getAppColors(useColorScheme());
   const scheduled = alarm.scheduledFor ? new Date(alarm.scheduledFor) : null;
   const dateLabel = scheduled
@@ -1258,19 +1418,22 @@ function UpcomingCheckpointCard({ alarm, onPress }: { alarm: Alarm; onPress: () 
   return (
     <View style={[styles.rowShell, { borderTopColor: colors.line }]}>
       <SpringPressable
-        accessibilityLabel={`${alarm.label}. ${dateLabel} at ${formatAlarmRuntimeTime(alarm)}`}
+        accessibilityLabel={`${alarm.label}. ${dateLabel} at ${formatAlarmRuntimeTime(alarm)}${isAlarm ? '. Alarm' : ''}`}
         onPress={onPress}
-        style={styles.row}>
-        <TimeGlyph minutes={alarm.hour * 60 + alarm.minute} />
-        <View style={styles.rowCopy}>
-          <Text numberOfLines={isLargeText ? 2 : 1} style={[styles.rowTitle, { color: colors.text }]}>
+        style={[styles.row, isLargeText && styles.rowStacked]}>
+        {!isLargeText ? <TimeGlyph minutes={alarm.hour * 60 + alarm.minute} /> : null}
+        <View style={[styles.rowCopy, isLargeText && styles.rowCopyStacked]}>
+          <Text numberOfLines={isLargeText ? undefined : 1} style={[styles.rowTitle, { color: colors.text }]}>
             {alarm.label}
           </Text>
           <Text style={[styles.rowDetail, { color: colors.textSoft }]}>{dateLabel}</Text>
         </View>
-        <ClockText color={colors.text} maxFontSizeMultiplier={1.4} size={24}>
-          {formatAlarmRuntimeTime(alarm)}
-        </ClockText>
+        <View style={styles.rowTime}>
+          {isAlarm ? <AlarmMark color={colors.muted} /> : null}
+          <ClockText color={colors.text} maxFontSizeMultiplier={1.4} size={24}>
+            {formatAlarmRuntimeTime(alarm)}
+          </ClockText>
+        </View>
       </SpringPressable>
     </View>
   );
@@ -1299,7 +1462,7 @@ function getTimelineColor(item: TimelineItem, colors: AppColors) {
   return item.tone === 'warning' ? colors.warning : colors.textSoft;
 }
 
-function TimelineRow({ item, onPress }: { item: TimelineItem; onPress: () => void }) {
+function TimelineRow({ isAlarm, item, onPress }: { isAlarm: boolean; item: TimelineItem; onPress: () => void }) {
   const colors = getAppColors(useColorScheme());
   const showRecover = canRecover(item);
   const isPast = item.tone === 'success' || item.tone === 'danger';
@@ -1312,19 +1475,21 @@ function TimelineRow({ item, onPress }: { item: TimelineItem; onPress: () => voi
         accessibilityLabel={
           item.isDoneLate
             ? `${item.title}. Missed at ${item.timeLabel}. ${item.detail}`
-            : `${item.title}. ${item.detail}. ${item.timeLabel}`
+            : `${item.title}. ${item.detail}. ${item.timeLabel}${isAlarm ? '. Alarm' : ''}`
         }
         onPress={onPress}
-        style={styles.row}>
-        <View style={styles.rowPlot}>
-          <Plot size={20} status={TIMELINE_PLOT[item.tone]} />
-        </View>
-        <View style={styles.rowCopy}>
-          <Text numberOfLines={isLargeText ? 2 : 1} style={[styles.rowTitle, { color: colors.text }]}>
+        style={[styles.row, isLargeText && styles.rowStacked]}>
+        {!isLargeText ? (
+          <View style={styles.rowPlot}>
+            <Plot size={20} status={TIMELINE_PLOT[item.tone]} />
+          </View>
+        ) : null}
+        <View style={[styles.rowCopy, isLargeText && styles.rowCopyStacked]}>
+          <Text numberOfLines={isLargeText ? undefined : 1} style={[styles.rowTitle, { color: colors.text }]}>
             {item.title}
           </Text>
           <Text
-            numberOfLines={isLargeText || item.isDoneLate ? 2 : 1}
+            numberOfLines={isLargeText ? undefined : item.isDoneLate ? 2 : 1}
             style={[styles.rowDetail, { color: item.isForgiven ? colors.textSoft : getTimelineColor(item, colors) }]}>
             {item.detail}
             {showRecover && !isLargeText ? (
@@ -1335,9 +1500,12 @@ function TimelineRow({ item, onPress }: { item: TimelineItem; onPress: () => voi
             <Text style={[styles.rowDetail, styles.rowAction, { color: colors.accent }]}>Recover</Text>
           ) : null}
         </View>
-        <ClockText color={isPast ? colors.textSoft : colors.text} maxFontSizeMultiplier={1.4} size={24}>
-          {item.timeLabel}
-        </ClockText>
+        <View style={styles.rowTime}>
+          {isAlarm ? <AlarmMark color={colors.muted} /> : null}
+          <ClockText color={isPast ? colors.textSoft : colors.text} maxFontSizeMultiplier={1.4} size={24}>
+            {item.timeLabel}
+          </ClockText>
+        </View>
       </SpringPressable>
     </View>
   );
@@ -1405,29 +1573,32 @@ const styles = StyleSheet.create({
   pressed: {
     opacity: 0.6,
   },
-  comebackCard: {
+  offerCard: {
     borderRadius: Radius.lg,
     gap: Spacing.lg,
     padding: Spacing.lg,
   },
-  comebackCopy: {
+  offerCopy: {
     gap: 4,
   },
-  comebackTitle: {
+  offerTitle: {
     ...TextPresets.label,
     fontSize: 17,
     lineHeight: 22,
   },
-  comebackBody: {
+  offerBody: {
     ...TextPresets.body,
     fontSize: 15,
     lineHeight: 21,
   },
-  comebackActions: {
+  offerActions: {
     flexDirection: 'row',
     gap: Spacing.sm,
   },
-  comebackAction: {
+  offerActionsStacked: {
+    flexDirection: 'column',
+  },
+  offerAction: {
     flex: 1,
   },
   todaySection: {
@@ -1457,6 +1628,15 @@ const styles = StyleSheet.create({
     minWidth: 0,
     paddingVertical: Spacing.md,
   },
+  rowStacked: {
+    flexDirection: 'column',
+    alignItems: 'flex-start',
+    gap: Spacing.sm,
+  },
+  rowCopyStacked: {
+    alignSelf: 'stretch',
+    flex: 0,
+  },
   rowPlot: {
     alignItems: 'center',
     width: 14,
@@ -1465,6 +1645,11 @@ const styles = StyleSheet.create({
     flex: 1,
     gap: 1,
     minWidth: 0,
+  },
+  rowTime: {
+    alignItems: 'center',
+    flexDirection: 'row',
+    gap: Spacing.sm - 2,
   },
   rowTitle: {
     fontFamily: Fonts.sans,

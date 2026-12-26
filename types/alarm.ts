@@ -10,7 +10,10 @@ export type CompletionMethod = 'confirm' | 'scan';
 export type RepeatSchedule = 'once' | 'daily' | 'weekdays' | 'custom';
 /** Day of week as returned by `Date#getDay()`: 0 = Sunday … 6 = Saturday. */
 export type RepeatWeekday = 0 | 1 | 2 | 3 | 4 | 5 | 6;
-export type AlarmNotificationKind = 'primary' | 'urgency' | 'readiness';
+/** `alarm` rings through silent mode until the check-in. `reminder` is a normal notification. */
+export type CheckpointAttention = 'alarm' | 'reminder';
+/** `ring` is a real iOS alarm. The others are notifications. */
+export type AlarmNotificationKind = 'primary' | 'urgency' | 'readiness' | 'ring';
 export type AlarmProofCodeType = 'qr' | 'barcode';
 export const NOTIFICATION_SOUND_IDS = ['default', 'terracotta-chime', 'sunrise-pulse', 'crisp-beacon'] as const;
 /** `default` is the device notification sound; the others are bundled tones. */
@@ -83,6 +86,8 @@ export type FailureHistoryEntry = {
   doneLateAt?: string;
   /** When `doneLateAt` was last set or removed. The newest change wins across phones. */
   lateLoggedAt?: string;
+  /** When the person ended the alarm without checking in. Kept on this phone only. */
+  emergencyStoppedAt?: string;
 };
 
 export type SuccessHistoryEntry = {
@@ -127,6 +132,8 @@ export type AlarmDefinition = {
   checklistItems?: ChecklistItem[];
   /** Per-checkpoint tone. Unset means the global Soundscape preference. */
   soundId?: NotificationSoundId;
+  /** What the person chose. Unset means `reminder`, as for every checkpoint made before the choice existed. */
+  attention?: CheckpointAttention;
   repeatSchedule: RepeatSchedule;
   /** Chosen days when `repeatSchedule` is `custom`; ignored otherwise. */
   repeatDays?: RepeatWeekday[];
@@ -145,6 +152,8 @@ export type AlarmNotificationRegistration = {
   identifier: string;
   kind: AlarmNotificationKind;
   triggerSignature: string;
+  /** On the first ring only. Later runs that need a dated reminder instead of an alarm. */
+  fallbackDates?: string[];
   weekday?: number;
 };
 

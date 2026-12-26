@@ -37,6 +37,7 @@ import {
   ProofReticleState,
   ProofScannerReticle,
 } from '@/components/proof-code-camera';
+import { EmergencyStop, EmergencyStopSaveResult } from '@/components/emergency-stop';
 import { AppButton } from '@/components/ui/app-button';
 import { AppCard } from '@/components/ui/app-card';
 import { GlassMaterial, GlassSurface } from '@/components/ui/glass-surface';
@@ -63,6 +64,7 @@ import {
   withAlpha,
 } from '@/constants/theme';
 import { useColorScheme } from '@/hooks/use-color-scheme';
+import { endRingsForRun, getAttentionOnThisPhone, getNextRingInRun, silenceRings } from '@/lib/alarm-engine';
 import {
   createNextAlarmDateForSchedule,
   formatAlarmRuntimeTime,
@@ -71,14 +73,17 @@ import {
   getAlarmPhase,
   hydrateAlarmRuntimeForCurrentUser,
   readAlarmStore,
+  readLocalAlarmStore,
   resolveAlarm,
   updateAlarm,
 } from '@/lib/alarms';
 import { getRepeatRule } from '@/lib/alarm-schedule';
 import { trackAnalyticsEvent } from '@/lib/analytics';
+import { cancelSystemAlarm, listSystemAlarms, silenceSystemAlarm } from '@/lib/checkpoint-alarm';
 import { getCheckpointLiveCopy, getCheckpointTemplate } from '@/lib/checkpoint-templates';
 import { readCheckedItemIds, saveCheckedItemIds } from '@/lib/checklist-progress';
 import { canCheckInEarly, getEarlyCheckInLead } from '@/lib/early-check-in';
+import { pickRingsToStop } from '@/lib/emergency-stop-plan';
 import { haptics } from '@/lib/haptics';
 import { endCheckpointActivity, startOrUpdateCheckpointActivity } from '@/lib/live-activity';
 import {
@@ -91,9 +96,11 @@ import {
 import { markRingingVisible } from '@/lib/ringing-presence';
 import { PROOF_CODE_BARCODE_TYPES, SCANNER_DISTANCE_HINT } from '@/lib/scanner-camera';
 import { clearAlarmSnooze, getAvailableSnoozeMinutes, recordAlarmSnooze } from '@/lib/snooze';
+import { waitAtMost } from '@/lib/social/connection-plan';
+import { isOutcomeShared } from '@/lib/social/settings';
 import { useAppDialog } from '@/providers/app-dialog-provider';
 import { useMaterialPreferences } from '@/providers/material-preferences';
-import { Alarm, ChecklistItem } from '@/types/alarm';
+import { Alarm, ChecklistItem, FailureHistoryEntry } from '@/types/alarm';
 
 type CountdownTone = 'primary' | 'warning' | 'danger';
 
@@ -105,11 +112,88 @@ const HEADER_MAX_FONT_SCALE = 1.3;
 const ACTION_MAX_FONT_SCALE = 1.5;
 const LOCK_ON_TRANSITION_MS = 360;
 const LOCK_ON_REDUCED_TRANSITION_MS = 120;
+/** Ending the rings is work on this phone only, so past this something is wrong. */
+const END_RINGS_WAIT_MS = 1500;
+const END_RINGS_RECHECK_MS = 300;
+const LOCAL_READ_WAIT_MS = 1000;
+const NEXT_RING_READ_INTERVAL_MS = 5000;
+const HOLD_HINT_MS = 4000;
+/** About how wide the longest ring line is at the normal text size. */
+const RING_LINE_WIDTH = 300;
 
 function waitMs(durationMs: number) {
   return new Promise<void>((resolve) => {
     setTimeout(resolve, durationMs);
   });
+}
+
+/** What is known about this checkpoint's real alarms on this phone. */
+type RunRings = {
+  isAlarm: boolean;
+  /** Also true for rings left from before the choice or the access changed. */
+  canStop: boolean;
+  nextRingAtMs: number | null;
+};
+
+const NO_RINGS: RunRings = { isAlarm: false, canStop: false, nextRingAtMs: null };
+
+function hasRingsToStop(alarmId: string, run: Alarm | null) {
+  try {
+    const { cancelIds, silenceIds } = pickRingsToStop(listSystemAlarms(), alarmId, run, Date.now());
+    return cancelIds.length + silenceIds.length > 0;
+  } catch {
+    return false;
+  }
+}
+
+function readRunRings(alarm: Alarm): RunRings {
+  const isAlarm = getAttentionOnThisPhone(alarm) === 'alarm';
+  return {
+    isAlarm,
+    canStop: isAlarm || hasRingsToStop(alarm.id, alarm),
+    nextRingAtMs: isAlarm ? getNextRingInRun(alarm) : null,
+  };
+}
+
+/** Ends the rings of this run, and only this run. False when iOS still holds one afterwards. */
+async function endRings(alarmId: string, run: Alarm | null) {
+  if (run) {
+    await waitAtMost(endRingsForRun(run), END_RINGS_WAIT_MS).catch(() => null);
+  }
+
+  // Looks again at what iOS holds, because "the alarm is off" has to be true.
+  try {
+    const { cancelIds, silenceIds } = pickRingsToStop(listSystemAlarms(), alarmId, run, Date.now());
+    let hasFailed = false;
+    const attempt = (stop: (id: string) => void) => (id: string) => {
+      try {
+        stop(id);
+      } catch {
+        // Also thrown for one that is already gone.
+        hasFailed = true;
+      }
+    };
+    cancelIds.forEach(attempt(cancelSystemAlarm));
+    silenceIds.forEach(attempt(silenceSystemAlarm));
+
+    if (!hasFailed) {
+      return true;
+    }
+
+    await waitMs(END_RINGS_RECHECK_MS);
+    const left = pickRingsToStop(listSystemAlarms(), alarmId, run, Date.now());
+    return left.cancelIds.length + left.silenceIds.length === 0;
+  } catch {
+    return false;
+  }
+}
+
+/** Compares by moment, because an account writes the same time differently. */
+function isMissOfRun(entry: FailureHistoryEntry, run: Alarm) {
+  return (
+    entry.alarmId === run.id &&
+    new Date(entry.scheduledFor ?? '').getTime() === new Date(run.scheduledFor ?? '').getTime()
+  );
 }
 
 async function scheduleNextRecurringAlarm(alarm: Alarm) {
@@ -131,6 +215,10 @@ async function scheduleNextRecurringAlarm(alarm: Alarm) {
   const nextScheduled = await scheduleAlarmNotificationAsync(alarm, {
     scheduledFor: nextDate.toISOString(),
   });
+
+  if (nextScheduled.isNothingSet) {
+    throw new Error('iOS didn’t set the alarm, and notifications are off. Open the checkpoint and save it again.');
+  }
 
   try {
     await updateAlarm({
@@ -595,16 +683,21 @@ export default function RingingScreen() {
   const router = useRouter();
   const { alert } = useAppDialog();
   const params = useLocalSearchParams<{ alarmId?: string; autoOpenScanner?: string; dial?: string }>();
+  const openedAlarmId = params.alarmId;
   const colorScheme = useColorScheme();
   const colors = getAppColors(colorScheme);
   const { reduceMotion } = useMaterialPreferences();
   const isDark = colorScheme === 'dark';
-  const { height: windowHeight, width: windowWidth } = useWindowDimensions();
+  const { fontScale, height: windowHeight, width: windowWidth } = useWindowDimensions();
   const urgentBackground = colors.canvas;
   const urgentText = colors.text;
   const urgentTextSoft = colors.textSoft;
 
   const [alarm, setAlarm] = useState<Alarm | null>(null);
+  /** This phone's own copy, for stopping the alarm while the rest still loads. */
+  const [localAlarm, setLocalAlarm] = useState<Alarm | null>(null);
+  const [rings, setRings] = useState<RunRings>(NO_RINGS);
+  const [isStopOpen, setIsStopOpen] = useState(false);
   const [isLoadingAlarm, setIsLoadingAlarm] = useState(true);
   const [remainingSeconds, setRemainingSeconds] = useState<number | null>(null);
   /** Set while the run has not opened yet and is being checked in early. */
@@ -632,6 +725,8 @@ export default function RingingScreen() {
   const criticalHapticFiredRef = useRef(false);
   const hasAutoOpenedScannerRef = useRef(false);
   const restoredItemIdsRef = useRef<string[]>([]);
+  /** The run whose alarm was ended without a check-in, so its miss says so even if saving it takes two tries. */
+  const emergencyStopRef = useRef<{ alarmId: string; scheduledFor?: string; at: string } | null>(null);
   // Read by the tap handler, so quick taps build on each other before the screen redraws.
   const checkedItemIdsRef = useRef<Set<string>>(new Set());
 
@@ -658,6 +753,22 @@ export default function RingingScreen() {
   useEffect(() => {
     let mounted = true;
     setIsLoadingAlarm(true);
+    setLocalAlarm(null);
+    setRings(NO_RINGS);
+    let isLoaded = false;
+    // The full load below can wait for the network. Stopping the alarm must not.
+    const loadLocalAlarm = async (alarmId: string) => {
+      const store = await waitAtMost(readLocalAlarmStore(), LOCAL_READ_WAIT_MS).catch(() => null);
+      if (!mounted || isLoaded) return;
+      const local = store?.alarms.find((candidate) => candidate.id === alarmId);
+      if (!local) {
+        setRings({ ...NO_RINGS, canStop: hasRingsToStop(alarmId, null) });
+      } else if (getAlarmPhase(local) === 'ringing') {
+        setLocalAlarm(local);
+        setRings(readRunRings(local));
+      }
+    };
+    if (params.alarmId) void loadLocalAlarm(params.alarmId);
     const loadAlarm = async () => {
       if (!params.alarmId) return null;
       await hydrateAlarmRuntimeForCurrentUser().catch(() => null);
@@ -669,7 +780,8 @@ export default function RingingScreen() {
     };
     void loadAlarm()
       .then((result) => {
-        if (!mounted) return;
+        // Stopped while this was loading: that run is being saved as missed.
+        if (!mounted || (hasResolvedRef.current && emergencyStopRef.current?.alarmId === params.alarmId)) return;
         // A stale or hand-typed link can land here before the run starts. Confirming then would
         // record a clear for a check-in that has not opened, so show the checkpoint instead.
         if (result && isNotYetDue(result)) {
@@ -677,6 +789,11 @@ export default function RingingScreen() {
           return;
         }
         setAlarm(result);
+        // Together with the checkpoint, so the buttons are in place from the first frame.
+        if (result) {
+          isLoaded = true;
+          setRings(readRunRings(result));
+        }
       })
       .catch(() => {
         if (mounted) setAlarm(null);
@@ -745,6 +862,20 @@ export default function RingingScreen() {
   }, [alarm]);
 
   useFocusEffect(useCallback(() => (alarm ? markRingingVisible(alarm) : undefined), [alarm]));
+
+  // Nobody should have to find a code with a siren in their hand. It needs only the id, so it does not
+  // wait for the checkpoint to load. Later rings still come.
+  useFocusEffect(
+    useCallback(() => {
+      if (!openedAlarmId) return;
+      const silence = () => void silenceRings(openedAlarmId).catch(() => null);
+      const subscription = AppState.addEventListener('change', (state) => {
+        if (state === 'active') silence();
+      });
+      silence();
+      return () => subscription.remove();
+    }, [openedAlarmId])
+  );
 
   // Mirror the live grace countdown onto the Lock Screen / Dynamic Island.
   useEffect(() => {
@@ -818,14 +949,37 @@ export default function RingingScreen() {
       setOpensInSeconds(lead === null ? null : Math.ceil(lead / 1000));
     };
 
+    let known: RunRings | null = null;
+    let readAt = 0;
+    const updateRings = (force = false) => {
+      const now = Date.now();
+      const hasRung = known?.nextRingAtMs != null && now >= known.nextRingAtMs;
+      if (known && !force && !hasRung && now - readAt < NEXT_RING_READ_INTERVAL_MS) return;
+      const next = readRunRings(alarm);
+      known = next;
+      readAt = now;
+      setRings((current) =>
+        current.isAlarm === next.isAlarm &&
+        current.canStop === next.canStop &&
+        current.nextRingAtMs === next.nextRingAtMs
+          ? current
+          : next
+      );
+    };
+
     const subscription = AppState.addEventListener('change', (state) => {
       if (state === 'active') {
         updateRemainingSeconds();
+        updateRings(true);
       }
     });
     updateRemainingSeconds();
+    updateRings();
 
-    const interval = setInterval(updateRemainingSeconds, 1000);
+    const interval = setInterval(() => {
+      updateRemainingSeconds();
+      updateRings();
+    }, 1000);
     return () => {
       clearInterval(interval);
       subscription.remove();
@@ -884,6 +1038,8 @@ export default function RingingScreen() {
       let accepted = false;
 
       try {
+        // First, so nothing below can leave the alarm ringing at someone who has checked in.
+        if (rings.canStop) await endRings(alarm.id, alarm);
         if (alarm.repeatSchedule === 'once') {
           await cancelAlarmNotificationsForAlarmAsync(alarm.id, alarm.notificationIds);
         }
@@ -948,8 +1104,8 @@ export default function RingingScreen() {
               await alert({
                 description:
                   error instanceof Error
-                    ? `This clear was saved, but the next reminder was not scheduled. ${error.message}`
-                    : 'This clear was saved, but the next reminder could not be scheduled.',
+                    ? `This clear was saved, but the next ${rings.isAlarm ? 'alarm' : 'reminder'} was not scheduled. ${error.message}`
+                    : `This clear was saved, but the next ${rings.isAlarm ? 'alarm' : 'reminder'} could not be scheduled.`,
                 icon: 'notifications-off-outline',
                 title: 'Next checkpoint paused',
                 tone: 'warning',
@@ -1007,7 +1163,7 @@ export default function RingingScreen() {
         setIsSubmitting(false);
       }
     },
-    [alarm, alert, checklistItems.length, isChecklistComplete, isSubmitting, router]
+    [alarm, alert, checklistItems.length, isChecklistComplete, isSubmitting, rings.canStop, rings.isAlarm, router]
   );
 
   const handleConfirmLockIn = useCallback(() => {
@@ -1019,6 +1175,16 @@ export default function RingingScreen() {
     setShowHoldHint(true);
   }, []);
 
+  // On an alarm the hint stands in for when it rings next, so it makes way again.
+  useEffect(() => {
+    if (!showHoldHint || !rings.isAlarm) {
+      return;
+    }
+
+    const timer = setTimeout(() => setShowHoldHint(false), HOLD_HINT_MS);
+    return () => clearTimeout(timer);
+  }, [rings.isAlarm, showHoldHint]);
+
   const handleHoldingChange = useCallback((holding: boolean) => {
     setIsHolding(holding);
     if (holding) {
@@ -1028,7 +1194,8 @@ export default function RingingScreen() {
 
   const isEarly = opensInSeconds !== null;
   // Before the run opens there is nothing to put off: its own reminder is still to come.
-  const snoozeMinutes = isEarly ? 0 : getAvailableSnoozeMinutes(remainingSeconds);
+  // An alarm rings again by itself, so it has nothing to put off either.
+  const snoozeMinutes = isEarly || rings.isAlarm ? 0 : getAvailableSnoozeMinutes(remainingSeconds);
 
   const snoozeLabel = snoozeMinutes > 0 && deadline && remainingSeconds
     ? `Remind me at ${formatClockTime(Date.now() + snoozeMinutes * 60000)}, with ${formatMinutesLeft(remainingSeconds - snoozeMinutes * 60)} left`
@@ -1063,6 +1230,82 @@ export default function RingingScreen() {
     }
   }, [alarm, alert, deadline, isSubmitting, router, snoozeMinutes]);
 
+  /** Records the miss and leaves the screen. Throws only while the miss is not saved yet. */
+  const saveMiss = useCallback(
+    async (run: Alarm, missedAt = new Date().toISOString()) => {
+      const stop = emergencyStopRef.current;
+      const emergencyStoppedAt =
+        stop?.alarmId === run.id && stop.scheduledFor === run.scheduledFor ? stop.at : undefined;
+      let isSaved = false;
+
+      try {
+        if (run.repeatSchedule === 'once') {
+          await cancelAlarmNotificationsForAlarmAsync(run.id, run.notificationIds).catch((error: unknown) => {
+            // The alarm is off by now, so a leftover reminder is no reason to lose the record.
+            if (!emergencyStoppedAt) throw error;
+          });
+        }
+        await cancelCheckpointSnoozeAsync(run.id).catch(() => null);
+        await clearAlarmSnooze(run.id).catch(() => null);
+        const resolvedAlarm = await resolveAlarm(run.id, 'missed', {
+          scheduledFor: run.scheduledFor,
+          capturedAt: missedAt,
+          ...(emergencyStoppedAt ? { emergencyStoppedAt } : {}),
+        });
+        // Nothing came back when the run had already been settled somewhere else.
+        isSaved = resolvedAlarm !== null || !emergencyStoppedAt;
+        void endCheckpointActivity(run.id);
+        const store = await readAlarmStore();
+        if (!isSaved && !store.failureHistory.some((entry) => isMissOfRun(entry, run))) {
+          throw new Error('The miss could not be recorded.');
+        }
+        isSaved = true;
+        if (!run.isPracticeRun) await trackAnalyticsEvent('checkpoint_missed', {
+          useCaseType: run.useCaseType,
+          repeatSchedule: run.repeatSchedule,
+          gracePeriodSeconds: run.gracePeriodSeconds,
+          failureCount: store.failureHistory.length,
+        });
+
+        if (!run.isPracticeRun && store.failureHistory.length === 1) {
+          await trackAnalyticsEvent('first_miss', {
+            useCaseType: run.useCaseType,
+            repeatSchedule: run.repeatSchedule,
+            gracePeriodSeconds: run.gracePeriodSeconds,
+          });
+        }
+
+        if (
+          run.repeatSchedule !== 'once' &&
+          resolvedAlarm &&
+          (resolvedAlarm.isPracticeRun || !run.notificationRegistrations?.length)
+        ) {
+          const next = rings.isAlarm ? 'alarm' : 'reminder';
+          await scheduleNextRecurringAlarm(resolvedAlarm).catch(async (error: unknown) => {
+            await alert({
+              description:
+                error instanceof Error
+                  ? `This miss was saved, but the next ${next} was not scheduled. ${error.message}`
+                  : `This miss was saved, but the next ${next} could not be scheduled.`,
+              icon: 'notifications-off-outline',
+              title: 'Next checkpoint paused',
+              tone: 'warning',
+            });
+          });
+        }
+      } catch (error) {
+        if (!isSaved) throw error;
+      }
+
+      if (run.isPracticeRun) {
+        router.replace({ pathname: '/success', params: { alarmId: run.id, mode: 'practice_expired' } });
+      } else {
+        router.replace({ pathname: '/missed', params: { alarmId: run.id } });
+      }
+    },
+    [alert, rings.isAlarm, router]
+  );
+
   const handleMissedAlarm = useCallback(async () => {
     if (!alarm || isSubmitting || hasResolvedRef.current) {
       return;
@@ -1072,55 +1315,8 @@ export default function RingingScreen() {
     setIsSubmitting(true);
 
     try {
-      if (alarm.repeatSchedule === 'once') {
-        await cancelAlarmNotificationsForAlarmAsync(alarm.id, alarm.notificationIds);
-      }
-      await cancelCheckpointSnoozeAsync(alarm.id).catch(() => null);
-      await clearAlarmSnooze(alarm.id).catch(() => null);
-      const resolvedAlarm = await resolveAlarm(alarm.id, 'missed', {
-        scheduledFor: alarm.scheduledFor,
-        capturedAt: new Date().toISOString(),
-      });
-      void endCheckpointActivity(alarm.id);
-      const store = await readAlarmStore();
-      if (!alarm.isPracticeRun) await trackAnalyticsEvent('checkpoint_missed', {
-        useCaseType: alarm.useCaseType,
-        repeatSchedule: alarm.repeatSchedule,
-        gracePeriodSeconds: alarm.gracePeriodSeconds,
-        failureCount: store.failureHistory.length,
-      });
-
-      if (!alarm.isPracticeRun && store.failureHistory.length === 1) {
-        await trackAnalyticsEvent('first_miss', {
-          useCaseType: alarm.useCaseType,
-          repeatSchedule: alarm.repeatSchedule,
-          gracePeriodSeconds: alarm.gracePeriodSeconds,
-        });
-      }
-
-      if (
-        alarm.repeatSchedule !== 'once' &&
-        resolvedAlarm &&
-        (resolvedAlarm.isPracticeRun || !alarm.notificationRegistrations?.length)
-      ) {
-        await scheduleNextRecurringAlarm(resolvedAlarm).catch(async (error: unknown) => {
-          await alert({
-            description:
-              error instanceof Error
-                ? `This miss was saved, but the next reminder was not scheduled. ${error.message}`
-                : 'This miss was saved, but the next reminder could not be scheduled.',
-            icon: 'notifications-off-outline',
-            title: 'Next checkpoint paused',
-            tone: 'warning',
-          });
-        });
-      }
-
-      if (alarm.isPracticeRun) {
-        router.replace({ pathname: '/success', params: { alarmId: alarm.id, mode: 'practice_expired' } });
-      } else {
-        router.replace({ pathname: '/missed', params: { alarmId: alarm.id } });
-      }
+      if (rings.canStop) await endRings(alarm.id, alarm);
+      await saveMiss(alarm);
     } catch (error) {
       hasResolvedRef.current = false;
 
@@ -1136,7 +1332,49 @@ export default function RingingScreen() {
     } finally {
       setIsSubmitting(false);
     }
-  }, [alarm, alert, isSubmitting, router]);
+  }, [alarm, alert, isSubmitting, rings.canStop, saveMiss]);
+
+  const openRun = alarm ?? localAlarm;
+
+  // Never asks whether something else is being saved: whatever this screen is doing, the alarm stops.
+  const handleEndRings = useCallback(async () => {
+    if (!openedAlarmId || !(await endRings(openedAlarmId, openRun))) {
+      return false;
+    }
+
+    emergencyStopRef.current = {
+      alarmId: openedAlarmId,
+      scheduledFor: openRun?.scheduledFor,
+      at: new Date().toISOString(),
+    };
+    setRings((current) => ({ ...current, canStop: current.isAlarm, nextRingAtMs: null }));
+    return true;
+  }, [openRun, openedAlarmId]);
+
+  const handleSaveEmergencyStop = useCallback(async (): Promise<EmergencyStopSaveResult> => {
+    if (hasResolvedRef.current) {
+      return 'already-saving';
+    }
+
+    if (!openRun) {
+      return 'no-checkpoint';
+    }
+
+    hasResolvedRef.current = true;
+    setIsSubmitting(true);
+
+    try {
+      await saveMiss(openRun, emergencyStopRef.current?.at);
+      return 'saved';
+    } catch {
+      hasResolvedRef.current = false;
+      // The load may have finished in the meantime and left this run to the stop.
+      setAlarm((current) => current ?? openRun);
+      return 'not-saved';
+    } finally {
+      setIsSubmitting(false);
+    }
+  }, [openRun, saveMiss]);
 
   const handleStartScanner = useCallback(async () => {
     if (isSubmitting) {
@@ -1318,10 +1556,25 @@ export default function RingingScreen() {
   const scanActionLabel =
     completionMessage ?? (!isChecklistComplete ? checklistActionLabel : 'Scan code');
 
+  // One element in every view of this screen, so loading or closing the scanner never interrupts a hold.
+  const emergencyStop = rings.canStop || isStopOpen ? (
+    <EmergencyStop
+      canRecord={openRun !== null}
+      isHidden={isEarly}
+      isMissShared={isOutcomeShared(openRun?.socialSettings, 'missed')}
+      key="emergency-stop"
+      onEndRings={handleEndRings}
+      onOpenChange={setIsStopOpen}
+      onSave={handleSaveEmergencyStop}
+      prefersCountdown={isInstantAccessibleMode}
+      reduceMotion={reduceMotion}
+    />
+  ) : null;
+
   if (isLoadingAlarm || !alarm) {
     return (
       <SafeAreaView style={[styles.safeArea, { backgroundColor: colors.canvas }]}>
-        <View style={styles.emptyWrap}>
+        <View key="loading" style={styles.emptyWrap}>
           {isLoadingAlarm ? (
             <LoadingBlock layout="compact" title="Loading checkpoint" />
           ) : (
@@ -1334,6 +1587,7 @@ export default function RingingScreen() {
             </AppCard>
           )}
         </View>
+        {emergencyStop}
       </SafeAreaView>
     );
   }
@@ -1357,14 +1611,25 @@ export default function RingingScreen() {
         ? colors.warning
         : urgentText;
 
+  const ringLine = rings.nextRingAtMs !== null
+    ? `Next ring set for ${formatClockTime(rings.nextRingAtMs)}.`
+    : `No next ring scheduled.${deadline ? ` Check in by ${formatClockTime(deadline, gracePeriodSeconds % 60 !== 0)}.` : ''}`;
+
   // The snooze label already says the window keeps running, so this line only speaks up when it adds something.
   const footnote = showHoldHint
     ? 'Keep holding for a moment to confirm.'
     : isEarly
-      ? `This counts for ${formatAlarmRuntimeTime(alarm)}. You won’t be reminded again.`
-      : isConfirmCheckpoint
-        ? null
-        : 'Only the linked code clears this checkpoint.';
+      ? `This counts for ${formatAlarmRuntimeTime(alarm)}. ${rings.isAlarm ? 'The alarm won’t ring.' : 'You won’t be reminded again.'}`
+      : rings.isAlarm
+        ? ringLine
+        : isConfirmCheckpoint
+          ? null
+          : 'Only the linked code clears this checkpoint.';
+
+  // On an alarm this line keeps changing, so it always has room for the longest one.
+  const footnoteScale = Math.min(fontScale, ACTION_MAX_FONT_SCALE);
+  const footnoteLines = Math.ceil((RING_LINE_WIDTH * footnoteScale) / (windowWidth - Gutter * 2));
+  const footnoteHeight = rings.isAlarm ? { minHeight: 19 * footnoteScale * footnoteLines } : null;
 
   // Leave the dial whole next to a checklist, and on short screens.
   const dialSize = Math.min(
@@ -1377,7 +1642,7 @@ export default function RingingScreen() {
     return (
       <SafeAreaView style={[styles.safeArea, { backgroundColor: urgentBackground }]}>
         <StatusBar style={isDark ? 'light' : 'dark'} />
-        <View style={styles.activeScreen}>
+        <View key="main" style={styles.activeScreen}>
           <ScrollView
             bounces={false}
             contentContainerStyle={styles.activeContent}
@@ -1531,11 +1796,12 @@ export default function RingingScreen() {
               accessibilityLiveRegion="polite"
               importantForAccessibility={footnote ? 'auto' : 'no'}
               maxFontSizeMultiplier={ACTION_MAX_FONT_SCALE}
-              style={[styles.activeLockText, { color: urgentTextSoft }]}>
+              style={[styles.activeLockText, footnoteHeight, { color: urgentTextSoft }]}>
               {footnote ?? ' '}
             </Text>
           </View>
         </View>
+        {emergencyStop}
       </SafeAreaView>
     );
   }
@@ -1543,12 +1809,12 @@ export default function RingingScreen() {
   return (
     <SafeAreaView style={[styles.safeArea, { backgroundColor: urgentBackground }]}>
       <StatusBar style="light" />
-      <View style={styles.scannerScreen}>
+      <View key="scanner" style={styles.scannerScreen}>
         {isCameraReady ? (
           <ProofCodeCamera
             barcodeTypes={PROOF_CODE_BARCODE_TYPES}
             enableTorch={isTorchEnabled}
-            onBarcodeScanned={scanEnabled ? handleBarcodeScanned : undefined}
+            onBarcodeScanned={scanEnabled && !isStopOpen ? handleBarcodeScanned : undefined}
             style={styles.camera}
           />
         ) : (
@@ -1694,6 +1960,8 @@ export default function RingingScreen() {
           </GlassSurface>
         ) : null}
       </View>
+      {/* Below the camera, never over it. */}
+      {emergencyStop}
     </SafeAreaView>
   );
 }

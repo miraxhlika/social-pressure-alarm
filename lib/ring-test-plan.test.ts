@@ -88,6 +88,33 @@ Deno.test('broken log entries are dropped', () => {
   );
 });
 
+Deno.test('checkpoint rings never show as ring tests', () => {
+  const owned = { ownerId: 'checkpoint', slot: 'weekly' };
+  const events: RingEvent[] = [
+    firstSet,
+    { kind: 'opened', alarmId: 'ring', atMs: NOW, ...owned },
+    { kind: 'silenced', alarmId: 'ring-2', atMs: NOW, ...owned },
+    { kind: 'failed', alarmId: 'ring-3', atMs: NOW, detail: 'limit', ...owned },
+  ];
+
+  assertEquals(buildRingTests(events, [], NOW).map((test) => test.id), ['first']);
+  // The ring record needs them, so reading the log keeps them.
+  const read = normalizeRingEvents(events);
+  assertEquals(read.map((event) => event.kind), ['scheduled', 'opened', 'silenced', 'failed']);
+  assertEquals([read[1].ownerId, read[1].slot], ['checkpoint', 'weekly']);
+});
+
+Deno.test('a ring test ended in the app is not called stopped, and waits for no second ring', () => {
+  for (const kind of ['silenced', 'opened'] as const) {
+    const ended: RingEvent = { kind, alarmId: 'first', atMs: NOW + 2 * MINUTE + 5 * SECOND };
+    const [test] = buildRingTests([firstSet, ended], [], NOW + 10 * MINUTE);
+
+    assertEquals(describeRingStatus(test.first.status), 'Ended in the app 5 s after it was due');
+    assertEquals(test.second, undefined);
+    assertEquals(getPendingRingId(test), undefined);
+  }
+});
+
 Deno.test('an early stop is never shown as late, and results can be shared as text', () => {
   assertEquals(describeRingStatus({ kind: 'stopped', secondsAfterDue: -3 }), 'Stopped 3 s early');
   assertEquals(
@@ -99,10 +126,10 @@ Deno.test('an early stop is never shown as late, and results can be shared as te
 Deno.test('the event names and keys match the native ring log', async () => {
   const source = await Deno.readTextFile('modules/checkpoint-alarm/ios/RingLog.swift');
 
-  for (const kind of ['scheduled', 'stopped', 'cancelled', 'failed']) {
+  for (const kind of ['scheduled', 'stopped', 'opened', 'silenced', 'cancelled', 'failed']) {
     assertEquals(source.includes(`case ${kind}`), true);
   }
-  for (const key of ['"kind"', '"alarmId"', '"atMs"', '"originId"', '"firesAtMs"', '"detail"']) {
+  for (const key of ['"kind"', '"alarmId"', '"atMs"', '"originId"', '"firesAtMs"', '"detail"', '"ownerId"', '"slot"']) {
     assertEquals(source.includes(key), true);
   }
 });

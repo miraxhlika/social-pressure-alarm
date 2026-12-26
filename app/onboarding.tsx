@@ -18,6 +18,7 @@ import {
 import Animated, { Easing, FadeIn, FadeOut, LinearTransition } from 'react-native-reanimated';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
+import { AlarmAccessNote, AlarmCrowdedNote, AttentionPicker } from '@/components/attention-picker';
 import { AppButton } from '@/components/ui/app-button';
 import { AppInput } from '@/components/ui/app-input';
 import { AppScreen } from '@/components/ui/app-screen';
@@ -29,10 +30,14 @@ import { FlowListRow, FlowTopBar } from '@/components/ui/flow-primitives';
 import { WeekdayPicker } from '@/components/ui/weekday-picker';
 import { settleTiming } from '@/constants/motion';
 import { AppColors, Fonts, Gutter, Spacing, TabularType, TextPresets, getAppColors } from '@/constants/theme';
+import { useAskToReach, type AskedReach } from '@/hooks/use-ask-to-reach';
 import { useColorScheme } from '@/hooks/use-color-scheme';
-import { formatRepeatDays } from '@/lib/alarm-schedule';
+import { readCrowding, useCrowdingAlarm } from '@/hooks/use-crowding-alarm';
+import { canonicalizeRepeatDays, formatRepeatDays } from '@/lib/alarm-schedule';
 import { formatAlarmTime, readLocalAlarmStore, saveNewAlarm } from '@/lib/alarms';
 import { trackAnalyticsEvent } from '@/lib/analytics';
+import { getReach, hasRing } from '@/lib/attention-choice-plan';
+import type { AlarmAccess } from '@/lib/attention-plan';
 import { FIRST_CHECKPOINT_TEMPLATES, FIRST_RUN_GRACE_SECONDS } from '@/lib/checkpoint-templates';
 import {
   buildFirstAlarm,
@@ -50,7 +55,6 @@ import {
 } from '@/lib/first-setup-plan';
 import { haptics } from '@/lib/haptics';
 import {
-  ensureNotificationPermissionsAsync,
   getNotificationPermissionState,
   NotificationPermissionState,
   openNotificationSettingsAsync,
@@ -61,7 +65,7 @@ import { readPendingCircleInvite } from '@/lib/social/pending-invite';
 import { useAppDialog } from '@/providers/app-dialog-provider';
 import { useMaterialPreferences } from '@/providers/material-preferences';
 import { useSocialSession } from '@/providers/social-session-provider';
-import { Alarm, MAX_CHECKPOINT_NAME_LENGTH, UseCaseType } from '@/types/alarm';
+import { Alarm, CheckpointAttention, MAX_CHECKPOINT_NAME_LENGTH, UseCaseType } from '@/types/alarm';
 
 /** How often the shown reminder time is checked against the clock. */
 const CLOCK_CHECK_MS = 10_000;
@@ -84,7 +88,7 @@ function readPermissionState() {
   return getNotificationPermissionState().catch(() => 'undetermined' as NotificationPermissionState);
 }
 
-/** Saved before asking about notifications, so nothing is lost if the app closes at the prompt. */
+/** Saved before iOS asks about alarms or notifications, so nothing is lost if the app closes at the prompt. */
 async function saveFirstCheckpoint(setup: FirstSetup, id: string) {
   const { lifetimeAlarmCreations } = await readLocalAlarmStore();
   const alarm = buildFirstAlarm(setup, { id });
@@ -110,7 +114,7 @@ async function readSavedAlarm(id: string) {
 }
 
 /**
- * Closing the notification prompt also makes the app reload its checkpoints, which sets this one's
+ * Closing a prompt from iOS also makes the app reload its checkpoints, which sets this one's
  * reminders too. Both use the same notification ids, so nobody is reminded twice.
  */
 async function setFirstReminders(saved: Alarm) {
@@ -126,6 +130,7 @@ async function setFirstReminders(saved: Alarm) {
   };
 
   await saveNewAlarm(remindedAlarm);
+  return { isNothingSet: scheduled.isNothingSet, isRinging: hasRing(remindedAlarm) };
 }
 
 export default function OnboardingScreen() {
@@ -144,7 +149,34 @@ export default function OnboardingScreen() {
   const alarmIdRef = useRef<string | null>(null);
   // Set right away, unlike state, so a second tap can't save or open anything twice.
   const isBusyRef = useRef(false);
-  const setup = resolveFirstSetup(draft, now);
+  const { alarmAccess, askToReach, canChooseAttention, explainRefusal } = useAskToReach();
+  // Usually none, but signing in from here can bring them.
+  const [savedAlarms, setSavedAlarms] = useState<Alarm[]>([]);
+  const chosenSetup = resolveFirstSetup(draft, now, { canChooseAttention });
+  const start = { ...chosenSetup.time, ...canonicalizeRepeatDays(chosenSetup.days) };
+  const crowding = useCrowdingAlarm({
+    alarms: savedAlarms,
+    chosen: chosenSetup.attention ?? 'reminder',
+    isShown: activeStep === 'setup',
+    start,
+  });
+  const setup: FirstSetup = crowding.isCrowded ? { ...chosenSetup, attention: 'reminder' } : chosenSetup;
+  const attention = setup.attention ?? 'reminder';
+
+  useFocusEffect(
+    useCallback(() => {
+      let isCurrent = true;
+      void readLocalAlarmStore()
+        .then(({ alarms }) => {
+          if (isCurrent) setSavedAlarms(alarms);
+        })
+        .catch(() => null);
+
+      return () => {
+        isCurrent = false;
+      };
+    }, [])
+  );
 
   useEffect(() => {
     let isMounted = true;
@@ -285,6 +317,21 @@ export default function OnboardingScreen() {
       let alarm: Alarm;
 
       try {
+        const { alarms } = await readLocalAlarmStore();
+        const newCrowding =
+          attention === 'alarm' ? readCrowding({ ...start, id: alarmIdRef.current }, alarms, alarmAccess) : null;
+
+        if (newCrowding) {
+          setSavedAlarms(alarms);
+          await alert({
+            title: 'Only a reminder fits here now',
+            description: newCrowding.reason,
+            icon: 'notifications-outline',
+          });
+          setIsSaving(false);
+          return false;
+        }
+
         alarm = await saveFirstCheckpoint(setup, alarmIdRef.current);
       } catch (error) {
         await alert({
@@ -297,16 +344,16 @@ export default function OnboardingScreen() {
         return false;
       }
 
-      // Asked before the prompt, because afterwards a refusal looks the same as notifications being off already.
-      const willAsk = (await readPermissionState()) === 'undetermined';
-      let isAllowed = false;
+      let asked: AskedReach = { reach: 'nothing', didAllowAlarms: false, wasRefused: false, wasTold: false };
+      let isNothingSet = false;
+      let isRinging = false;
       let reminderError: unknown = null;
 
       try {
-        isAllowed = await ensureNotificationPermissionsAsync();
+        asked = await askToReach(attention);
 
-        if (isAllowed) {
-          await setFirstReminders(alarm);
+        if (asked.reach !== 'nothing') {
+          ({ isNothingSet, isRinging } = await setFirstReminders(alarm));
         }
       } catch (error) {
         reminderError = error ?? new Error();
@@ -317,12 +364,31 @@ export default function OnboardingScreen() {
 
       if (reminderError) {
         await alert({
-          title: 'Saved, but the reminder isn’t set',
-          description: getErrorMessage(reminderError, 'Open the checkpoint and save it again to set its reminder.'),
+          title: `Saved, but the ${asked.reach === 'alarm' ? 'alarm' : 'reminder'} isn’t set`,
+          description: getErrorMessage(reminderError, 'Open the checkpoint and save it again to set it.'),
           icon: 'notifications-off-outline',
           tone: 'warning',
         });
-      } else if (!isAllowed && willAsk) {
+      } else if (isNothingSet) {
+        await alert({
+          title: 'Saved, but it can’t reach you yet',
+          description:
+            'The alarm couldn’t be set, and notifications are off. Allow notifications in Settings, and this comes as a reminder.',
+          icon: 'notifications-off-outline',
+          tone: 'warning',
+        });
+      } else if (asked.reach === 'alarm' && !isRinging) {
+        await alert({
+          title: 'Saved as a reminder for now',
+          description: 'The alarm couldn’t be set, so this comes as a normal notification.',
+          icon: 'notifications-outline',
+          tone: 'warning',
+        });
+      } else if (attention === 'alarm') {
+        if (!(await explainRefusal(asked))) {
+          haptics.success();
+        }
+      } else if (asked.reach === 'nothing' && asked.wasRefused) {
         const openSettings = await confirm({
           title: 'Saved, but reminders are off',
           description: 'Turn on notifications and we’ll remind you. Until then, open the app to check in.',
@@ -341,7 +407,13 @@ export default function OnboardingScreen() {
       if (await readPendingCircleInvite()) {
         router.replace('/circles');
       } else {
-        router.replace({ pathname: '/', params: { savedCheckpoint: alarm.id } });
+        router.replace({
+          pathname: '/',
+          params: {
+            savedCheckpoint: alarm.id,
+            offerAlarmTest: isRinging ? '1' : undefined,
+          },
+        });
       }
 
       return true;
@@ -366,6 +438,8 @@ export default function OnboardingScreen() {
           <WelcomeStep onNext={() => void handleGetStarted()} onSignIn={configured ? () => void handleSignIn() : undefined} />
         ) : (
           <SetupStep
+            alarmAccess={alarmAccess}
+            alarmBlockedReason={crowding.reason}
             draft={draft}
             isSaving={isSaving}
             notificationState={notificationState}
@@ -468,14 +542,31 @@ function WelcomeStep({ onNext, onSignIn }: { onNext: () => void; onSignIn?: () =
   );
 }
 
-const NOTIFICATION_HELPER: Record<NotificationPermissionState, string> = {
-  undetermined: 'Next, allow notifications so we can remind you.',
-  granted: '',
-  provisional: 'Reminders arrive quietly. You can allow sound in Settings.',
-  denied: 'Notifications are off, so we can’t remind you yet. You can still save.',
-};
+/** What happens after saving, so a question from iOS is never a surprise. */
+function getSaveHelper(
+  attention: CheckpointAttention,
+  alarmAccess: AlarmAccess,
+  notificationState: NotificationPermissionState
+) {
+  switch (getReach({ access: alarmAccess, attention, notifications: notificationState })) {
+    case 'ask-alarms':
+      return 'Next, allow alarms so it can ring on silent.';
+    case 'ask-notifications':
+      return 'Next, allow notifications so we can remind you.';
+    case 'nothing':
+      return attention === 'alarm'
+        ? 'Alarms and notifications are off. You can still save.'
+        : 'Notifications are off. You can still save.';
+    case 'reminder':
+      return notificationState === 'provisional' ? 'Reminders arrive quietly. You can allow sound in Settings.' : '';
+    default:
+      return '';
+  }
+}
 
 function SetupStep({
+  alarmAccess,
+  alarmBlockedReason,
   draft,
   isSaving,
   notificationState,
@@ -487,6 +578,9 @@ function SetupStep({
   onSkip,
   setup,
 }: {
+  alarmAccess: AlarmAccess;
+  /** Why only a reminder is possible at this time. Empty when an alarm is too. */
+  alarmBlockedReason: string;
   draft: FirstSetupDraft;
   isSaving: boolean;
   notificationState: NotificationPermissionState;
@@ -500,12 +594,19 @@ function SetupStep({
 }) {
   const { colors, styles } = useOnboardingTheme();
   const { reduceMotion } = useMaterialPreferences();
+  const largeText = useWindowDimensions().fontScale >= 2;
   const timeButton = useRef<ViewInstance>(null);
   const [isTimePickerVisible, setIsTimePickerVisible] = useState(false);
   const { hour, minute } = setup.time;
   const formattedTime = formatAlarmTime(hour, minute);
   const pickerValue = new Date(now.getFullYear(), now.getMonth(), now.getDate(), hour, minute);
   const isNamed = draft.useCaseType === 'custom';
+  const attention = setup.attention ?? 'reminder';
+  const isAlarmRefused = attention === 'alarm' && alarmAccess === 'denied';
+  const rings = attention === 'alarm' && !isAlarmRefused;
+  const noAlert = !rings && notificationState === 'denied';
+  const firstRun = `First ${noAlert ? 'check-in' : rings ? 'alarm' : 'reminder'} ${getReminderDayLabel(getFirstReminder(setup, now), now)} at ${formattedTime}.`;
+  const minutes = FIRST_RUN_GRACE_SECONDS / 60;
 
   const setTime = (time: Date) => onChange({ time: { hour: time.getHours(), minute: time.getMinutes() } });
 
@@ -534,8 +635,8 @@ function SetupStep({
       contentStyle={styles.setup}
       footer={
         <View style={styles.setupFooter}>
-          <AppButton disabled={isSaving} label={isSaving ? 'Saving…' : 'Save checkpoint'} onPress={onSave} />
-          <Text style={styles.helper}>{NOTIFICATION_HELPER[notificationState]}</Text>
+          <AppButton disabled={isSaving} label={isSaving ? 'Saving…' : largeText ? 'Save' : 'Save checkpoint'} onPress={onSave} />
+          <Text style={styles.helper}>{getSaveHelper(attention, alarmAccess, notificationState)}</Text>
         </View>
       }
       keyboardAware
@@ -609,17 +710,43 @@ function SetupStep({
           />
         </View>
 
-        <Text accessibilityLiveRegion="polite" style={styles.preview}>
-          First reminder {getReminderDayLabel(getFirstReminder(setup, now), now)} at {formattedTime}. Then you have{' '}
-          {FIRST_RUN_GRACE_SECONDS / 60} minutes to check in.
-        </Text>
+        <View style={styles.section}>
+          <AttentionPicker
+            alarmBlockedReason={alarmBlockedReason}
+            compact
+            onChange={(next) => onChange({ attention: next })}
+            value={attention}
+          />
+          {alarmBlockedReason ? (
+            <Animated.View entering={reduceMotion ? undefined : fieldIn} exiting={reduceMotion ? undefined : fieldOut}>
+              <AlarmCrowdedNote text={alarmBlockedReason} />
+            </Animated.View>
+          ) : null}
+          {isAlarmRefused ? (
+            <Animated.View entering={reduceMotion ? undefined : fieldIn} exiting={reduceMotion ? undefined : fieldOut}>
+              <AlarmAccessNote />
+            </Animated.View>
+          ) : null}
+          <Animated.Text
+            accessibilityLiveRegion="polite"
+            layout={reduceMotion ? undefined : makeRoom}
+            style={styles.preview}>
+            {rings
+              ? `${firstRun} It rings even on silent. Check in within ${minutes} minutes.`
+              : !noAlert && setup.attention === 'reminder'
+                ? `${firstRun} It’s quiet when your phone is silent. You have ${minutes} minutes to check in.`
+                : `${firstRun} Then you have ${minutes} minutes to check in.`}
+          </Animated.Text>
+        </View>
 
-        <FlowListRow
-          description="Scan a code, add a checklist or pick a sound"
-          grouped
-          onPress={onMoreOptions}
-          title="More options"
-        />
+        <Animated.View layout={reduceMotion ? undefined : makeRoom}>
+          <FlowListRow
+            description={rings ? 'Scan a code or add a checklist' : 'Scan a code, add a checklist or pick a sound'}
+            grouped
+            onPress={onMoreOptions}
+            title="More options"
+          />
+        </Animated.View>
       </Animated.View>
 
       {Platform.OS === 'android' ? null : (

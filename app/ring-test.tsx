@@ -97,7 +97,7 @@ function RingTestScreen() {
       }
       await scheduleSystemAlarm({
         title: 'Ring test',
-        firesAtMs: Date.now() + delay.ms,
+        time: { firesAtMs: Date.now() + delay.ms },
         repeatAfterStopSeconds: RING_TEST_REPEAT_SECONDS,
         detail: situation,
       });

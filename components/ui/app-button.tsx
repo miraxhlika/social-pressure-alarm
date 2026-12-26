@@ -16,6 +16,7 @@ type AppButtonSize = 'default' | 'compact';
 
 type AppButtonProps = {
   accessibilityLabel?: string;
+  maxFontSizeMultiplier?: number;
   label: string;
   icon?: keyof typeof Ionicons.glyphMap;
   onPress: (event: GestureResponderEvent) => void;
@@ -45,6 +46,7 @@ function getVariantColors(variant: AppButtonVariant, colors: ReturnType<typeof g
 
 export function AppButton({
   accessibilityLabel,
+  maxFontSizeMultiplier,
   label,
   icon,
   onPress,
@@ -102,7 +104,7 @@ export function AppButton({
           size={size === 'compact' ? 16 : 18}
         />
       ) : null}
-      <Text style={[styles.label, size === 'compact' ? styles.compactLabel : null, { color: palette.label }, textStyle]}>
+      <Text maxFontSizeMultiplier={maxFontSizeMultiplier} style={[styles.label, size === 'compact' ? styles.compactLabel : null, { color: palette.label }, textStyle]}>
         {label}
       </Text>
     </AnimatedPressable>

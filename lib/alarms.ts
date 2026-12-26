@@ -2,6 +2,7 @@ import {
   Alarm,
   AlarmDefinition,
   AlarmEventRecord,
+  AlarmNotificationKind,
   AlarmOutcome,
   AlarmRuntimeMetadata,
   AlarmSocialSettings,
@@ -13,6 +14,7 @@ import {
   RepeatWeekday,
   SuccessHistoryEntry,
 } from '@/types/alarm';
+import { endRingsForRun, getAttentionOnThisPhone, removeRings } from '@/lib/alarm-engine';
 import { wasClearedEarly } from '@/lib/alarm-history';
 import { mergeAlarmDefinitions } from '@/lib/alarm-merge';
 import {
@@ -28,6 +30,7 @@ import {
   RepeatRule,
   rezoneOneTimeOccurrence,
 } from '@/lib/alarm-schedule';
+import { normalizeAttention } from '@/lib/attention-plan';
 import { normalizeChecklistItems, normalizeCompletionMethod } from '@/lib/checkpoint-completion';
 import { normalizeUseCaseType } from '@/lib/checkpoint-templates';
 import { normalizeNotificationSoundId } from '@/lib/notification-sounds';
@@ -61,6 +64,7 @@ import {
 import { readDoneTaps } from '@/lib/lock-screen-done';
 import { planLockScreenClears } from '@/lib/lock-screen-done-plan';
 import { getWeeklyCompletionStats } from '@/lib/progress';
+import { settleRingRecord } from '@/lib/ring-record';
 import { syncWidgetSnapshot } from '@/lib/widget-snapshot';
 import { hasSocialBackendConfig } from '@/lib/social/config';
 import {
@@ -98,6 +102,9 @@ const UPLOAD_WAIT_MS = 1_500;
 const MAX_REMINDER_ROUNDS = 3;
 /** A save this soon after a load set the reminders may have had its own replaced. */
 const REMINDER_RECHECK_MS = 10_000;
+/** Setting alarms never waits longer than this for the ring record. */
+const RING_RECORD_WAIT_MS = 1_500;
+const REMINDER_KINDS: readonly unknown[] = ['primary', 'urgency', 'readiness', 'ring'] satisfies AlarmNotificationKind[];
 
 type HydrateAlarmRuntimeOptions = {
   force?: boolean;
@@ -298,6 +305,7 @@ function normalizeAlarm(rawAlarm: unknown): Alarm | null {
         : undefined,
     checklistItems: normalizeChecklistItems(legacyAlarm.checklistItems),
     soundId: normalizeNotificationSoundId(legacyAlarm.soundId),
+    attention: normalizeAttention(legacyAlarm.attention),
     ...normalizeRepeat(legacyAlarm.repeatSchedule, legacyAlarm.repeatDays),
     timezone:
       getTrimmedString(legacyAlarm.timezone) && isValidTimezone(getTrimmedString(legacyAlarm.timezone) as string)
@@ -344,14 +352,17 @@ function normalizeRuntimeMetadata(rawValue: unknown): AlarmRuntimeMetadata | nul
         const kind = value.kind;
         const triggerSignature = getTrimmedString(value.triggerSignature);
 
-        if (!identifier || !triggerSignature || (kind !== 'primary' && kind !== 'urgency' && kind !== 'readiness')) {
+        if (!identifier || !triggerSignature || !REMINDER_KINDS.includes(kind)) {
           return [];
         }
 
         return [{
           identifier,
-          kind: kind as 'primary' | 'urgency' | 'readiness',
+          kind: kind as AlarmNotificationKind,
           triggerSignature,
+          fallbackDates: kind === 'ring' && Array.isArray(value.fallbackDates)
+            ? value.fallbackDates.flatMap((date) => getOptionalIsoString(date) ?? [])
+            : undefined,
           weekday: typeof value.weekday === 'number' ? getBoundedNumber(value.weekday, 1, 7, 1) : undefined,
         }];
       })
@@ -422,6 +433,7 @@ function normalizeFailureEntry(rawEntry: unknown): FailureHistoryEntry | null {
     retryScheduledFor: getOptionalIsoString(rawEntry.retryScheduledFor),
     doneLateAt: getOptionalIsoString(rawEntry.doneLateAt),
     lateLoggedAt: getOptionalIsoString(rawEntry.lateLoggedAt),
+    emergencyStoppedAt: getOptionalIsoString(rawEntry.emergencyStoppedAt),
   };
 }
 
@@ -534,6 +546,8 @@ type ResolveAlarmOutcomeInStoreOptions = {
   scheduledFor?: string;
   nextScheduledFor?: string;
   isActive?: boolean;
+  /** Set when the person ended the alarm without checking in. */
+  emergencyStoppedAt?: string;
 };
 
 export type ResolveAlarmOutcomeInStoreResult = {
@@ -596,6 +610,7 @@ export function resolveAlarmOutcomeInStore(
           label: alarm.label,
           scheduledFor,
           failedAt: resolvedAt,
+          ...(options.emergencyStoppedAt ? { emergencyStoppedAt: options.emergencyStoppedAt } : {}),
         }
       : null;
   const successEntry: SuccessHistoryEntry | null =
@@ -1233,15 +1248,30 @@ async function syncReminders(scope: string, alarmIds?: readonly string[]): Promi
       await cancelAlarmNotificationAsync(runtimeStore.alarms[alarmId].notificationIds);
     }
 
-    for (const alarm of store.alarms) {
-      const isPast = alarm.scheduledFor !== undefined && new Date(alarm.scheduledFor).getTime() <= now;
+    await removeRings(stoppedIds);
 
-      if (!alarm.isActive || isPast || !isIncluded(alarm.id)) {
+    // Alarms first, so a reminder that can't be set doesn't keep one from ringing.
+    const rings = (alarm: Alarm) => getAttentionOnThisPhone(alarm) === 'alarm';
+    const alarmsFirst = [...store.alarms].sort((left, right) => Number(rings(right)) - Number(rings(left)));
+    // Looked at each time, because a run can open while the others are being set. Its alarms stay.
+    const needsReminders = (alarm: Alarm) =>
+      alarm.isActive &&
+      isIncluded(alarm.id) &&
+      (alarm.scheduledFor === undefined || new Date(alarm.scheduledFor).getTime() > Date.now());
+
+    for (const [index, alarm] of alarmsFirst.entries()) {
+      if (!needsReminders(alarm)) {
         continue;
       }
 
+      // Signing out removes every alarm, so none may be set after that.
+      await requireActiveScope(scope);
+
       try {
-        const scheduled = await scheduleAlarmNotificationAsync(alarm, { scheduledFor: alarm.scheduledFor });
+        const scheduled = await scheduleAlarmNotificationAsync(alarm, {
+          scheduledFor: alarm.scheduledFor,
+          laterAlarms: alarmsFirst.slice(index + 1).filter(needsReminders),
+        });
         reminders = {
           ...withoutReminders(reminders, scheduled.evictedIds),
           [alarm.id]: {
@@ -1407,14 +1437,22 @@ function mergeProgressHistories(
       // The event history doesn't carry grace; keep it even when the remote copy of the same miss wins.
       const gracedAt = entry.gracedAt ?? existingEntry?.gracedAt;
       const retryScheduledFor = entry.retryScheduledFor ?? existingEntry?.retryScheduledFor;
+      const emergencyStoppedAt = entry.emergencyStoppedAt ?? existingEntry?.emergencyStoppedAt;
       const lateLog = mergeLateLog(entry, existingEntry);
-      failureHistoryByKey.set(historyKey, { ...entry, gracedAt, retryScheduledFor, ...lateLog });
-    } else if (entry.gracedAt || entry.retryScheduledFor || entry.lateLoggedAt) {
+      failureHistoryByKey.set(historyKey, {
+        ...entry,
+        gracedAt,
+        retryScheduledFor,
+        ...lateLog,
+        emergencyStoppedAt,
+      });
+    } else if (entry.gracedAt || entry.retryScheduledFor || entry.lateLoggedAt || entry.emergencyStoppedAt) {
       failureHistoryByKey.set(historyKey, {
         ...existingEntry,
         gracedAt: existingEntry.gracedAt ?? entry.gracedAt,
         retryScheduledFor: existingEntry.retryScheduledFor ?? entry.retryScheduledFor,
         ...mergeLateLog(existingEntry, entry),
+        emergencyStoppedAt: existingEntry.emergencyStoppedAt ?? entry.emergencyStoppedAt,
       });
     }
   }
@@ -1553,6 +1591,17 @@ async function enqueueRecentGuestHistoryForSync(
   return events.length;
 }
 
+type ResolvedRun = { alarm: Alarm; scheduledFor?: string };
+
+/** After a check-in or a miss, nothing of that run may ring. Works offline and never fails. */
+async function endRings({ alarm, scheduledFor }: ResolvedRun) {
+  await endRingsForRun({ id: alarm.id, scheduledFor, gracePeriodSeconds: alarm.gracePeriodSeconds }).catch(() => null);
+
+  if (!alarm.isActive) {
+    await removeRings([alarm.id]).catch(() => null);
+  }
+}
+
 /**
  * Turns "Done" taps on reminders into clears. Runs before anything else looks at
  * the store, so a run finished from the Lock Screen is never marked missed first.
@@ -1565,10 +1614,11 @@ async function applyLockScreenClears(scope: string) {
   }
 
   const {
-    result: { clearedIds, eventRecords },
+    result: { clearedIds, clearedRuns, eventRecords },
   } = await changeLocalState(scope, (state) => {
     let { store } = state;
     const clearedIds: string[] = [];
+    const clearedRuns: ResolvedRun[] = [];
     const eventRecords: AlarmEventRecord[] = [];
 
     for (const clear of planLockScreenClears(store.alarms, taps)) {
@@ -1581,6 +1631,7 @@ async function applyLockScreenClears(scope: string) {
       if (resolution) {
         store = resolution.store;
         clearedIds.push(clear.alarmId);
+        clearedRuns.push({ alarm: resolution.alarm, scheduledFor: clear.scheduledFor });
 
         if (resolution.eventRecord) {
           eventRecords.push(resolution.eventRecord);
@@ -1596,7 +1647,7 @@ async function applyLockScreenClears(scope: string) {
             pendingUpserts: [...new Set([...state.runtimeStore.pendingUpserts, ...clearedIds])],
           }
         : state.runtimeStore,
-      result: { clearedIds, eventRecords },
+      result: { clearedIds, clearedRuns, eventRecords },
     };
   });
 
@@ -1605,6 +1656,8 @@ async function applyLockScreenClears(scope: string) {
     return;
   }
 
+  // Before anything else that takes time: the rest of the run could still ring.
+  await Promise.all(clearedRuns.map(endRings));
   await enqueueAlarmEvents(eventRecords);
   // Only now: until the clear is saved, the tap is the only record of it.
   remove();
@@ -1700,6 +1753,8 @@ function mergeAccountState(
  * edit made while the network was slow is kept.
  */
 async function hydrateAlarmRuntimeForCurrentUserUncached(activeScope: string) {
+  // First, because the record compares what rang with what is set until now.
+  await waitAtMost(settleRingRecord(), RING_RECORD_WAIT_MS).catch(() => null);
   await applyLockScreenClears(activeScope);
 
   const mark = alarmChanges.mark();
@@ -2046,9 +2101,7 @@ export async function restartAlarmNow(alarmOrId: Alarm | string, retryOf?: Failu
   }
 
   const { cancelAlarmNotificationsForAlarmAsync } = await import('@/lib/notifications');
-  await cancelAlarmNotificationsForAlarmAsync(alarm.id, getKnownAlarmNotificationIds(alarm));
-
-  return updateAlarm({
+  const restartedAlarm: Alarm = {
     ...alarm,
     isActive: true,
     isPracticeRun: undefined,
@@ -2057,7 +2110,20 @@ export async function restartAlarmNow(alarmOrId: Alarm | string, retryOf?: Failu
     notificationRegistrations: undefined,
     notificationStrategyKey: undefined,
     scheduledFor: new Date().toISOString(),
-  }, retryOf);
+  };
+
+  if (getAttentionOnThisPhone(restartedAlarm) === 'alarm') {
+    try {
+      // Rings again if this retry is forgotten too, and keeps tomorrow's alarm if the app is closed now.
+      const reminders = await registerReminders(restartedAlarm, true);
+      return await updateAlarm({ ...restartedAlarm, ...reminders }, retryOf);
+    } catch {
+      // Without its rings it is a retry like that of a reminder.
+    }
+  }
+
+  await cancelAlarmNotificationsForAlarmAsync(alarm.id, getKnownAlarmNotificationIds(alarm));
+  return updateAlarm(restartedAlarm, retryOf);
 }
 
 export async function rescheduleAlarm(
@@ -2086,6 +2152,10 @@ export async function rescheduleAlarm(
         scheduledFor: options?.scheduledFor,
       }
     );
+
+    if (scheduled.isNothingSet) {
+      throw new Error('iOS didn’t set the alarm, and notifications are off. Allow notifications in Settings and try again.');
+    }
 
     scheduledNotificationIds = scheduled.notificationIds;
 
@@ -2142,9 +2212,9 @@ export async function deleteAlarm(id: string) {
   return savedStore;
 }
 
-async function registerReminders(alarm: Alarm): Promise<AlarmRuntimeMetadata> {
+async function registerReminders(alarm: Alarm, isOpenRun = false): Promise<AlarmRuntimeMetadata> {
   const { scheduleAlarmNotificationAsync } = await import('@/lib/notifications');
-  const scheduled = await scheduleAlarmNotificationAsync(alarm, { scheduledFor: alarm.scheduledFor });
+  const scheduled = await scheduleAlarmNotificationAsync(alarm, { scheduledFor: alarm.scheduledFor, isOpenRun });
 
   return {
     notificationIds: scheduled.notificationIds,
@@ -2179,6 +2249,8 @@ export async function resolveAlarm(
   options: {
     scheduledFor?: string;
     capturedAt: string;
+    /** The person ended the alarm without checking in. Allowed before the window closes. */
+    emergencyStoppedAt?: string;
   }
 ) {
   const scope = await getActiveStorageScope();
@@ -2194,13 +2266,14 @@ export async function resolveAlarm(
     }
 
     if (!alarm.isActive) {
-      return { result: options.scheduledFor ? null : { alarm, eventRecord: null, isResolved: false } };
+      return { result: options.scheduledFor ? null : { alarm, eventRecord: null, isResolved: false, run: undefined } };
     }
 
     const resolution = resolveAlarmOutcomeInStore(store, alarm.id, outcome, {
       scheduledFor: options.scheduledFor,
       capturedAt: options.capturedAt,
       resolvedAt: options.capturedAt,
+      emergencyStoppedAt: options.emergencyStoppedAt,
     });
 
     if (!resolution) {
@@ -2216,7 +2289,12 @@ export async function resolveAlarm(
     return {
       store: resolution.store,
       runtimeStore: nextRuntimeStore,
-      result: { alarm: resolution.alarm, eventRecord: resolution.eventRecord, isResolved: true },
+      result: {
+        alarm: resolution.alarm,
+        eventRecord: resolution.eventRecord,
+        isResolved: true,
+        run: options.scheduledFor ?? alarm.scheduledFor,
+      },
     };
   });
 
@@ -2225,10 +2303,14 @@ export async function resolveAlarm(
   }
 
   const { alarm: updatedAlarm, eventRecord } = result;
+  const hasRings = updatedAlarm.notificationRegistrations?.some(({ kind }) => kind === 'ring') ?? false;
+  const isOver = outcome === 'confirmed' || options.emergencyStoppedAt !== undefined || hasRings;
+  await endRings({ alarm: updatedAlarm, scheduledFor: result.run });
 
   // This run may still have reminders to come: the one at its start after an
-  // early check-in, or the last call. Nobody should be asked again.
-  if (outcome === 'confirmed' && updatedAlarm.isActive && updatedAlarm.notificationIds?.length && !updatedAlarm.isPracticeRun) {
+  // early check-in, or the last call. Nobody should be asked again. Alarms also
+  // set the repeats of one more run each time.
+  if (isOver && updatedAlarm.isActive && updatedAlarm.notificationIds?.length && !updatedAlarm.isPracticeRun) {
     await syncReminders(scope, [updatedAlarm.id]).catch(() => null);
   }
 
