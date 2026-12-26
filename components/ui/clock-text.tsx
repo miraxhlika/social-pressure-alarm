@@ -69,7 +69,7 @@ export function ClockText({ children, color, size, weight = 'medium', style, ...
           kern(part, size)
         ) : (
           <Text key={index} style={[styles.aside, { fontSize: Math.max(11, size * (size > 60 ? 0.2 : 0.46)) }]}>
-            {part.trim() ? ` ${part.trim()}` : ' '}
+            {part.trim() ? ` ${part.trim()}${/\s$/.test(part) ? ' ' : ''}` : ' '}
           </Text>
         )
       )}

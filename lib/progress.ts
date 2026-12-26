@@ -5,52 +5,9 @@ import {
   getSuccessOccurrenceTimestamp,
   wasClearedEarly,
 } from './alarm-history';
-import { getStreaksByCheckpoint } from './checkpoint-streak';
-import {
-  GRACE_PASS_STREAK_INTERVAL,
-  MAX_BANKED_GRACE_PASSES,
-  normalizeGracePassCount,
-} from './grace-pass';
-import type { AlarmOutcome, AlarmStore, SuccessHistoryEntry, UseCaseType } from '../types/alarm';
+import type { AlarmOutcome, AlarmStore, UseCaseType } from '../types/alarm';
 
 const WEEK_IN_MS = 7 * 24 * 60 * 60 * 1000;
-
-const STREAK_MILESTONES = [
-  {
-    threshold: 3,
-    title: 'Building Rhythm',
-    description: '3 clears in a row.',
-  },
-  {
-    threshold: 7,
-    title: 'One Week',
-    description: '7 clears in a row.',
-  },
-  {
-    threshold: 14,
-    title: 'Consistent',
-    description: '14 clears in a row.',
-  },
-  {
-    threshold: 30,
-    title: 'Locked In',
-    description: '30 clears in a row.',
-  },
-] as const;
-
-const TITLE_LEVELS = [
-  { threshold: 0, title: 'Getting Started' },
-  { threshold: 3, title: 'Building Rhythm' },
-  { threshold: 7, title: 'One Week' },
-  { threshold: 14, title: 'Consistent' },
-  { threshold: 30, title: 'Locked In' },
-] as const;
-
-export type ProgressBadge = {
-  id: string;
-  label: string;
-  description: string;
-};
 
 export type WeeklyCompletionStats = {
   attempts: number;
@@ -87,59 +44,6 @@ export type PeriodReliability = {
   recoveryUseCase: UseCaseReliability | null;
 };
 
-export type MilestoneProgress = {
-  currentLabel: string;
-  nextLabel: string | null;
-  progressRatio: number;
-  remainingWins: number;
-};
-
-export {
-  GRACE_PASS_STREAK_INTERVAL,
-  getGracePassRecovery,
-  spendGracePass,
-  type GracePassRecovery,
-} from './grace-pass';
-
-export type GracePassStatus = {
-  banked: number;
-  /** Clears until the next pass is earned; 0 while the bank is full. */
-  clearsUntilNext: number;
-  /** When the banked pass was earned (ISO), if known. */
-  earnedAt: string | null;
-};
-
-export function getGracePassStatus(store: AlarmStore): GracePassStatus {
-  const banked = normalizeGracePassCount(store.gracePasses);
-  const streaksByAlarmId = getStreaksByCheckpoint(store);
-  // Any active checkpoint can earn the next pass, so count down to the closest one.
-  const clearsUntilNext = store.alarms
-    .filter((alarm) => alarm.isActive)
-    .map((alarm) => {
-      const streak = streaksByAlarmId.get(alarm.id)?.current ?? 0;
-      return GRACE_PASS_STREAK_INTERVAL - (streak % GRACE_PASS_STREAK_INTERVAL);
-    });
-
-  return {
-    banked,
-    clearsUntilNext: banked >= MAX_BANKED_GRACE_PASSES ? 0 : Math.min(GRACE_PASS_STREAK_INTERVAL, ...clearsUntilNext),
-    earnedAt: banked > 0 ? store.gracePassEarnedAt ?? null : null,
-  };
-}
-
-export type ProgressSummary = {
-  checkpointTitle: string;
-  currentStreakMilestone: (typeof STREAK_MILESTONES)[number] | null;
-  nextStreakMilestone: (typeof STREAK_MILESTONES)[number] | null;
-  milestoneProgress: MilestoneProgress;
-  weeklyStats: WeeklyCompletionStats;
-  activeBadges: ProgressBadge[];
-  recentWins: SuccessHistoryEntry[];
-  latestSuccess: SuccessHistoryEntry | null;
-  nextGoalCopy: string;
-  gracePass: GracePassStatus;
-};
-
 type AttemptRecord = {
   alarmId: string;
   label: string;
@@ -149,10 +53,6 @@ type AttemptRecord = {
   gracePeriodSeconds: number | null;
   useCaseType: UseCaseType;
 };
-
-function getTitleForScore(score: number) {
-  return [...TITLE_LEVELS].reverse().find((level) => score >= level.threshold)?.title ?? TITLE_LEVELS[0].title;
-}
 
 function roundAverage(values: number[]) {
   if (values.length === 0) {
@@ -184,7 +84,7 @@ function getAttemptRecords(store: AlarmStore, isInPeriod: (occurredAt: number) =
       gracePeriodSeconds: entry.gracePeriodSeconds,
       useCaseType: getUseCaseTypeForAlarm(useCaseTypesByAlarmId, entry.alarmId),
     }));
-  const failureAttempts = getCountedMisses(store.failureHistory)
+  const failureAttempts = getCountedMisses(store)
     .filter((entry) => isInPeriod(new Date(getFailureOccurrenceTimestamp(entry)).getTime()))
     .map<AttemptRecord>((entry) => ({
       alarmId: entry.alarmId,
@@ -224,72 +124,6 @@ function buildWeeklyCompletionStats(attempts: AttemptRecord[]): WeeklyCompletion
 
 export function getWeeklyCompletionStats(store: AlarmStore, now = Date.now()): WeeklyCompletionStats {
   return buildWeeklyCompletionStats(getWeeklyAttemptRecords(store, now));
-}
-
-export function getMilestoneProgress(currentStreak: number): MilestoneProgress {
-  const previousMilestone =
-    [...STREAK_MILESTONES].reverse().find((milestone) => currentStreak >= milestone.threshold) ?? null;
-  const nextMilestone = STREAK_MILESTONES.find((milestone) => currentStreak < milestone.threshold) ?? null;
-  const lowerBound = previousMilestone?.threshold ?? 0;
-  const upperBound = nextMilestone?.threshold ?? lowerBound;
-  const range = Math.max(1, upperBound - lowerBound);
-  const rawProgress = nextMilestone ? (currentStreak - lowerBound) / range : 1;
-
-  return {
-    currentLabel: previousMilestone?.title ?? TITLE_LEVELS[0].title,
-    nextLabel: nextMilestone?.title ?? null,
-    progressRatio: Math.max(0, Math.min(1, rawProgress)),
-    remainingWins: nextMilestone ? nextMilestone.threshold - currentStreak : 0,
-  };
-}
-
-function buildProgressBadges(store: AlarmStore, weeklyStats: WeeklyCompletionStats): ProgressBadge[] {
-  const latestSuccess = store.successHistory[0] ?? null;
-  const badges: ProgressBadge[] = [];
-  const streakMilestone = [...STREAK_MILESTONES]
-    .reverse()
-    .find((milestone) => store.currentStreak >= milestone.threshold);
-
-  if (streakMilestone) {
-    badges.push({
-      id: `milestone-${streakMilestone.threshold}`,
-      label: streakMilestone.title,
-      description: `${store.currentStreak} straight checkpoint clears.`,
-    });
-  }
-
-  if (weeklyStats.attempts >= 3 && weeklyStats.completionRate === 100) {
-    badges.push({
-      id: 'perfect-week',
-      label: 'Perfect Week',
-      description: `No misses across ${weeklyStats.attempts} attempts this week.`,
-    });
-  }
-
-  if (store.failureHistory.length > 0 && store.currentStreak >= 2) {
-    badges.push({
-      id: 'comeback',
-      label: 'Bounce Back',
-      description: `${store.currentStreak} wins since the last miss.`,
-    });
-  }
-
-  if (
-    latestSuccess &&
-    latestSuccess.timeToScanSeconds <= Math.max(15, Math.floor(latestSuccess.gracePeriodSeconds / 3))
-  ) {
-    badges.push({
-      id: 'fast-finish',
-      label: 'Quick Clear',
-      description: `Cleared in ${latestSuccess.timeToScanSeconds}s.`,
-    });
-  }
-
-  return badges;
-}
-
-export function getProgressBadges(store: AlarmStore, now = Date.now()): ProgressBadge[] {
-  return buildProgressBadges(store, getWeeklyCompletionStats(store, now));
 }
 
 function buildUseCaseReliability(attempts: AttemptRecord[]): UseCaseReliability[] {
@@ -383,33 +217,5 @@ export function getPeriodReliability(store: AlarmStore, period: ProgressPeriod):
     useCases,
     strongestUseCase: getStrongestUseCase(useCases),
     recoveryUseCase: getRecoveryUseCase(useCases),
-  };
-}
-
-export function getProgressSummary(store: AlarmStore, now = Date.now()): ProgressSummary {
-  const currentStreakMilestone =
-    [...STREAK_MILESTONES].reverse().find((milestone) => store.currentStreak >= milestone.threshold) ??
-    null;
-  const nextStreakMilestone =
-    STREAK_MILESTONES.find((milestone) => store.currentStreak < milestone.threshold) ?? null;
-  const milestoneProgress = getMilestoneProgress(store.currentStreak);
-  const weeklyAttempts = getWeeklyAttemptRecords(store, now);
-  const weeklyStats = buildWeeklyCompletionStats(weeklyAttempts);
-
-  return {
-    checkpointTitle: getTitleForScore(store.longestStreak),
-    currentStreakMilestone,
-    nextStreakMilestone,
-    milestoneProgress,
-    weeklyStats,
-    activeBadges: buildProgressBadges(store, weeklyStats),
-    recentWins: store.successHistory.slice(0, 3),
-    latestSuccess: store.successHistory[0] ?? null,
-    nextGoalCopy: nextStreakMilestone
-      ? `${milestoneProgress.remainingWins} more ${
-          milestoneProgress.remainingWins === 1 ? 'win' : 'wins'
-        } to reach ${nextStreakMilestone.title}.`
-      : 'You are in the highest streak tier.',
-    gracePass: getGracePassStatus(store),
   };
 }

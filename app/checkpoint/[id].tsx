@@ -3,6 +3,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Linking, Platform, Pressable, StyleSheet, Text, View, type ViewInstance } from 'react-native';
 import { useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router';
 
+import { DaysRow } from '@/components/days-row';
 import { allowReminders, useAllowAlarms } from '@/components/reach-warning';
 import { AppScreen } from '@/components/ui/app-screen';
 import { AppButton } from '@/components/ui/app-button';
@@ -45,7 +46,6 @@ import { getProof, getProofCodeType } from '@/lib/checkpoint-completion';
 import { STEPS_TO_WALK, getWalkFallbackNote } from '@/lib/checkpoint-steps-plan';
 import { isTagReaderAvailable } from '@/lib/checkpoint-tag';
 import { TAG_FALLBACK_NOTE } from '@/lib/checkpoint-tag-plan';
-import { getCheckpointStreaks } from '@/lib/checkpoint-streak';
 import {
   describeFallback,
   getNextFallback,
@@ -59,11 +59,11 @@ import { DayOff, getDayOff, MAX_PAUSE_DAYS, planPauseUntil, planSkipNextRun } fr
 import { canCheckInEarly } from '@/lib/early-check-in';
 import { haptics } from '@/lib/haptics';
 import { getNotificationPermissionState, isNotificationPermissionEnabled } from '@/lib/notifications';
-import { getProgressSummary, ProgressSummary } from '@/lib/progress';
 import { findCrowdingAlarm } from '@/lib/ring-spacing-plan';
 import { getCheckpointSocialDescription } from '@/lib/social/settings';
 import { getStillUpSetting } from '@/lib/still-up-plan';
 import { GUEST_STORAGE_SCOPE } from '@/lib/storage';
+import { getWeekRecord, WeekRecord } from '@/lib/week-marks';
 import { useAppDialog } from '@/providers/app-dialog-provider';
 import { useSocialSession } from '@/providers/social-session-provider';
 import { Alarm, AlarmStore, FailureHistoryEntry, SuccessHistoryEntry } from '@/types/alarm';
@@ -74,11 +74,9 @@ type CheckpointDetailsState = {
   /** All of them, to name the one in the way of an alarm. */
   alarms: Alarm[];
   dayOff: DayOff | null;
-  progressSummary: ProgressSummary | null;
   successes: SuccessHistoryEntry[];
   failures: FailureHistoryEntry[];
-  currentStreak: number;
-  longestStreak: number;
+  week: WeekRecord | null;
 };
 
 function createEmptyCheckpointDetailsState(): CheckpointDetailsState {
@@ -86,11 +84,9 @@ function createEmptyCheckpointDetailsState(): CheckpointDetailsState {
     alarm: null,
     alarms: [],
     dayOff: null,
-    progressSummary: null,
     successes: [],
     failures: [],
-    currentStreak: 0,
-    longestStreak: 0,
+    week: null,
   };
 }
 
@@ -105,17 +101,10 @@ function getCheckpointDetailsState(store: AlarmStore, checkpointId: string): Che
     alarm,
     alarms: store.alarms,
     dayOff: alarm ? getDayOff(alarm, store) : null,
-    progressSummary: getProgressSummary(store),
     successes: store.successHistory.filter((entry) => entry.alarmId === checkpointId),
-    failures: getCountedMisses(store.failureHistory).filter((entry) => entry.alarmId === checkpointId),
-    ...getCheckpointStreakState(store, checkpointId),
+    failures: getCountedMisses(store).filter((entry) => entry.alarmId === checkpointId),
+    week: getWeekRecord(store, new Date(), checkpointId),
   };
-}
-
-function getCheckpointStreakState(store: AlarmStore, checkpointId: string) {
-  const streaks = getCheckpointStreaks(store, checkpointId);
-
-  return { currentStreak: streaks.current, longestStreak: streaks.longest };
 }
 
 function getCachedCheckpointDetailsState(checkpointId: string, storageScope: string) {
@@ -207,8 +196,8 @@ function formatRunDay(date: Date) {
 
 function formatDayOffSummary(dayOff: DayOff) {
   return dayOff.skippedCount === 1
-    ? `Skipping ${formatRunDay(dayOff.skippedRun)}. Your streak is safe.`
-    : `Paused until ${formatRunDay(dayOff.resumesAt)}. Your streak is safe.`;
+    ? `Skipping ${formatRunDay(dayOff.skippedRun)}. It won’t count as missed.`
+    : `Paused until ${formatRunDay(dayOff.resumesAt)}. Nothing counts as missed until then.`;
 }
 
 /** The first day worth pausing until: the one after the next run. */
@@ -697,11 +686,11 @@ export default function CheckpointDetailsScreen() {
           {canTakeDayOff ? (
             <>
               <DetailActionRow
-                accessibilityHint="Skips one run without breaking the streak"
+                accessibilityHint="Skips one run, which won’t count as missed"
                 description={
                   nextSkipDate
                     ? `This week’s skip is used. Available again ${formatRunDay(nextSkipDate)}.`
-                    : 'Take one run off without breaking your streak.'
+                    : 'Take one run off. It won’t count as missed.'
                 }
                 disabled={isChangingDayOff}
                 label="Skip next run"
@@ -781,19 +770,22 @@ export default function CheckpointDetailsScreen() {
                 state.failures.filter((entry) => entry.doneLateAt).length
               )}
           </Text>
-        ) : (
+        ) : null}
+        {attemptCount > 0 ? (
           <View style={[styles.rows, { borderBottomColor: colors.line }]}>
-            <ReadingRow
-              helper={`${state.successes.length} of ${attemptCount} cleared`}
-              label="Reliability"
-              value={`${clearRateValue}%`}
-            />
-            <ReadingRow helper={`Best ${state.longestStreak}`} label="Streak" value={`${state.currentStreak}`} />
-            {averageClearSeconds !== null ? (
+            {state.week ? <DaysRow record={state.week} /> : null}
+            {attemptCount >= 5 ? (
+              <ReadingRow
+                helper={`${state.successes.length} of ${attemptCount} cleared`}
+                label="Reliability"
+                value={`${clearRateValue}%`}
+              />
+            ) : null}
+            {attemptCount >= 5 && averageClearSeconds !== null ? (
               <ReadingRow helper={`From ${noun} to check-in`} label="Average time" value={`${averageClearSeconds}s`} />
             ) : null}
           </View>
-        )}
+        ) : null}
       </View>
 
       {alarm.notes ? (

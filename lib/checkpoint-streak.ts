@@ -7,6 +7,10 @@ import {
 } from '../types/alarm';
 
 /**
+ * How many check-ins a checkpoint has had without a miss between them. The app shows days instead
+ * (lib/week-marks.ts); from here only the longest run ever is still shown, in Progress. The rest is
+ * kept up to date for older versions of the app, which read it from shared events and saved data.
+ *
  * Streaks are replayed from saved history, per checkpoint. History is capped, so
  * attempts that fall off the end are folded into that checkpoint's `streakCarry`
  * and the replay starts from there. Otherwise the cap would also cap the streak.
@@ -16,12 +20,6 @@ export type StreakHistory = Pick<AlarmStore, 'successHistory' | 'failureHistory'
 export type CheckpointStreaks = {
   current: number;
   longest: number;
-};
-
-export type HeadlineStreak = {
-  alarmId: string;
-  label: string;
-  count: number;
 };
 
 type StreakAttempt = {
@@ -99,43 +97,18 @@ export function getCheckpointStreaks(history: StreakHistory, alarmId: string): C
   return getStreaksByCheckpoint(history).get(alarmId) ?? { current: 0, longest: 0 };
 }
 
-/** The checkpoint's latest attempt that counts. Forgiven misses are skipped. */
-export function getLatestStreakOutcome(history: StreakHistory, alarmId: string) {
-  const latest = getAttempts(history)
-    .filter((attempt) => attempt.alarmId === alarmId && attempt.outcome !== 'forgiven')
-    .pop();
-
-  return latest?.outcome ?? null;
-}
-
 /**
- * The one streak shown for the whole app: the longest run going right now among
- * checkpoints that still exist. Deleted checkpoints can't be missed, so they don't count.
+ * Recompute the store's app-wide streak totals after its history or checkpoints change. The current
+ * one is the longest run going among checkpoints that still exist; a deleted one can't be missed.
  */
-export function getHeadlineStreak(
-  store: StreakHistory & { alarms: Pick<AlarmStore['alarms'][number], 'id' | 'label'>[] }
-): HeadlineStreak | null {
-  const streaksByAlarmId = getStreaksByCheckpoint(store);
-  let headline: HeadlineStreak | null = null;
-
-  for (const alarm of store.alarms) {
-    const count = streaksByAlarmId.get(alarm.id)?.current ?? 0;
-
-    if (count > (headline?.count ?? 0)) {
-      headline = { alarmId: alarm.id, label: alarm.label, count };
-    }
-  }
-
-  return headline;
-}
-
-/** Recompute the store's app-wide streak totals after its history or checkpoints change. */
 export function withStreakTotals(store: AlarmStore): AlarmStore {
-  const longest = [...getStreaksByCheckpoint(store).values()].map((streaks) => streaks.longest);
+  const streaksByAlarmId = getStreaksByCheckpoint(store);
+  const current = store.alarms.map((alarm) => streaksByAlarmId.get(alarm.id)?.current ?? 0);
+  const longest = [...streaksByAlarmId.values()].map((streaks) => streaks.longest);
 
   return {
     ...store,
-    currentStreak: getHeadlineStreak(store)?.count ?? 0,
+    currentStreak: Math.max(0, ...current),
     longestStreak: Math.max(store.longestStreak, ...longest),
   };
 }

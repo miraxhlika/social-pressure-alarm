@@ -1,15 +1,27 @@
 import type { AlarmStore, FailureHistoryEntry } from '../types/alarm';
-import { MAX_BANKED_GRACE_PASSES, normalizeGracePassCount } from './grace-pass';
 
 /**
- * Keeps Grace Passes the same on every phone of one account. The account holds a list of passes
- * earned and used; a phone banks a pass when the newest one earned is later than the newest one
- * used. No React Native imports so Deno can test it.
+ * Grace Passes are retired: this version neither earns, offers nor spends them. Older versions on the
+ * same account still do, so a pass used on another phone keeps forgiving its miss here, and a pass
+ * banked here is kept and still reaches the account for them.
+ *
+ * The account holds a list of passes earned and used; a phone banks a pass when the newest one earned
+ * is later than the newest one used. No React Native imports so Deno can test it.
  */
+
+const MAX_BANKED_GRACE_PASSES = 1;
 
 export type GracePassEvent =
   | { kind: 'earned'; occurredAt: string }
   | { kind: 'used'; occurredAt: string; alarmId: string; missedAt: string };
+
+export function normalizeGracePassCount(value: unknown) {
+  if (typeof value !== 'number' || Number.isNaN(value)) {
+    return 0;
+  }
+
+  return Math.max(0, Math.min(MAX_BANKED_GRACE_PASSES, Math.trunc(value)));
+}
 
 type GracePassBank = Pick<AlarmStore, 'gracePasses' | 'gracePassEarnedAt'>;
 

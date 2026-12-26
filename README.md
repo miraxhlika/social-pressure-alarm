@@ -82,9 +82,17 @@ npx supabase functions deploy delete-account
 
 Release an app version with **Delete account** only after the function is deployed.
 
+## Counting days
+
+Today, Progress, each checkpoint and the widgets say how many of the last seven days had nothing missed, such as "5 of 7 days".
+
+- `lib/week-marks.ts` holds the rule, for the number and for the seven marks drawn beside it. A day counts once a run on it is finished. Days off, days with nothing due and practice are left out of both numbers, so three runs a week read as "3 of 3 days".
+- This replaced streaks and Grace Passes. Nothing old was deleted: misses forgiven by a pass stay forgiven, and Progress still shows the longest run.
+- Older versions of the app share the same account, so streaks are still worked out and sent with every check-in (`lib/checkpoint-streak.ts`), and passes earned or used on another phone are still read, applied and passed on (`lib/grace-pass-sync.ts`).
+
 ## Logging a miss late
 
-After a miss, **I did it late** adds the time the person did it. It stays a miss: streaks, percentages, badges, widgets and Grace Passes don't change, and the circle gets no notification. It can be added, changed or undone within 24 hours of the scheduled time, unless the checkpoint was tried again.
+After a miss, **I did it late** adds the time the person did it. It stays a miss: the day count, percentages and widgets don't change, and the circle gets no notification. It can be added, changed or undone within 24 hours of the scheduled time, unless the checkpoint was tried again.
 
 - `lib/late-log-plan.ts` holds the rules. When two phones disagree, the newest change wins, including an undo.
 - `supabase/migrations/20261225090000_log_checkpoint_late.sql` adds the `log_checkpoint_late` function, which puts the time on the person's own missed event. Until it is applied, the time shows only on the phone, and each full load tries again.
@@ -320,16 +328,16 @@ xcrun simctl spawn booted defaults write com.miraxhlika.socialpressurealarm chec
 
 The same widget extension also ships the WidgetKit widgets, so there is still only one extension target to sign:
 
-- **Next Checkpoint** (Home Screen, small and medium): next checkpoint time, title, streak, and on medium a live countdown plus today's `2 of 3 cleared` progress.
-- **Checkpoint** (Lock Screen, rectangular and circular): next checkpoint time and streak at a glance.
+- **Next Checkpoint** (Home Screen, small and medium): next checkpoint time, title and `5 of 7 days`, and on medium a live countdown plus today's `2 of 3`.
+- **Checkpoint** (Lock Screen, rectangular and circular): next checkpoint time and `5 of 7 days` at a glance.
 
 Tapping a widget opens `socialpressurealarm://checkpoint/<id>`, or `socialpressurealarm://ringing?alarmId=<id>` while the check-in window is open, or the app's home screen when no checkpoint is set.
 
 How the data gets there:
 
 - `lib/widget-snapshot-plan.ts` builds a compact JSON snapshot from the alarm store (pure, tested by `npm run test:scheduling`).
-- `lib/widget-snapshot.ts` writes it to the App Group `UserDefaults` (`group.com.miraxhlika.socialpressurealarm`) through the local `modules/checkpoint-widget-bridge/` module, then calls `WidgetCenter.shared.reloadAllTimelines()`. It runs on every store write (create, edit, delete, clear, miss, Grace Pass, hydration), skips the write when nothing visible changed, and does nothing on Android, on web, in Expo Go, or in builds without the App Group.
-- `targets/checkpoint-live-activity/CheckpointWidgetSnapshot.swift` decodes the snapshot and builds a timeline with entries at each checkpoint's start and deadline and at midnight, so the widgets move on to the next checkpoint and reset today's count without the app running.
+- `lib/widget-snapshot.ts` writes it to the App Group `UserDefaults` (`group.com.miraxhlika.socialpressurealarm`) through the local `modules/checkpoint-widget-bridge/` module, then calls `WidgetCenter.shared.reloadAllTimelines()`. It runs on every store write (create, edit, delete, clear, miss, hydration), skips the write when nothing visible changed, and does nothing on Android, on web, in Expo Go, or in builds without the App Group.
+- `targets/checkpoint-live-activity/CheckpointWidgetSnapshot.swift` decodes the snapshot and builds a timeline with entries at each checkpoint's start and deadline and at midnight, so the widgets move on to the next checkpoint and reset today's count without the app running. The snapshot holds the week as separate days, so the week moves on at midnight too. Once a window closes that the app hasn't reported on, that day may have been missed, so the widgets leave the count out until the app writes again.
 - The snapshot keys, App Group id, and storage key are duplicated in TypeScript and Swift. `npm run test:scheduling` fails if they drift.
 
 ### App Group provisioning (EAS)

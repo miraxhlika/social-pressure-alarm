@@ -104,10 +104,6 @@ private struct ClockText: View {
   }
 }
 
-private func streakText(_ streak: Int) -> String {
-  streak > 0 ? "\(streak) in a row" : "No streak yet"
-}
-
 /// "Due in 2 hr, 5 min" while upcoming; "Closes in 4:12" while the window is open.
 private struct CountdownLine: View {
   let checkpoint: ResolvedCheckpoint
@@ -186,11 +182,12 @@ private struct SmallCheckpointView: View {
           .font(.system(size: 15, weight: .medium))
           .foregroundStyle(palette.ink)
           .lineLimit(1)
-        if entry.currentStreak > 0 {
-          Text(streakText(entry.currentStreak))
+        if let days = entry.daysKept {
+          Text(days.text)
             .font(.system(size: 13))
             .monospacedDigit()
             .foregroundStyle(palette.inkSoft)
+            .accessibilityLabel(days.spokenText)
         }
       } else {
         EmptyCheckpointMessage(palette: palette)
@@ -251,15 +248,19 @@ private struct MediumCheckpointView: View {
               .foregroundStyle(palette.inkSoft)
           }
         }
-        Text(streakText(entry.currentStreak))
-          .font(.system(size: 13))
-          .monospacedDigit()
-          .foregroundStyle(palette.inkSoft)
-          .lineLimit(1)
+        if let days = entry.daysKept {
+          Text(days.text)
+            .font(.system(size: 13))
+            .monospacedDigit()
+            .foregroundStyle(palette.inkSoft)
+            .lineLimit(1)
+        }
       }
       .accessibilityElement(children: .ignore)
       .accessibilityLabel(
-        "\(entry.todayClearedCount) of \(entry.todayTotalCount) cleared today. \(streakText(entry.currentStreak))."
+        ["\(entry.todayClearedCount) of \(entry.todayTotalCount) cleared today.", entry.daysKept?.spokenText]
+          .compactMap { $0 }
+          .joined(separator: " ")
       )
     }
   }
@@ -298,14 +299,14 @@ private struct RectangularCheckpointView: View {
           }
           Text(checkpoint.label)
             .font(.system(size: 14, weight: .semibold))
-          Text(entry.phase == .ringing ? "Check in now" : streakText(entry.currentStreak))
+          Text(entry.phase == .ringing ? "Check in now" : entry.daysKept?.text ?? captionText(entry))
             .font(.system(size: 12, weight: .medium))
             .monospacedDigit()
             .foregroundStyle(.secondary)
         } else {
           Text("Nothing set")
             .font(.system(size: 15, weight: .semibold))
-          Text(entry.currentStreak > 0 ? streakText(entry.currentStreak) : "Tap to add one")
+          Text(entry.daysKept?.text ?? "Tap to add one")
             .font(.system(size: 13, weight: .medium))
             .foregroundStyle(.secondary)
         }
@@ -355,13 +356,13 @@ private struct CircularCheckpointView: View {
               .font(Numerals.medium(size * 0.21))
               .minimumScaleFactor(0.6)
               .lineLimit(1)
-            if entry.currentStreak > 0 {
-              HStack(spacing: 1) {
-                Image(systemName: "flame.fill")
-                Text("\(entry.currentStreak)")
-                  .monospacedDigit()
-              }
-              .font(.system(size: size * 0.14, weight: .medium))
+            if let days = entry.daysKept {
+              // Spelled out, because "5/7" beside a time reads as a date.
+              Text("\(days.kept) of \(days.counted)")
+                .font(.system(size: size * 0.14, weight: .medium))
+                .monospacedDigit()
+                .minimumScaleFactor(0.7)
+                .lineLimit(1)
             }
           }
           .frame(width: size * 0.48)
@@ -382,7 +383,7 @@ private struct CircularCheckpointView: View {
     }
     let parts = ClockParts(checkpoint.firesAt)
     let time = [parts.time, parts.period].compactMap { $0 }.joined(separator: " ")
-    return "\(checkpoint.label) at \(time). \(streakText(entry.currentStreak))."
+    return ["\(checkpoint.label) at \(time).", entry.daysKept?.spokenText].compactMap { $0 }.joined(separator: " ")
   }
 }
 
@@ -437,7 +438,7 @@ struct CheckpointHomeWidget: Widget {
       HomeCheckpointEntryView(entry: entry)
     }
     .configurationDisplayName("Next Checkpoint")
-    .description("Your next checkpoint, today's clears, and your streak.")
+    .description("Your next checkpoint, today's check-ins, and your last 7 days.")
     .supportedFamilies([.systemSmall, .systemMedium])
   }
 }
@@ -450,7 +451,7 @@ struct CheckpointLockScreenWidget: Widget {
       LockScreenCheckpointEntryView(entry: entry)
     }
     .configurationDisplayName("Checkpoint")
-    .description("Next checkpoint time and streak at a glance.")
+    .description("Your next checkpoint and your last 7 days.")
     .supportedFamilies([.accessoryRectangular, .accessoryCircular])
   }
 }
