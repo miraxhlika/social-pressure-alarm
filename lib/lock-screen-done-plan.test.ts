@@ -29,6 +29,15 @@ Deno.test('only plain confirm checkpoints can be finished from the Lock Screen',
   assertEquals(canFinishFromLockScreen({ ...alarm, checklistItems: [{ id: '1', label: 'Water' }] }), false);
 });
 
+Deno.test('Done never stands in for walking or for a tag', () => {
+  const walk = { ...alarm, proofMethod: 'walk' } as Alarm;
+  const tag = { ...alarm, proofMethod: 'tag', proofTagId: 'tag1:a1' } as Alarm;
+  assertEquals([canFinishFromLockScreen(walk), canFinishFromLockScreen(tag)], [false, false]);
+  // Also a tap on a reminder that still had the button.
+  assertEquals([planLockScreenClears([walk], [tap]), planLockScreenClears([tag], [tap])], [[], []]);
+  assertEquals(canFinishFromLockScreen({ ...alarm, proofMethod: 'confirm' }), true);
+});
+
 Deno.test('a tap inside the window clears the run at the time it was tapped', () => {
   assertEquals(planLockScreenClears([alarm], [tap, tap]), [
     { alarmId: 'meds', scheduledFor: '2026-12-16T07:00:00.000Z', capturedAt: '2026-12-16T07:03:00.000Z' },

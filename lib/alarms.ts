@@ -12,6 +12,7 @@ import {
   MAX_CHECKPOINT_PRESETS,
   RepeatSchedule,
   RepeatWeekday,
+  ShownProofMethod,
   SuccessHistoryEntry,
 } from '@/types/alarm';
 import { endRingsForRun, getAttentionOnThisPhone, removeRings } from '@/lib/alarm-engine';
@@ -31,7 +32,12 @@ import {
   rezoneOneTimeOccurrence,
 } from '@/lib/alarm-schedule';
 import { normalizeAttention } from '@/lib/attention-plan';
-import { normalizeChecklistItems, normalizeCompletionMethod } from '@/lib/checkpoint-completion';
+import {
+  normalizeChecklistItems,
+  normalizeCompletionMethod,
+  normalizeProof,
+  normalizeShownProof,
+} from '@/lib/checkpoint-completion';
 import { normalizeUseCaseType } from '@/lib/checkpoint-templates';
 import { normalizeNotificationSoundId } from '@/lib/notification-sounds';
 import {
@@ -308,6 +314,7 @@ function normalizeAlarm(rawAlarm: unknown): Alarm | null {
     soundId: normalizeNotificationSoundId(legacyAlarm.soundId),
     attention: normalizeAttention(legacyAlarm.attention),
     stillUpMinutes: normalizeStillUpMinutes(legacyAlarm.stillUpMinutes),
+    ...normalizeProof(legacyAlarm.proofMethod, legacyAlarm.proofTagId),
     ...normalizeRepeat(legacyAlarm.repeatSchedule, legacyAlarm.repeatDays),
     timezone:
       getTrimmedString(legacyAlarm.timezone) && isValidTimezone(getTrimmedString(legacyAlarm.timezone) as string)
@@ -462,6 +469,7 @@ function normalizeSuccessEntry(rawEntry: unknown): SuccessHistoryEntry | null {
       rawEntry.completionMethod === 'confirm' || rawEntry.completionMethod === 'scan'
         ? rawEntry.completionMethod
         : undefined,
+    proofMethod: normalizeShownProof(rawEntry.proofMethod),
   };
 }
 
@@ -550,6 +558,8 @@ type ResolveAlarmOutcomeInStoreOptions = {
   isActive?: boolean;
   /** Set when the person ended the alarm without checking in. */
   emergencyStoppedAt?: string;
+  /** What the person did to check in, when it was more than a button. */
+  shownProof?: ShownProofMethod;
 };
 
 export type ResolveAlarmOutcomeInStoreResult = {
@@ -628,6 +638,7 @@ export function resolveAlarmOutcomeInStore(
           ),
           gracePeriodSeconds: alarm.gracePeriodSeconds,
           completionMethod: alarm.completionMethod,
+          proofMethod: options.shownProof,
         }
       : null;
   const nextHistory = trimStreakHistory({
@@ -682,6 +693,7 @@ export function resolveAlarmOutcomeInStore(
       timeToScanSeconds:
         successEntry && !wasClearedEarly(successEntry) ? successEntry.timeToScanSeconds : undefined,
       completionMethod: alarm.completionMethod,
+      proofMethod: successEntry?.proofMethod,
       checklistItemCount: alarm.checklistItems?.length ?? 0,
       weeklyCompletionRate: weeklyStats.completionRate,
       weeklySuccesses: weeklyStats.successes,
@@ -1589,6 +1601,7 @@ async function enqueueRecentGuestHistoryForSync(
         gracePeriodSeconds: entry.gracePeriodSeconds,
         timeToScanSeconds: entry.timeToScanSeconds,
         completionMethod: entry.completionMethod,
+        proofMethod: entry.proofMethod,
         weeklyCompletionRate: 0,
         weeklySuccesses: 0,
         weeklyFailures: 0,
@@ -2285,6 +2298,8 @@ export async function resolveAlarm(
     capturedAt: string;
     /** The person ended the alarm without checking in. Allowed before the window closes. */
     emergencyStoppedAt?: string;
+    /** What they did to check in. Left out when they confirmed with a button. */
+    shownProof?: ShownProofMethod;
   }
 ) {
   const scope = await getActiveStorageScope();
@@ -2308,6 +2323,7 @@ export async function resolveAlarm(
       capturedAt: options.capturedAt,
       resolvedAt: options.capturedAt,
       emergencyStoppedAt: options.emergencyStoppedAt,
+      shownProof: options.shownProof,
     });
 
     if (!resolution) {

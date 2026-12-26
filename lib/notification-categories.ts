@@ -1,4 +1,4 @@
-import type { UseCaseType } from '../types/alarm';
+import type { ProofMethod, UseCaseType } from '../types/alarm';
 import { normalizeBedtimeFix, type BedtimeFix } from './bedtime-check-plan';
 import { canFinishFromLockScreen } from './lock-screen-done-plan';
 import { BEDTIME_CHECK_KIND } from './notification-identity';
@@ -133,6 +133,8 @@ export const NOTIFICATION_CATEGORY_DEFINITIONS: readonly NotificationCategoryDef
 
 export type CheckpointCategoryAlarmInput = {
   completionMethod?: 'confirm' | 'scan';
+  proofMethod?: ProofMethod;
+  proofTagId?: string;
   checklistItems?: { id: string; label: string }[];
   useCaseType?: UseCaseType;
 };

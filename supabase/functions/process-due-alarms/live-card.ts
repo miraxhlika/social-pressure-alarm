@@ -12,6 +12,8 @@ export type LiveCardAlarm = {
   grace_period_seconds: number;
   completion_method?: string | null;
   proof_code_type?: string | null;
+  proof_method?: string | null;
+  proof_tag_id?: string | null;
   checklist_items?: unknown;
   place_object?: string | null;
   use_case_type?: string | null;
@@ -27,6 +29,8 @@ export const LIVE_CARD_LEAD_SECONDS = 110;
 const APP_SCHEME = 'socialpressurealarm';
 /** Apple refuses more than 4 KB. The card shows one line of each anyway. */
 const MAX_TEXT_LENGTH = 200;
+/** Same as in `lib/checkpoint-steps-plan.ts`. */
+const STEPS_TO_WALK = 30;
 /** Swift reads a date without a format as seconds since 2001, and Apple allows no other. */
 const SWIFT_REFERENCE_DATE_SECONDS = Date.UTC(2001, 0, 1) / 1000;
 
@@ -48,6 +52,11 @@ function hasChecklist(items: unknown) {
   return Array.isArray(items) && items.some((item) => typeof item?.label === 'string' && item.label.trim());
 }
 
+/** Same as `getProof(alarm) === 'tag'`. A code always wins. */
+function hasTag(alarm: LiveCardAlarm) {
+  return alarm.completion_method === 'confirm' && alarm.proof_method === 'tag' && Boolean(alarm.proof_tag_id);
+}
+
 /** Same as `getCheckpointActivityBadge`. */
 export function getLiveCardBadge(alarm: LiveCardAlarm) {
   if (hasChecklist(alarm.checklist_items)) {
@@ -58,7 +67,12 @@ export function getLiveCardBadge(alarm: LiveCardAlarm) {
     return { kind: 'scan', label: alarm.proof_code_type === 'barcode' ? 'Barcode Scan' : 'QR Scan' };
   }
 
-  return { kind: 'confirm', label: 'Open to check in' };
+  if (alarm.proof_method === 'walk') {
+    return { kind: 'confirm', label: `Walk ${STEPS_TO_WALK} steps` };
+  }
+
+  // Without a tag to compare with, the app falls back to its button.
+  return { kind: 'confirm', label: hasTag(alarm) ? 'Tap your tag' : 'Open to check in' };
 }
 
 /** Same as `getEnteredPlace`: only a place the person typed. */
@@ -66,7 +80,9 @@ function getPlace(alarm: LiveCardAlarm) {
   const place = alarm.place_object?.trim() ?? '';
   const isOwnName = place.toLocaleLowerCase() === alarm.label.trim().toLocaleLowerCase();
   const isUnusedExample =
-    alarm.completion_method === 'confirm' && place === (EXAMPLE_PLACES[alarm.use_case_type ?? ''] ?? '');
+    alarm.completion_method === 'confirm' &&
+    !hasTag(alarm) &&
+    place === (EXAMPLE_PLACES[alarm.use_case_type ?? ''] ?? '');
 
   return isOwnName || isUnusedExample ? '' : place;
 }

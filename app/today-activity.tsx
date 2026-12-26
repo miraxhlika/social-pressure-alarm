@@ -67,8 +67,8 @@ function getTodayActivityEvents(store: AlarmStore): TodayActivityEvent[] {
     .map<TodayActivityEvent>((entry) => ({
       alarmId: entry.alarmId,
       description: wasClearedEarly(entry)
-        ? `${getCompletionMethodLabel(entry.completionMethod)}, ahead of time`
-        : `${getCompletionMethodLabel(entry.completionMethod)} in ${entry.timeToScanSeconds} s`,
+        ? `${getCompletionMethodLabel(entry.completionMethod, entry.proofMethod)}, ahead of time`
+        : `${getCompletionMethodLabel(entry.completionMethod, entry.proofMethod)} in ${entry.timeToScanSeconds} s`,
       id: `clear-${entry.alarmId}-${entry.confirmedAt}`,
       occurredAt: getSuccessOccurrenceTimestamp(entry),
       statusLabel: 'Cleared',

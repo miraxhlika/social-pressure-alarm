@@ -1,4 +1,4 @@
-import { normalizeChecklistItems } from '../../../lib/checkpoint-completion.ts';
+import { normalizeChecklistItems, normalizeProof } from '../../../lib/checkpoint-completion.ts';
 import { CHECKPOINT_TEMPLATES } from '../../../lib/checkpoint-templates.ts';
 import { buildCheckpointActivityPayload } from '../../../lib/live-activity-plan.ts';
 import type { Alarm } from '../../../types/alarm.ts';
@@ -39,6 +39,7 @@ function toAppAlarm(row: LiveCardAlarm) {
     gracePeriodSeconds: row.grace_period_seconds,
     completionMethod: row.completion_method,
     proofCodeType: row.proof_code_type ?? undefined,
+    ...normalizeProof(row.proof_method, row.proof_tag_id),
     checklistItems: normalizeChecklistItems(row.checklist_items),
     placeObject: row.place_object ?? undefined,
     useCaseType: row.use_case_type,
@@ -51,6 +52,12 @@ Deno.test('the server card says exactly what the app’s own card says', () => {
     { completion_method: 'scan', proof_code_type: 'qr' },
     { completion_method: 'scan', proof_code_type: 'barcode' },
     { completion_method: 'scan', proof_code_type: null },
+    { completion_method: 'confirm', proof_code_type: null, proof_method: 'confirm' },
+    { completion_method: 'confirm', proof_code_type: null, proof_method: 'walk' },
+    { completion_method: 'confirm', proof_code_type: null, proof_method: 'tag', proof_tag_id: `tag1:${'a1'.repeat(32)}` },
+    { completion_method: 'confirm', proof_code_type: null, proof_method: 'tag', proof_tag_id: null },
+    // An older app version changed a walk to a code.
+    { completion_method: 'scan', proof_code_type: 'qr', proof_method: 'walk' },
   ];
   const checklists = [[], [{ id: 'a', label: 'Keys' }], [{ id: 'a', label: '  ' }], null];
   let compared = 0;
@@ -83,7 +90,7 @@ Deno.test('the server card says exactly what the app’s own card says', () => {
     }
   }
 
-  assertEquals(compared, CHECKPOINT_TEMPLATES.length * 4 * 4 * 5 * 3);
+  assertEquals(compared, CHECKPOINT_TEMPLATES.length * proofs.length * 4 * 5 * 3);
 });
 
 Deno.test('the payload has every field the Swift card needs, and no other', () => {

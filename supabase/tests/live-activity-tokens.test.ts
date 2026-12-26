@@ -144,6 +144,8 @@ Deno.test('who may touch the tokens', async (t) => {
 
   await t.step('an account keeps ten phones at most, and always the newest', async () => {
     for (let index = 0; index < 12; index += 1) {
+      // PGlite's clock ticks in milliseconds, so two phones could otherwise be equally new.
+      await db.query(`update live_activity_tokens set updated_at = updated_at - interval '1 minute' where user_id = $1`, [ANA]);
       await as(db, ANA, register(`${'0'.repeat(62)}${10 + index}`));
     }
     const kept = ((await as(db, ANA, READ_TOKENS)) as Row[]).map((row) => String(row.start_token).slice(-2));

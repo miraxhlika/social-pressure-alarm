@@ -6,6 +6,7 @@ import { Plot } from '@/components/ui/plot';
 import { Radius, Spacing, TextPresets, getAppColors } from '@/constants/theme';
 import { useColorScheme } from '@/hooks/use-color-scheme';
 import { formatAlarmTime } from '@/lib/alarms';
+import { getProof } from '@/lib/checkpoint-completion';
 import { haptics } from '@/lib/haptics';
 import { applyMissSuggestion, readMissReasons, saveMissReason, settleMissSuggestion } from '@/lib/miss-reasons';
 import { MISS_REASONS, MissReason, MissReasonRecord, MissSuggestion, getMissSuggestion } from '@/lib/miss-reasons-plan';
@@ -27,7 +28,7 @@ const REASON_IN_SENTENCE: Record<MissReason, string> = {
   did_it: 'was done without a check-in',
 };
 
-function getSuggestionCopy(suggestion: MissSuggestion) {
+function getSuggestionCopy(suggestion: MissSuggestion, alarm: Alarm) {
   switch (suggestion.kind) {
     case 'move_later': {
       const time = formatAlarmTime(suggestion.hour, suggestion.minute);
@@ -48,6 +49,15 @@ function getSuggestionCopy(suggestion: MissSuggestion) {
       };
     }
     case 'use_confirm':
+      if (getProof(alarm) === 'tag') {
+        return {
+          title: 'Check in without the tag?',
+          detail: 'You confirm with a button instead, so it works anywhere.',
+          confirmLabel: 'Switch to Confirm',
+          done: 'Switched to Confirm.',
+        };
+      }
+
       return {
         title: 'Check in without the code?',
         detail: 'You confirm with a button instead, so it works anywhere. The code stays in your saved codes.',
@@ -104,7 +114,7 @@ export function MissReasonCard({
 
   const selected = records.find((record) => record.missKey === missKey)?.reason ?? null;
   const suggestion = doneMessage ? null : getMissSuggestion(alarm, records, missKey, isLastCallOn);
-  const copy = suggestion ? getSuggestionCopy(suggestion) : null;
+  const copy = suggestion ? getSuggestionCopy(suggestion, alarm) : null;
   const isDisabled = disabled || isSaving || doneMessage !== null;
 
   const save = async (run: () => Promise<void>) => {

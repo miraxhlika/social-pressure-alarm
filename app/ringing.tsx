@@ -38,6 +38,7 @@ import {
   ProofScannerReticle,
 } from '@/components/proof-code-camera';
 import { EmergencyStop, EmergencyStopSaveResult } from '@/components/emergency-stop';
+import { WalkPrompt } from '@/components/walk-prompt';
 import { AppButton } from '@/components/ui/app-button';
 import { AppCard } from '@/components/ui/app-card';
 import { GlassMaterial, GlassSurface } from '@/components/ui/glass-surface';
@@ -65,6 +66,7 @@ import {
   withAlpha,
 } from '@/constants/theme';
 import { useColorScheme } from '@/hooks/use-color-scheme';
+import { useShownSteps, useWalkedSteps } from '@/hooks/use-walked-steps';
 import { endRingsForRun, getAttentionOnThisPhone, getNextRingInRun, silenceRings } from '@/lib/alarm-engine';
 import {
   createNextAlarmDateForSchedule,
@@ -81,7 +83,11 @@ import {
 import { getRepeatRule } from '@/lib/alarm-schedule';
 import { trackAnalyticsEvent } from '@/lib/analytics';
 import { cancelSystemAlarm, listSystemAlarms, silenceSystemAlarm } from '@/lib/checkpoint-alarm';
-import { getCheckpointLiveCopy, getCheckpointTemplate } from '@/lib/checkpoint-templates';
+import { getProof } from '@/lib/checkpoint-completion';
+import { STEPS_TO_WALK, getCatchUpMs, hasWalkedEnough } from '@/lib/checkpoint-steps-plan';
+import { closeTagSheet, isTagReaderAvailable, readTag } from '@/lib/checkpoint-tag';
+import { getTagCheckIn } from '@/lib/checkpoint-tag-plan';
+import { getCheckpointLiveCopy, getCheckpointTemplate, getUnscannedPrompt } from '@/lib/checkpoint-templates';
 import { readCheckedItemIds, saveCheckedItemIds } from '@/lib/checklist-progress';
 import { canCheckInEarly, getEarlyCheckInLead } from '@/lib/early-check-in';
 import { pickRingsToStop } from '@/lib/emergency-stop-plan';
@@ -101,7 +107,7 @@ import { waitAtMost } from '@/lib/social/connection-plan';
 import { isOutcomeShared } from '@/lib/social/settings';
 import { useAppDialog } from '@/providers/app-dialog-provider';
 import { useMaterialPreferences } from '@/providers/material-preferences';
-import { Alarm, ChecklistItem, FailureHistoryEntry } from '@/types/alarm';
+import { Alarm, ChecklistItem, FailureHistoryEntry, ShownProofMethod } from '@/types/alarm';
 
 type CountdownTone = 'primary' | 'warning' | 'danger';
 
@@ -113,6 +119,8 @@ const HEADER_MAX_FONT_SCALE = 1.3;
 const ACTION_MAX_FONT_SCALE = 1.5;
 const LOCK_ON_TRANSITION_MS = 360;
 const LOCK_ON_REDUCED_TRANSITION_MS = 120;
+/** The full ring stays in view for a moment before the screen moves on. */
+const WALKED_PAUSE_MS = 600;
 /** Ending the rings is work on this phone only, so past this something is wrong. */
 const END_RINGS_WAIT_MS = 1500;
 const END_RINGS_RECHECK_MS = 300;
@@ -716,9 +724,16 @@ export default function RingingScreen() {
   const [reticleState, setReticleState] = useState<ProofReticleState>('searching');
   const [rejectTrigger, setRejectTrigger] = useState(0);
   const [completionStatus, setCompletionStatus] = useState<'idle' | 'saving' | 'confirmed'>('idle');
+  /** The run whose steps couldn't be saved by themselves, so a button takes over. */
+  const [unsavedWalk, setUnsavedWalk] = useState('');
+  const [isReadingTag, setIsReadingTag] = useState(false);
+  const [tagProblem, setTagProblem] = useState('');
+  const [isTagBroken, setIsTagBroken] = useState(false);
   const [permission, requestPermission, getPermission] = useCameraPermissions();
 
   const hasResolvedRef = useRef(false);
+  /** The steps check in by themselves once per run. */
+  const walkedRunRef = useRef('');
   const hasRequestedPermissionRef = useRef(false);
   const retryTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const lastScannedPayloadRef = useRef<{ payload: string; scannedAt: number } | null>(null);
@@ -833,6 +848,8 @@ export default function RingingScreen() {
     setReticleState('searching');
     setRejectTrigger(0);
     setCompletionStatus('idle');
+    setTagProblem('');
+    setIsTagBroken(false);
     hasAutoOpenedScannerRef.current = false;
   }, [alarm?.id]);
 
@@ -887,7 +904,24 @@ export default function RingingScreen() {
 
   const liveCopy = useMemo(() => getCheckpointLiveCopy(alarm ?? {}), [alarm]);
   const placeObjectLabel = alarm?.placeObject?.trim() || alarm?.label || 'the saved place or object';
-  const isConfirmCheckpoint = alarm?.completionMethod === 'confirm';
+  const proof = alarm ? getProof(alarm) : 'confirm';
+  const runKey = `${alarm?.id}:${alarm?.scheduledFor}`;
+  const walk = useWalkedSteps({ isOn: proof === 'walk', runKey, scheduledFor: alarm?.scheduledFor });
+  const shownSteps = useShownSteps(walk.steps, { reduceMotion });
+  const canReadTag = proof === 'tag' && isTagReaderAvailable() && !isTagBroken;
+  /** What the bottom of the screen offers. A phone that can't do what was asked gets the button. */
+  const action =
+    proof === 'walk'
+      ? walk.mode === 'button'
+        ? 'hold'
+        : walk.mode
+      : proof === 'tag'
+        ? canReadTag
+          ? 'tag'
+          : 'hold'
+        : proof === 'scan'
+          ? 'scan'
+          : 'hold';
   const isInstantAccessibleMode = reduceMotion || isScreenReaderEnabled;
   const checklistItems = useMemo(() => alarm?.checklistItems ?? [], [alarm?.checklistItems]);
   const checkedItemCount = checklistItems.filter((item) => checkedItemIds.has(item.id)).length;
@@ -1025,7 +1059,7 @@ export default function RingingScreen() {
   }, [permission?.granted]);
 
   const handleCompletion = useCallback(
-    async (options?: { minTransitionMs?: number; skipSuccessHaptic?: boolean }) => {
+    async (options?: { minTransitionMs?: number; shownProof?: ShownProofMethod; skipSuccessHaptic?: boolean }) => {
       if (!alarm || isSubmitting || hasResolvedRef.current || !isChecklistComplete) {
         return;
       }
@@ -1049,6 +1083,7 @@ export default function RingingScreen() {
         const resolvedAlarm = await resolveAlarm(alarm.id, 'confirmed', {
           scheduledFor: alarm.scheduledFor,
           capturedAt: confirmedAt,
+          shownProof: options?.shownProof,
         });
         let practiceDeferredUntil: string | undefined;
 
@@ -1171,6 +1206,72 @@ export default function RingingScreen() {
     setShowHoldHint(false);
     void handleCompletion({ skipSuccessHaptic: true });
   }, [handleCompletion]);
+
+  const handleWalked = useCallback(async () => {
+    await handleCompletion({
+      minTransitionMs: WALKED_PAUSE_MS + (reduceMotion ? 0 : getCatchUpMs(shownSteps, walk.steps)),
+      shownProof: 'walk',
+    });
+
+    if (!hasResolvedRef.current) {
+      setUnsavedWalk(runKey);
+    }
+  }, [handleCompletion, reduceMotion, runKey, shownSteps, walk.steps]);
+
+  // Opening the run early can be just a look, so steps from before that wait for a press.
+  const needsWalkButton = walk.hadWalkedEarly || unsavedWalk === runKey;
+
+  useEffect(() => {
+    if (
+      action !== 'walk' ||
+      !hasWalkedEnough(walk.steps) ||
+      !isChecklistComplete ||
+      isStopOpen ||
+      isSubmitting ||
+      needsWalkButton ||
+      walkedRunRef.current === runKey
+    ) {
+      return;
+    }
+
+    walkedRunRef.current = runKey;
+    AccessibilityInfo.announceForAccessibility(`${STEPS_TO_WALK} steps done.`);
+    void handleWalked();
+  }, [action, handleWalked, isChecklistComplete, isStopOpen, isSubmitting, needsWalkButton, runKey, walk.steps]);
+
+  const handleTapTag = useCallback(async () => {
+    const tagId = alarm?.proofTagId;
+
+    if (!tagId || isSubmitting || isReadingTag || hasResolvedRef.current) {
+      return;
+    }
+
+    haptics.medium();
+    setTagProblem('');
+    setIsReadingTag(true);
+    const reading = await readTag({
+      expectedTagId: tagId,
+      matched: 'That’s the one.',
+      prompt: 'Hold the top of your iPhone on your tag.',
+    });
+    setIsReadingTag(false);
+    const { isMatch, needsButton, problem } = getTagCheckIn(reading, tagId);
+
+    if (isMatch) {
+      void handleCompletion({ shownProof: 'tag' });
+      return;
+    }
+
+    setIsTagBroken(needsButton);
+    setTagProblem(problem ?? '');
+
+    if (problem) {
+      haptics.error();
+    }
+  }, [alarm, handleCompletion, isReadingTag, isSubmitting]);
+
+  // The run can end while the sheet is open.
+  useEffect(() => closeTagSheet, []);
 
   const handleEarlyHoldRelease = useCallback(() => {
     setShowHoldHint(true);
@@ -1537,8 +1638,9 @@ export default function RingingScreen() {
         : null;
 
   // Unlit until the checklist is done, then it lights.
-  const actionForeground = isChecklistComplete ? colors.signalText : colors.textSoft;
-  const actionColor = isChecklistComplete ? colors.signal : colors.primarySurface;
+  const isActionReady = isChecklistComplete || action === 'ask';
+  const actionForeground = isActionReady ? colors.signalText : colors.textSoft;
+  const actionColor = isActionReady ? colors.signal : colors.primarySurface;
 
   const itemsLeft = checklistItems.length - checkedItemCount;
   const checklistActionLabel =
@@ -1554,8 +1656,13 @@ export default function RingingScreen() {
           ? 'Keep holding…'
           : 'Hold to confirm');
 
-  const scanActionLabel =
-    completionMessage ?? (!isChecklistComplete ? checklistActionLabel : 'Scan code');
+  const pressAction = {
+    ask: { icon: 'footsteps-outline', label: 'Count my steps', onPress: () => void walk.request() },
+    scan: { icon: 'scan-outline', label: 'Scan code', onPress: () => void handleStartScanner() },
+    tag: { icon: 'radio-outline', label: isReadingTag ? 'Waiting for your tag' : 'Tap your tag', onPress: () => void handleTapTag() },
+    // Only when the steps didn't check in by themselves.
+    walk: { icon: 'footsteps-outline', label: 'Check in', onPress: () => void handleWalked() },
+  } as const;
 
   // One element in every view of this screen, so loading or closing the scanner never interrupts a hold.
   const emergencyStop = rings.canStop || isStopOpen ? (
@@ -1593,11 +1700,29 @@ export default function RingingScreen() {
     );
   }
 
-  const liveInstructionCopy = isConfirmCheckpoint
-    ? getCheckpointTemplate(alarm.useCaseType).confirmPrompt
-    : countdownTone === 'danger'
-      ? liveCopy.criticalDescription
-      : liveCopy.description;
+  // Someone who planned to walk or tap has to know why there is a button, also next to a checklist.
+  const fallbackReason =
+    action !== 'hold' || proof === 'confirm'
+      ? ''
+      : proof === 'tag'
+        ? tagProblem || 'This phone can’t read tags, so hold the button to check in.'
+        : walk.access === 'denied'
+          ? 'Step counting is off, so hold the button to check in.'
+          : 'Steps can’t be counted on this phone, so hold the button to check in.';
+  const plainInstruction =
+    action === 'scan'
+      ? countdownTone === 'danger'
+        ? liveCopy.criticalDescription
+        : liveCopy.description
+      : action === 'hold'
+        ? getCheckpointTemplate(alarm.useCaseType).confirmPrompt
+        : getUnscannedPrompt(alarm);
+  const pressActionLabel =
+    completionMessage ??
+    (!isActionReady ? checklistActionLabel : action === 'hold' ? '' : pressAction[action].label);
+  const askReason = action === 'ask' ? 'Your iPhone asks before it counts your steps.' : '';
+  const liveInstructionCopy =
+    fallbackReason || (checklistItems.length === 0 ? `${plainInstruction} ${askReason}`.trim() : askReason);
 
   const eyebrowLabel = countdownTone === 'danger'
       ? 'Final call'
@@ -1623,9 +1748,11 @@ export default function RingingScreen() {
       ? `This counts for ${formatAlarmRuntimeTime(alarm)}. ${rings.isAlarm ? 'The alarm won’t ring.' : 'You won’t be reminded again.'}`
       : rings.isAlarm
         ? ringLine
-        : isConfirmCheckpoint
-          ? null
-          : 'Only the linked code clears this checkpoint.';
+        : action === 'scan'
+          ? 'Only the linked code clears this checkpoint.'
+          : action === 'tag'
+            ? 'Only your own tag clears this checkpoint.'
+            : null;
 
   // On an alarm this line keeps changing, so it always has room for the longest one.
   const footnoteScale = Math.min(fontScale, ACTION_MAX_FONT_SCALE);
@@ -1664,7 +1791,7 @@ export default function RingingScreen() {
                 style={[styles.activeTitle, { color: urgentText }]}>
                 {alarm.label}
               </Text>
-              {checklistItems.length === 0 ? (
+              {liveInstructionCopy ? (
                 <Text
                   maxFontSizeMultiplier={ACTION_MAX_FONT_SCALE}
                   style={[styles.activeDescription, { color: urgentTextSoft }]}>
@@ -1675,26 +1802,62 @@ export default function RingingScreen() {
 
             <View style={styles.timerContainer}>
               <DialEntrance origin={reduceMotion ? undefined : params.dial}>
-                <CountdownDial color={toneAccent} remaining={isEarly ? 1 : countdownProgressRatio} size={dialSize}>
-                  <Text maxFontSizeMultiplier={TIMER_MAX_FONT_SCALE} style={[styles.timerLabel, { color: urgentTextSoft }]}>
-                    {isEarly ? 'Opens in' : 'Time left'}
-                  </Text>
-                  <RollingClock
-                    accessibilityLabel={
-                      isEarly
-                        ? `Opens in ${opensInSeconds} seconds. You can check in now.`
-                        : `${remainingSeconds ?? alarm.gracePeriodSeconds} seconds left`
-                    }
-                    color={activeTimeColor}
-                    maxFontScale={1.1}
-                    size={dialSize * 0.27}>
-                    {formatRemainingClock(opensInSeconds ?? remainingSeconds, alarm.gracePeriodSeconds)}
-                  </RollingClock>
-                  <Text maxFontSizeMultiplier={TIMER_MAX_FONT_SCALE} style={[styles.timerLabel, { color: urgentTextSoft }]}>
-                    {!isEarly && deadline
-                      ? `until ${formatClockTime(deadline, gracePeriodSeconds % 60 !== 0)}`
-                      : `due ${formatAlarmRuntimeTime(alarm)}`}
-                  </Text>
+                <CountdownDial
+                  color={toneAccent}
+                  remaining={isEarly ? 1 : countdownProgressRatio}
+                  size={dialSize}
+                  steps={action === 'walk' ? { count: shownSteps, goal: STEPS_TO_WALK } : undefined}>
+                  {action === 'walk' ? (
+                    <>
+                      <Text
+                        accessibilityLabel={isEarly ? undefined : `${remainingSeconds ?? alarm.gracePeriodSeconds} seconds left`}
+                        maxFontSizeMultiplier={TIMER_MAX_FONT_SCALE}
+                        style={[styles.timerLabel, { color: countdownTone === 'primary' ? urgentTextSoft : activeTimeColor }]}>
+                        {isEarly
+                          ? `due ${formatAlarmRuntimeTime(alarm)}`
+                          : `${formatRemainingClock(remainingSeconds, alarm.gracePeriodSeconds)} left`}
+                      </Text>
+                      <RollingClock
+                        accessibilityLabel={`${shownSteps} of ${STEPS_TO_WALK} steps`}
+                        color={urgentText}
+                        maxFontScale={1.1}
+                        size={dialSize * 0.29}>
+                        {String(shownSteps)}
+                      </RollingClock>
+                      {/* On a small phone with a checklist the ring says it, because a third line doesn't fit. */}
+                      {dialSize >= 210 ? (
+                        <Text
+                          accessibilityElementsHidden
+                          importantForAccessibility="no"
+                          maxFontSizeMultiplier={TIMER_MAX_FONT_SCALE}
+                          style={[styles.timerLabel, { color: urgentTextSoft }]}>
+                          {dialSize >= 280 ? `of ${STEPS_TO_WALK} steps` : `of ${STEPS_TO_WALK}`}
+                        </Text>
+                      ) : null}
+                    </>
+                  ) : (
+                    <>
+                      <Text maxFontSizeMultiplier={TIMER_MAX_FONT_SCALE} style={[styles.timerLabel, { color: urgentTextSoft }]}>
+                        {isEarly ? 'Opens in' : 'Time left'}
+                      </Text>
+                      <RollingClock
+                        accessibilityLabel={
+                          isEarly
+                            ? `Opens in ${opensInSeconds} seconds. You can check in now.`
+                            : `${remainingSeconds ?? alarm.gracePeriodSeconds} seconds left`
+                        }
+                        color={activeTimeColor}
+                        maxFontScale={1.1}
+                        size={dialSize * 0.27}>
+                        {formatRemainingClock(opensInSeconds ?? remainingSeconds, alarm.gracePeriodSeconds)}
+                      </RollingClock>
+                      <Text maxFontSizeMultiplier={TIMER_MAX_FONT_SCALE} style={[styles.timerLabel, { color: urgentTextSoft }]}>
+                        {!isEarly && deadline
+                          ? `until ${formatClockTime(deadline, gracePeriodSeconds % 60 !== 0)}`
+                          : `due ${formatAlarmRuntimeTime(alarm)}`}
+                      </Text>
+                    </>
+                  )}
                 </CountdownDial>
               </DialEntrance>
             </View>
@@ -1730,7 +1893,18 @@ export default function RingingScreen() {
               pointerEvents="none"
               style={styles.actionsFade}
             />
-            {isConfirmCheckpoint ? (
+            {tagProblem && action === 'tag' ? (
+              <Text
+                accessibilityLiveRegion="assertive"
+                accessibilityRole="alert"
+                maxFontSizeMultiplier={ACTION_MAX_FONT_SCALE}
+                style={[styles.tagProblem, { color: colors.danger }]}>
+                {tagProblem}
+              </Text>
+            ) : null}
+            {action === 'walk' && (!needsWalkButton || isSubmitting) ? (
+              <WalkPrompt itemsLeft={itemsLeft} savingLabel={completionMessage} steps={walk.steps} />
+            ) : action === 'hold' ? (
               <HoldToConfirmButton
                 actionForeground={actionForeground}
                 actionColor={actionColor}
@@ -1745,17 +1919,15 @@ export default function RingingScreen() {
               />
             ) : (
               <Pressable
-                accessibilityHint={!isChecklistComplete ? 'Tick every checklist item first' : undefined}
-                accessibilityLabel={scanActionLabel}
+                accessibilityHint={!isActionReady ? 'Tick every checklist item first' : undefined}
+                accessibilityLabel={pressActionLabel}
                 accessibilityRole="button"
                 accessibilityState={{
-                  busy: completionStatus === 'saving',
-                  disabled: isSubmitting || !isChecklistComplete,
+                  busy: completionStatus === 'saving' || isReadingTag,
+                  disabled: isSubmitting || !isActionReady,
                 }}
-                disabled={isSubmitting || !isChecklistComplete}
-                onPress={() => {
-                  void handleStartScanner();
-                }}
+                disabled={isSubmitting || !isActionReady}
+                onPress={pressAction[action].onPress}
                 style={({ pressed }) => [
                   styles.activePrimaryButton,
                   { opacity: isSubmitting && completionStatus !== 'saving' ? 0.6 : 1 },
@@ -1766,14 +1938,30 @@ export default function RingingScreen() {
                   {completionStatus === 'saving' ? (
                     <Spinner color={actionForeground} size={22} />
                   ) : (
-                    <Ionicons color={actionForeground} name="scan-outline" size={22} />
+                    <Ionicons color={actionForeground} name={pressAction[action].icon} size={22} />
                   )}
                 </View>
                 <Text maxFontSizeMultiplier={ACTION_MAX_FONT_SCALE} style={[styles.activePrimaryButtonText, { color: actionForeground }]}>
-                  {scanActionLabel}
+                  {pressActionLabel}
                 </Text>
               </Pressable>
             )}
+
+            {action === 'hold' && proof === 'walk' && walk.access === 'denied' ? (
+              <Pressable
+                accessibilityHint="Turn on Motion & Fitness there to walk instead"
+                accessibilityRole="button"
+                disabled={isSubmitting}
+                onPress={() => {
+                  haptics.selection();
+                  void Linking.openSettings().catch(() => null);
+                }}
+                style={({ pressed }) => [styles.snoozeButton, pressed && styles.pressed]}>
+                <Text maxFontSizeMultiplier={ACTION_MAX_FONT_SCALE} style={[styles.snoozeButtonText, { color: urgentTextSoft }]}>
+                  Walk instead: open Settings
+                </Text>
+              </Pressable>
+            ) : null}
 
             {snoozeLabel ? (
               <Pressable
@@ -2124,6 +2312,12 @@ const styles = StyleSheet.create({
     fontWeight: '600',
     letterSpacing: -0.3,
     lineHeight: 26,
+  },
+  tagProblem: {
+    ...TextPresets.label,
+    fontSize: 16,
+    lineHeight: 21,
+    textAlign: 'center',
   },
   scanButtonIcon: {
     alignItems: 'center',

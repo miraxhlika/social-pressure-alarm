@@ -61,6 +61,8 @@ import { rememberAlarmSuggestion, turnIntoAlarm, wasAlarmSuggested } from '@/lib
 import { trackAnalyticsEvent } from '@/lib/analytics';
 import { getAlarmSuggestion, getRingingCheckpoints, hasRing } from '@/lib/attention-choice-plan';
 import { getMinGraceSeconds } from '@/lib/attention-plan';
+import { getProof } from '@/lib/checkpoint-completion';
+import { STEPS_TO_WALK } from '@/lib/checkpoint-steps-plan';
 import { readOfferedComebacks, rememberComebackOffer } from '@/lib/comeback';
 import { ComebackMoment, getComebackMoment } from '@/lib/comeback-plan';
 import { getAlarmPhaseLabel, getPrimaryAlarm } from '@/lib/dashboard';
@@ -141,8 +143,12 @@ function formatTask(alarm: Alarm) {
   }
 
   const itemCount = alarm.checklistItems?.length ?? 0;
+  const proof = getProof(alarm);
+  const place = proof === 'tag' ? getEnteredPlace(alarm) : '';
+  const todo =
+    proof === 'walk' ? `Walk ${STEPS_TO_WALK} steps` : proof === 'tag' ? `Tap your tag${place ? ` at ${place}` : ''}` : 'Check in';
   const checklist = itemCount > 0 ? `\u00A0· ${itemCount} ${itemCount === 1 ? 'item' : 'items'} to tick` : '';
-  return `Check in by ${endLabel}${checklist}`;
+  return `${todo} by ${endLabel}${checklist}`;
 }
 
 function getLocalDayOffset(date: Date, now = new Date()) {

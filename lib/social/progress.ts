@@ -43,6 +43,7 @@ function mapSuccessEntry(row: AlarmEventProgressRow): SuccessHistoryEntry | null
   }
 
   const metadata = isRecord(row.metadata) ? row.metadata : {};
+  const { completionMethod, proofMethod } = normalizeSharedCompletionDetails(metadata);
 
   return {
     alarmId: row.alarm_id,
@@ -51,7 +52,8 @@ function mapSuccessEntry(row: AlarmEventProgressRow): SuccessHistoryEntry | null
     confirmedAt: row.resolved_at,
     timeToScanSeconds: getBoundedNumber(metadata.timeToScanSeconds),
     gracePeriodSeconds: Math.max(15, getBoundedNumber(metadata.gracePeriodSeconds) || 120),
-    completionMethod: normalizeSharedCompletionDetails(metadata).completionMethod,
+    completionMethod,
+    proofMethod,
   };
 }
 

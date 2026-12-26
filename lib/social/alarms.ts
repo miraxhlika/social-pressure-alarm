@@ -1,7 +1,7 @@
 import { getSocialSessionForSync, getSupabaseClient } from '@/lib/social/client';
 import { clearMyGracePassEvents } from '@/lib/social/grace-passes';
 import { normalizeAttention } from '@/lib/attention-plan';
-import { normalizeChecklistItems, normalizeCompletionMethod } from '@/lib/checkpoint-completion';
+import { normalizeChecklistItems, normalizeCompletionMethod, normalizeProof } from '@/lib/checkpoint-completion';
 import { normalizeUseCaseType } from '@/lib/checkpoint-templates';
 import { normalizeNotificationSoundId } from '@/lib/notification-sounds';
 import { normalizeStillUpMinutes } from '@/lib/still-up-plan';
@@ -25,6 +25,8 @@ type RemoteAlarmRow = {
   sound_id?: string | null;
   attention?: string | null;
   still_up_minutes?: number | null;
+  proof_method?: string | null;
+  proof_tag_id?: string | null;
   repeat_schedule: RepeatSchedule;
   repeat_days?: number[] | null;
   timezone?: string | null;
@@ -88,6 +90,7 @@ function mapRemoteAlarmRow(row: RemoteAlarmRow): AlarmDefinition {
     soundId: normalizeNotificationSoundId(row.sound_id),
     attention: normalizeAttention(row.attention),
     stillUpMinutes: normalizeStillUpMinutes(row.still_up_minutes),
+    ...normalizeProof(row.proof_method, row.proof_tag_id),
     ...normalizeRepeat(row.repeat_schedule, row.repeat_days),
     timezone: row.timezone && isValidTimezone(row.timezone) ? row.timezone : getDeviceTimezone(),
     scheduleRevision: Math.max(1, Math.trunc(row.schedule_revision ?? 1)),
@@ -116,6 +119,7 @@ function mapAlarmDefinitionForWrite(alarm: AlarmDefinition, userId: string) {
     ...(alarm.attention ? { attention: alarm.attention } : {}),
     // 0 is a choice too.
     ...(alarm.stillUpMinutes === undefined ? {} : { still_up_minutes: alarm.stillUpMinutes }),
+    ...(alarm.proofMethod ? { proof_method: alarm.proofMethod, proof_tag_id: alarm.proofTagId ?? null } : {}),
     place_object: alarm.placeObject ?? null,
     notes: alarm.notes ?? null,
     hour: alarm.hour,
@@ -162,7 +166,7 @@ export async function listMyRemoteAlarms() {
   const { data, error } = await client
     .from('user_alarms')
     .select(
-      'id, user_id, label, expected_qr_payload, completion_method, proof_code_type, checklist_items, sound_id, attention, still_up_minutes, place_object, notes, hour, minute, use_case_type, repeat_schedule, repeat_days, timezone, schedule_revision, grace_period_seconds, is_active, scheduled_for, last_outcome, social_settings, created_at, updated_at'
+      'id, user_id, label, expected_qr_payload, completion_method, proof_code_type, checklist_items, sound_id, attention, still_up_minutes, proof_method, proof_tag_id, place_object, notes, hour, minute, use_case_type, repeat_schedule, repeat_days, timezone, schedule_revision, grace_period_seconds, is_active, scheduled_for, last_outcome, social_settings, created_at, updated_at'
     )
     .eq('user_id', user.id)
     .order('created_at', { ascending: false })
@@ -235,7 +239,7 @@ async function uploadAlarms(
       }
     )
     .select(
-      'id, user_id, label, expected_qr_payload, completion_method, proof_code_type, checklist_items, sound_id, attention, still_up_minutes, place_object, notes, hour, minute, use_case_type, repeat_schedule, repeat_days, timezone, schedule_revision, grace_period_seconds, is_active, scheduled_for, last_outcome, social_settings, created_at, updated_at'
+      'id, user_id, label, expected_qr_payload, completion_method, proof_code_type, checklist_items, sound_id, attention, still_up_minutes, proof_method, proof_tag_id, place_object, notes, hour, minute, use_case_type, repeat_schedule, repeat_days, timezone, schedule_revision, grace_period_seconds, is_active, scheduled_for, last_outcome, social_settings, created_at, updated_at'
     );
 
   if (error) {

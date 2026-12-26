@@ -5,6 +5,7 @@ import {
   getRepeatRule,
   getZonedParts,
 } from './alarm-schedule';
+import { getProof, getProofFields } from './checkpoint-completion';
 
 /**
  * What got in the way of a missed checkpoint, and the one change worth
@@ -43,7 +44,16 @@ export type MissSuggestion =
 
 type SuggestionInput = Pick<
   Alarm,
-  'id' | 'hour' | 'minute' | 'isActive' | 'repeatSchedule' | 'completionMethod' | 'gracePeriodSeconds' | 'scheduledFor'
+  | 'id'
+  | 'hour'
+  | 'minute'
+  | 'isActive'
+  | 'repeatSchedule'
+  | 'completionMethod'
+  | 'proofMethod'
+  | 'proofTagId'
+  | 'gracePeriodSeconds'
+  | 'scheduledFor'
 >;
 
 export function setMissReason(
@@ -85,7 +95,10 @@ function getSuggestionForReason(
         ? { kind: 'turn_on_last_call' }
         : getLongerWindow(alarm.gracePeriodSeconds);
     case 'not_home':
-      return alarm.completionMethod === 'scan' ? { kind: 'use_confirm' } : getLongerWindow(alarm.gracePeriodSeconds);
+      // A code or a tag stays where it is. Walking works anywhere.
+      return ['scan', 'tag'].includes(getProof(alarm))
+        ? { kind: 'use_confirm' }
+        : getLongerWindow(alarm.gracePeriodSeconds);
     case 'did_it':
       return getLongerWindow(alarm.gracePeriodSeconds);
   }
@@ -142,7 +155,7 @@ export function applySuggestionToAlarm(alarm: Alarm, suggestion: MissSuggestion,
     case 'longer_window':
       return { ...revised, gracePeriodSeconds: suggestion.gracePeriodSeconds };
     case 'use_confirm':
-      return { ...revised, completionMethod: 'confirm', expectedQrPayload: '', proofCodeType: undefined };
+      return { ...revised, ...getProofFields('confirm'), expectedQrPayload: '', proofCodeType: undefined };
     case 'move_later': {
       const { hour, minute } = suggestion;
       const moved = alarm.scheduledFor

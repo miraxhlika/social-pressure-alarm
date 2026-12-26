@@ -1,5 +1,6 @@
-import type { Alarm, CompletionMethod, RepeatSchedule, UseCaseType } from '../types/alarm';
-import { getProofCodeType } from './checkpoint-completion';
+import type { Alarm, RepeatSchedule, UseCaseType } from '../types/alarm';
+import { getProof, getProofCodeType, type CheckpointProof } from './checkpoint-completion';
+import { STEPS_TO_WALK } from './checkpoint-steps-plan';
 
 export type CheckpointTemplate = {
   id: UseCaseType;
@@ -10,9 +11,10 @@ export type CheckpointTemplate = {
   defaultPlace: string;
   repeatSchedule: RepeatSchedule;
   gracePeriodSeconds: number;
-  defaultCompletionMethod: CompletionMethod;
+  /** Use `getDefaultProof`, because not every phone can count steps. */
+  defaultProof: CheckpointProof;
   confirmPrompt: string;
-  /** Shown under the Confirm option when tapping Done is easy to do without acting. */
+  /** Shown under Just confirm when that is easy to do without acting. */
   confirmCaution?: string;
   checklistSuggestions: string[];
   coaching: string;
@@ -36,16 +38,16 @@ const CHECKPOINT_TEMPLATE_MAP: Record<UseCaseType, CheckpointTemplate> = {
     id: 'wake_up',
     title: 'Wake up',
     shortTitle: 'Wake-up',
-    description: 'Get out of bed on time by scanning a code in another room.',
+    description: 'Get out of bed on time, and show it by walking a few steps.',
     defaultLabel: 'Wake up',
     defaultPlace: 'Bathroom sink',
     repeatSchedule: 'weekdays',
     gracePeriodSeconds: 600,
-    defaultCompletionMethod: 'scan',
+    defaultProof: 'walk',
     confirmPrompt: 'Get out of bed and onto your feet, then check in.',
-    confirmCaution: 'Done is easy to tap from bed. A code in another room works better for waking up.',
+    confirmCaution: 'A button is easy to press from bed. Walking, or a code in another room, works better for waking up.',
     checklistSuggestions: [],
-    coaching: 'Best when the code is far enough away that you must stand up and move.',
+    coaching: 'Walk, or put a code or tag far enough away that you must stand up and move.',
   },
   medication: {
     id: 'medication',
@@ -56,7 +58,7 @@ const CHECKPOINT_TEMPLATE_MAP: Record<UseCaseType, CheckpointTemplate> = {
     defaultPlace: 'Medicine cabinet',
     repeatSchedule: 'daily',
     gracePeriodSeconds: 600,
-    defaultCompletionMethod: 'confirm',
+    defaultProof: 'confirm',
     confirmPrompt: 'Take your medication, then check in.',
     checklistSuggestions: [],
     coaching: 'A scan only confirms a check-in near the medication; it does not confirm that a dose was taken.',
@@ -70,7 +72,7 @@ const CHECKPOINT_TEMPLATE_MAP: Record<UseCaseType, CheckpointTemplate> = {
     defaultPlace: 'Desk',
     repeatSchedule: 'weekdays',
     gracePeriodSeconds: 300,
-    defaultCompletionMethod: 'confirm',
+    defaultProof: 'confirm',
     confirmPrompt: 'Sit down and start the session, then check in.',
     checklistSuggestions: ['Phone away', 'Materials out'],
     coaching: 'Place the code where starting work means you are really in position.',
@@ -84,7 +86,7 @@ const CHECKPOINT_TEMPLATE_MAP: Record<UseCaseType, CheckpointTemplate> = {
     defaultPlace: 'Workstation',
     repeatSchedule: 'weekdays',
     gracePeriodSeconds: 300,
-    defaultCompletionMethod: 'confirm',
+    defaultProof: 'confirm',
     confirmPrompt: 'Start the focus block, then check in.',
     checklistSuggestions: ['Notifications off', 'Task chosen'],
     coaching: 'Choose a checkpoint that marks the start of a no-distraction session.',
@@ -98,7 +100,7 @@ const CHECKPOINT_TEMPLATE_MAP: Record<UseCaseType, CheckpointTemplate> = {
     defaultPlace: 'Front door',
     repeatSchedule: 'weekdays',
     gracePeriodSeconds: 300,
-    defaultCompletionMethod: 'confirm',
+    defaultProof: 'confirm',
     confirmPrompt: 'Get ready to head out, then check in.',
     checklistSuggestions: ['Keys', 'Wallet', 'Phone', 'Badge'],
     coaching: 'Keep the code at the exit so leaving and scanning stay in one motion.',
@@ -112,7 +114,7 @@ const CHECKPOINT_TEMPLATE_MAP: Record<UseCaseType, CheckpointTemplate> = {
     defaultPlace: 'Gym bag',
     repeatSchedule: 'daily',
     gracePeriodSeconds: 600,
-    defaultCompletionMethod: 'confirm',
+    defaultProof: 'confirm',
     confirmPrompt: 'Start moving, then check in.',
     checklistSuggestions: ['Shoes', 'Water bottle', 'Headphones'],
     coaching: 'Use the bag, mat, or door so the checkpoint proves you started moving.',
@@ -126,7 +128,7 @@ const CHECKPOINT_TEMPLATE_MAP: Record<UseCaseType, CheckpointTemplate> = {
     defaultPlace: '',
     repeatSchedule: 'daily',
     gracePeriodSeconds: 300,
-    defaultCompletionMethod: 'confirm',
+    defaultProof: 'confirm',
     confirmPrompt: 'Do it, then check in.',
     checklistSuggestions: [],
     coaching: 'Useful when your commitment does not fit the standard templates yet.',
@@ -171,6 +173,12 @@ export function getUseCaseShortLabel(value: unknown) {
   return getCheckpointTemplate(value).shortTitle;
 }
 
+/** How a new checkpoint of this kind is finished, on a phone that can or can't count steps. */
+export function getDefaultProof(value: unknown, { canWalk }: { canWalk: boolean }): CheckpointProof {
+  const { defaultProof } = getCheckpointTemplate(value);
+  return defaultProof === 'walk' && !canWalk ? 'scan' : defaultProof;
+}
+
 export function getCheckpointTemplateDefaults(value: unknown) {
   const template = getCheckpointTemplate(value);
 
@@ -180,7 +188,6 @@ export function getCheckpointTemplateDefaults(value: unknown) {
     place: template.defaultPlace,
     repeatSchedule: template.repeatSchedule,
     gracePeriodSeconds: template.gracePeriodSeconds,
-    completionMethod: template.defaultCompletionMethod,
   };
 }
 
@@ -197,26 +204,31 @@ export function formatGracePeriodLabel(gracePeriodSeconds: number) {
   return `${Math.floor(gracePeriodSeconds / 60)}m ${gracePeriodSeconds % 60}s`;
 }
 
+type ProofFields = Partial<Pick<Alarm, 'proofMethod' | 'proofTagId'>>;
+
 /** The parts of a checkpoint that its live screen copy names. */
 export type CheckpointCopySource = Partial<
   Pick<Alarm, 'useCaseType' | 'label' | 'placeObject' | 'proofCodeType' | 'expectedQrPayload'>
 >;
 
 export type CheckpointNotificationCopySource = CheckpointCopySource &
-  Pick<Alarm, 'label' | 'completionMethod' | 'gracePeriodSeconds'>;
+  Pick<Alarm, 'label' | 'completionMethod' | 'gracePeriodSeconds'> &
+  ProofFields;
 
 /**
  * The place someone chose, or an empty string. Setup used to save the category's
- * example place, such as "Bathroom sink", on checkpoints that have no code to
- * walk to, and it saves the checkpoint's own name when the field is left empty.
+ * example place, such as "Bathroom sink", on checkpoints that have no code or
+ * tag to walk to, and it saves the checkpoint's own name when the field is left empty.
  */
 export function getEnteredPlace(
-  source: Partial<Pick<Alarm, 'useCaseType' | 'label' | 'placeObject' | 'completionMethod'>>
+  source: Partial<Pick<Alarm, 'useCaseType' | 'label' | 'placeObject' | 'completionMethod'>> & ProofFields
 ) {
   const place = source.placeObject?.trim() ?? '';
   const isOwnName = place.toLocaleLowerCase() === (source.label?.trim() ?? '').toLocaleLowerCase();
   const isUnusedExample =
-    source.completionMethod === 'confirm' && place === getCheckpointTemplate(source.useCaseType).defaultPlace;
+    source.completionMethod === 'confirm' &&
+    getProof(source) !== 'tag' &&
+    place === getCheckpointTemplate(source.useCaseType).defaultPlace;
 
   return isOwnName || isUnusedExample ? '' : place;
 }
@@ -237,42 +249,63 @@ function getScanTarget(source: CheckpointCopySource) {
   return label ? `your “${label}” ${codeName}` : `your saved ${codeName}`;
 }
 
-/** The thing itself comes first. Scanning is only how it is proven. */
-const SCAN_LEAD: Record<UseCaseType, string> = {
-  wake_up: 'Get out of bed and scan',
-  medication: 'Take your medication and scan',
-  study_start: 'Sit down to study and scan',
-  deep_work: 'Start the focus block and scan',
-  leave_home: 'Head out and scan',
-  workout: 'Start moving and scan',
-  custom: 'Go and scan',
+/** The thing itself comes first. Scanning, walking or tapping is only how it is proven. */
+const PROOF_LEAD: Record<UseCaseType, string> = {
+  wake_up: 'Get out of bed',
+  medication: 'Take your medication',
+  study_start: 'Sit down to study',
+  deep_work: 'Start the focus block',
+  leave_home: 'Head out',
+  workout: 'Start moving',
+  custom: 'Go',
 };
+
+function getProofLead(source: CheckpointCopySource) {
+  return PROOF_LEAD[normalizeUseCaseType(source.useCaseType)];
+}
 
 export function getCheckpointLiveCopy(source: CheckpointCopySource): CheckpointLiveCopy {
   const target = getScanTarget(source);
 
   return {
-    description: `${SCAN_LEAD[normalizeUseCaseType(source.useCaseType)]} ${target}.`,
+    description: `${getProofLead(source)} and scan ${target}.`,
     criticalDescription: `Scan ${target} now, or this counts as missed.`,
     permissionDescription: `You need the camera to scan ${target}. Without it, this checkpoint can’t be cleared.`,
     wrongCodeDescription: `This checkpoint needs ${target}.`,
   };
 }
 
-function getConfirmNotificationCopy(source: CheckpointNotificationCopySource, secondsRemaining?: number) {
+/** What to do on a checkpoint without a code, as one sentence. */
+export function getUnscannedPrompt(source: CheckpointCopySource & Partial<Pick<Alarm, 'completionMethod'>> & ProofFields) {
+  const lead = getProofLead(source);
+
+  switch (getProof(source)) {
+    case 'walk':
+      return `${lead} and walk ${STEPS_TO_WALK} steps with your phone.`;
+    case 'tag': {
+      const place = getEnteredPlace(source);
+      return `${lead} and tap your phone on ${place ? `the tag at ${place}` : 'your tag'}.`;
+    }
+    default:
+      return getCheckpointTemplate(source.useCaseType).confirmPrompt;
+  }
+}
+
+function getUnscannedNotificationCopy(source: CheckpointNotificationCopySource, secondsRemaining?: number) {
   const template = getCheckpointTemplate(source.useCaseType);
   const checkpointLabel = source.label.trim() || template.shortTitle;
+  const prompt = getUnscannedPrompt(source);
 
   if (typeof secondsRemaining === 'number') {
     return {
       title: `${formatGracePeriodLabel(secondsRemaining)} left: ${checkpointLabel}`,
-      body: `${template.confirmPrompt} Snoozing does not count.`,
+      body: `${prompt} Snoozing does not count.`,
     };
   }
 
   return {
     title: `Time to check in: ${checkpointLabel}`,
-    body: `${template.confirmPrompt} You have ${formatGracePeriodLabel(source.gracePeriodSeconds)}.`,
+    body: `${prompt} You have ${formatGracePeriodLabel(source.gracePeriodSeconds)}.`,
   };
 }
 
@@ -281,7 +314,7 @@ export function getCheckpointNotificationCopy(
   secondsRemaining?: number
 ) {
   if (source.completionMethod === 'confirm') {
-    return getConfirmNotificationCopy(source, secondsRemaining);
+    return getUnscannedNotificationCopy(source, secondsRemaining);
   }
 
   const label = source.label.trim() || getCheckpointTemplate(source.useCaseType).shortTitle;
@@ -299,15 +332,25 @@ export function getCheckpointNotificationCopy(
   };
 }
 
+function getReadinessBody(source: CheckpointNotificationCopySource) {
+  switch (getProof(source)) {
+    case 'scan':
+      return `You’ll scan ${getScanTarget(source)}. Make sure it’s in place tonight.`;
+    case 'tag':
+      return 'You’ll tap your tag. Make sure it’s in place tonight.';
+    case 'walk':
+      return `You’ll walk ${STEPS_TO_WALK} steps with your phone. Keep it where you can reach it.`;
+    default:
+      return 'Set out what you need tonight, and the morning is easier.';
+  }
+}
+
 export function getCheckpointReadinessNotificationCopy(source: CheckpointNotificationCopySource) {
   const title = `Tomorrow: ${source.label.trim() || getCheckpointTemplate(source.useCaseType).shortTitle}`;
 
   return {
     title,
-    body:
-      source.completionMethod === 'confirm'
-        ? 'Set out what you need tonight, and the morning is easier.'
-        : `You’ll scan ${getScanTarget(source)}. Make sure it’s in place tonight.`,
+    body: getReadinessBody(source),
   };
 }
 

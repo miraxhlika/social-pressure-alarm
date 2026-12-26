@@ -48,6 +48,7 @@ import { scheduleOnRN, scheduleOnUI } from 'react-native-worklets';
 import { AlarmAccessNote, AlarmCrowdedNote, AttentionPicker } from '@/components/attention-picker';
 import { ProofCodeCamera } from '@/components/proof-code-camera';
 import { SoundscapePicker } from '@/components/soundscape-picker';
+import { TagLinkStep } from '@/components/tag-link-step';
 import { AppButton } from '@/components/ui/app-button';
 import { AppIconButton } from '@/components/ui/app-icon-button';
 import { AppInput } from '@/components/ui/app-input';
@@ -72,6 +73,7 @@ import { useAskToReach } from '@/hooks/use-ask-to-reach';
 import { useColorScheme } from '@/hooks/use-color-scheme';
 import { readCrowding, useCrowdingAlarm } from '@/hooks/use-crowding-alarm';
 import { useCanAskStillUp } from '@/hooks/use-still-up';
+import { useStepAccess } from '@/hooks/use-step-access';
 import { trackAnalyticsEvent } from '@/lib/analytics';
 import {
   ALARM_RUNTIME_CACHE_MAX_AGE_MS,
@@ -91,7 +93,18 @@ import {
 } from '@/lib/alarm-schedule';
 import { fitWindow, getReach, hasRing, type WindowChoice } from '@/lib/attention-choice-plan';
 import { getDefaultAttention, getMinGraceSeconds, getRepeatRingOffsets, normalizeAttention } from '@/lib/attention-plan';
-import { createChecklistItemId, normalizeChecklistItems } from '@/lib/checkpoint-completion';
+import {
+  type CheckpointProof,
+  createChecklistItemId,
+  getProof,
+  getProofCodeType,
+  getProofFields,
+  normalizeChecklistItems,
+} from '@/lib/checkpoint-completion';
+import { getStepAccess } from '@/lib/checkpoint-steps';
+import { STEPS_TO_WALK, type StepAccess, getWalkFallbackNote } from '@/lib/checkpoint-steps-plan';
+import { closeTagSheet, isTagReaderAvailable, readTag } from '@/lib/checkpoint-tag';
+import { TAG_FALLBACK_NOTE, type TagLink, applyTagTap } from '@/lib/checkpoint-tag-plan';
 import { createMadeCode, printSticker, shareSticker } from '@/lib/code-sticker';
 import { isMadeCode } from '@/lib/code-sticker-plan';
 import { getRoutineStartTime, readPrefillRepeatDays, readPrefillTime } from '@/lib/first-setup-plan';
@@ -102,6 +115,7 @@ import {
   formatGracePeriodLabel,
   getCheckpointTemplate,
   getCheckpointTemplateDefaults,
+  getDefaultProof,
   getEnteredPlace,
 } from '@/lib/checkpoint-templates';
 import {
@@ -117,7 +131,6 @@ import { NotificationSoundId, getNotificationSoundOption } from '@/lib/notificat
 import { finishOnboarding, leaveSetup } from '@/lib/onboarding';
 import {
   PROOF_CODE_BARCODE_TYPES,
-  QR_BARCODE_TYPES,
   SCANNER_DISTANCE_HINT,
 } from '@/lib/scanner-camera';
 import { readPendingCircleInvite } from '@/lib/social/pending-invite';
@@ -139,7 +152,6 @@ import {
   ChecklistItem,
   CheckpointAttention,
   CheckpointPreset,
-  CompletionMethod,
   MAX_CHECKLIST_ITEMS,
   MAX_CHECKLIST_ITEM_LENGTH,
   MAX_CHECKPOINT_NAME_LENGTH,
@@ -150,7 +162,7 @@ import {
 } from '@/types/alarm';
 
 const SCAN_DEDUPE_WINDOW_MS = 3000;
-type LinkMode = 'scanQr' | 'scanBarcode' | 'saved' | 'make';
+type LinkMode = 'scan' | 'saved' | 'make';
 type ScannerPurpose = 'link' | 'test';
 type ExpandedField =
   | 'name'
@@ -203,6 +215,14 @@ const GRACE_PRESET_OPTIONS = [
   { value: 600, label: '10 min', help: 'Balanced' },
   { value: 900, label: '15 min', help: 'Forgiving' },
 ] as const;
+
+const PROOF_ORDER: readonly CheckpointProof[] = ['walk', 'scan', 'tag', 'confirm'];
+const PROOF_OPTIONS: Record<CheckpointProof, { title: string; description: string }> = {
+  walk: { title: `Walk ${STEPS_TO_WALK} steps`, description: 'Your phone counts them. Nothing to set up' },
+  scan: { title: 'Scan a code', description: 'Walk to a QR code or barcode' },
+  tag: { title: 'Tap a tag', description: 'Hold your phone on an NFC tag' },
+  confirm: { title: 'Just confirm', description: 'Hold a button in the app' },
+};
 
 type QuickTimePreset =
   | { id: string; kind: 'fixed'; label: string; hour: number; minute: number }
@@ -325,25 +345,15 @@ function getWindowError(seconds: number, attention: CheckpointAttention) {
     : 'Use at least 15 seconds.';
 }
 
-function getLinkModeLabel(linkMode: LinkMode) {
+function getLinkModeLabel(linkMode: LinkMode, codeType: AlarmProofCodeType) {
   switch (linkMode) {
-    case 'scanBarcode':
-      return 'Scanned barcode';
     case 'saved':
       return 'Saved code';
     case 'make':
       return 'Made here';
     default:
-      return 'Scanned QR';
+      return codeType === 'barcode' ? 'Scanned barcode' : 'Scanned QR';
   }
-}
-
-function getProofCodeTypeFromLinkMode(linkMode: LinkMode): AlarmProofCodeType {
-  return linkMode === 'scanBarcode' ? 'barcode' : 'qr';
-}
-
-function getLinkModeFromProofCodeType(proofCodeType?: AlarmProofCodeType): LinkMode {
-  return proofCodeType === 'barcode' ? 'scanBarcode' : 'scanQr';
 }
 
 function getSocialSettingsMode(settings?: AlarmSocialSettings): SocialMode {
@@ -428,12 +438,16 @@ export default function CreateAlarmScreen() {
   // Null until someone enters a place of their own.
   const [enteredPlace, setEnteredPlace] = useState<string | null>(null);
   const [notes, setNotes] = useState('');
-  const [completionMethod, setCompletionMethod] = useState<CompletionMethod>('confirm');
+  const [proof, setProof] = useState<CheckpointProof>('confirm');
+  const [tagLink, setTagLink] = useState<TagLink>({});
+  const [isReadingTag, setIsReadingTag] = useState(false);
+  const { access: stepAccess, request: requestSteps } = useStepAccess();
   const [checklistItems, setChecklistItems] = useState<ChecklistItem[]>([]);
   const [soundId, setSoundId] = useState<NotificationSoundId | undefined>(undefined);
   const [globalSoundId, setGlobalSoundId] = useState<NotificationSoundId>('terracotta-chime');
   const [expectedQrPayload, setExpectedQrPayload] = useState('');
-  const [linkMode, setLinkMode] = useState<LinkMode>('scanQr');
+  const [linkMode, setLinkMode] = useState<LinkMode>('scan');
+  const [codeType, setCodeType] = useState<AlarmProofCodeType>('qr');
   const [proofCodeCapturedAt, setProofCodeCapturedAt] = useState<string | null>(null);
   const { proofCodeVerifiedAt, recordTest } = useProofReadiness(expectedQrPayload, user?.id);
   const [repeatSchedule, setRepeatSchedule] = useState<RepeatSchedule>('once');
@@ -520,10 +534,12 @@ export default function CreateAlarmScreen() {
   const parsedGracePeriod = Number.parseInt(gracePeriodSeconds, 10);
   const gracePreviewSeconds = Number.isFinite(parsedGracePeriod) ? Math.max(parsedGracePeriod, 0) : 0;
   const hasLinkedProofCode = expectedQrPayload.trim().length > 0;
-  const isScanCompletion = completionMethod === 'scan';
-  // The category's example place only makes sense when there is a code to walk to.
-  const placeObject = enteredPlace ?? (isScanCompletion ? selectedTemplate.defaultPlace : '');
-  const canSaveCheckpoint = !isScanCompletion || hasLinkedProofCode;
+  const isScanCompletion = proof === 'scan';
+  const isTagCompletion = proof === 'tag';
+  const asksForSteps = proof === 'walk' && stepAccess === 'undetermined';
+  // The category's example place only makes sense when there is a code or a tag to walk to.
+  const placeObject = enteredPlace ?? (isScanCompletion || isTagCompletion ? selectedTemplate.defaultPlace : '');
+  const canSaveCheckpoint = isScanCompletion ? hasLinkedProofCode : !isTagCompletion || Boolean(tagLink.tagId);
   const shouldSaveFromDetailsStep = activeStep === 1 && canSaveCheckpoint;
   const formattedTime = useMemo(
     () =>
@@ -545,20 +561,25 @@ export default function CreateAlarmScreen() {
       : '';
   const saveHelperCopy =
     reach === 'ask-alarms'
-      ? 'You’ll be asked to allow alarms when you save.'
+      ? `You’ll be asked to allow alarms${asksForSteps ? ' and step counting' : ''} when you save.`
       : reach === 'ask-notifications'
-        ? 'You’ll be asked to allow notifications when you save.'
+        ? `You’ll be asked to allow notifications${asksForSteps ? ' and step counting' : ''} when you save.`
         : reach === 'nothing'
           ? isAlarmChosen
             ? 'Alarms and notifications are off. You can still save.'
             : 'Allow notifications to save a reminder.'
-          : firstReminderCopy;
+          : asksForSteps
+            ? 'You’ll be asked to allow step counting when you save.'
+            : firstReminderCopy;
   const saveLabel = useWindowDimensions().fontScale >= 2 ? 'Save' : isEditMode ? 'Save changes' : 'Save checkpoint';
-  let footerButtonLabel = 'Link a proof code';
+  let footerButtonLabel = isTagCompletion ? 'Link a tag' : 'Link a proof code';
   let footerHelperCopy = '';
 
   if (activeStep === 2) {
-    if (!hasLinkedProofCode) {
+    if (isTagCompletion && !tagLink.tagId) {
+      footerButtonLabel = isReadingTag ? 'Waiting for your tag' : tagLink.firstTagId ? 'Tap it again' : 'Tap your tag';
+      footerHelperCopy = 'Hold the top of your iPhone on the tag.';
+    } else if (isScanCompletion && !hasLinkedProofCode) {
       footerButtonLabel = 'Link a code';
       footerHelperCopy = 'Scan a QR code or barcode at the real place or object.';
     } else {
@@ -569,11 +590,12 @@ export default function CreateAlarmScreen() {
     footerButtonLabel = saveLabel;
     footerHelperCopy = saveHelperCopy;
   } else {
+    const next = isTagCompletion ? 'Link your tag next.' : 'Choose a code next.';
     footerHelperCopy =
       reach === 'ask-alarms'
-        ? 'Choose a code next. We’ll ask about alarms when you save.'
+        ? `${next} We’ll ask about alarms when you save.`
         : reach === 'ask-notifications'
-          ? 'Choose a code next. We’ll ask about notifications when you save.'
+          ? `${next} We’ll ask about notifications when you save.`
           : '';
   }
   const scheduleDate = useMemo(
@@ -612,7 +634,7 @@ export default function CreateAlarmScreen() {
   }, [refreshCameraPermission, refreshNotificationPermission]);
   const shouldShowCameraFallback = Boolean(
     !isScannerVisible && !permission?.granted &&
-      (scannerPurpose === 'test' || (!hasLinkedProofCode && (linkMode === 'scanQr' || linkMode === 'scanBarcode'))) &&
+      (scannerPurpose === 'test' || (isScanCompletion && !hasLinkedProofCode && linkMode === 'scan')) &&
       (permission?.canAskAgain === false || scannerMessage)
   );
   useEffect(() => {
@@ -757,12 +779,17 @@ export default function CreateAlarmScreen() {
         replaceName(typeof params.prefillLabel === 'string' ? params.prefillLabel : prefilledTemplate.label);
         setEnteredPlace(null);
         setNotes('');
+        const suggestedProof = getDefaultProof(prefilledTemplate.useCaseType, {
+          canWalk: getStepAccess() !== 'unavailable',
+        });
         // Setup saves without a code, so its full form starts that way too.
-        setCompletionMethod(isFromSetup ? 'confirm' : prefilledTemplate.completionMethod);
+        setProof(isFromSetup && suggestedProof === 'scan' ? 'confirm' : suggestedProof);
+        setTagLink({});
         setChecklistItems([]);
         setSoundId(undefined);
         setExpectedQrPayload('');
-        setLinkMode('scanQr');
+        setLinkMode('scan');
+        setCodeType('qr');
         setProofCodeCapturedAt(null);
         setSelectedSavedCodePresetId(null);
         applySocialSettingsToForm(undefined);
@@ -805,13 +832,15 @@ export default function CreateAlarmScreen() {
         replaceName('');
         setEnteredPlace(null);
         setNotes('');
-        setCompletionMethod('confirm');
+        setProof('confirm');
+        setTagLink({});
         setChecklistItems([]);
         setSoundId(undefined);
         setPickedAttention(null);
         setStillUpMinutes(undefined);
         setExpectedQrPayload('');
-        setLinkMode('scanQr');
+        setLinkMode('scan');
+        setCodeType('qr');
         setProofCodeCapturedAt(null);
         setSelectedSavedCodePresetId(null);
         applySocialSettingsToForm(undefined);
@@ -839,14 +868,17 @@ export default function CreateAlarmScreen() {
       );
       replaceName(alarm.label);
       setUseCaseType(alarm.useCaseType);
-      // A scan checkpoint saved without a place keeps its empty field instead of getting the example.
-      setEnteredPlace(getEnteredPlace(alarm) || (alarm.completionMethod === 'scan' ? '' : null));
+      const savedProof = getProof(alarm);
+      // Saved with a code or a tag but without a place, it keeps its empty field instead of getting the example.
+      setEnteredPlace(getEnteredPlace(alarm) || (savedProof === 'scan' || savedProof === 'tag' ? '' : null));
       setNotes(alarm.notes ?? '');
-      setCompletionMethod(alarm.completionMethod);
+      setProof(savedProof);
+      setTagLink({ tagId: alarm.proofTagId });
       setChecklistItems(alarm.checklistItems ?? []);
       setSoundId(alarm.soundId);
       setExpectedQrPayload(alarm.expectedQrPayload);
-      setLinkMode(getLinkModeFromProofCodeType(alarm.proofCodeType));
+      setLinkMode('scan');
+      setCodeType(getProofCodeType(alarm));
       setProofCodeCapturedAt(alarm.createdAt);
       setSelectedSavedCodePresetId(null);
       applySocialSettingsToForm(isEditMode ? alarm.socialSettings : undefined);
@@ -967,7 +999,7 @@ export default function CreateAlarmScreen() {
   }, []);
 
   const handleUseConfirmInstead = useCallback(() => {
-    setCompletionMethod('confirm');
+    setProof('confirm');
     setErrors((currentErrors) => ({ ...currentErrors, expectedQrPayload: undefined }));
     handleReturnToDetailsStep();
   }, [handleReturnToDetailsStep]);
@@ -988,8 +1020,8 @@ export default function CreateAlarmScreen() {
     return () => subscription.remove();
   }, [isSaving, navigation]);
 
-  const handleOpenScanner = useCallback(async (mode: Extract<LinkMode, 'scanQr' | 'scanBarcode'>) => {
-    setLinkMode(mode);
+  const handleOpenScanner = useCallback(async () => {
+    setLinkMode('scan');
     setScannerPurpose('link');
     setSelectedSavedCodePresetId(null);
     lastScannedPayloadRef.current = null;
@@ -1026,10 +1058,37 @@ export default function CreateAlarmScreen() {
       ...currentErrors,
       expectedQrPayload: undefined,
     }));
-    setLinkMode('scanQr');
+    setLinkMode('scan');
     setScannerPurpose('link');
     setScannerMessage('');
   }, []);
+
+  const handleTapTag = useCallback(async () => {
+    if (isReadingTag) {
+      return;
+    }
+
+    haptics.medium();
+    setIsReadingTag(true);
+    const isSecondTap = Boolean(tagLink.firstTagId);
+    const reading = await readTag({
+      expectedTagId: tagLink.firstTagId,
+      matched: isSecondTap ? 'That’s it. Your tag works.' : 'Got it. Now tap it once more.',
+      prompt: isSecondTap ? 'Take your iPhone away, then hold it on the same tag again.' : 'Hold the top of your iPhone on your tag.',
+    });
+    const nextLink = applyTagTap(tagLink, reading);
+    setIsReadingTag(false);
+    setTagLink(nextLink);
+
+    if (nextLink.tagId) {
+      haptics.success();
+      AccessibilityInfo.announceForAccessibility('Tag linked.');
+    } else if (nextLink.problem) {
+      haptics.error();
+    }
+  }, [isReadingTag, tagLink]);
+
+  useEffect(() => closeTagSheet, []);
 
   const handleContinueToLinkCode = useCallback(() => {
     if (!validateDetailsStep()) {
@@ -1053,6 +1112,7 @@ export default function CreateAlarmScreen() {
 
   const handleUseSavedProofCode = useCallback((preset: CheckpointPreset) => {
     setLinkMode('saved');
+    setCodeType(getProofCodeType(preset));
     setExpectedQrPayload(preset.expectedQrPayload);
     setProofCodeCapturedAt(preset.createdAt);
     setSelectedSavedCodePresetId(preset.id);
@@ -1080,6 +1140,7 @@ export default function CreateAlarmScreen() {
 
     haptics.success();
     setExpectedQrPayload(createMadeCode());
+    setCodeType('qr');
     setProofCodeCapturedAt(new Date().toISOString());
     setSelectedSavedCodePresetId(null);
     setErrors((currentErrors) => ({
@@ -1161,7 +1222,7 @@ export default function CreateAlarmScreen() {
   }, [permission?.canAskAgain, requestPermission, scannerPurpose]);
 
   const handleBarcodeScanned = useCallback(
-    ({ data }: BarcodeScanningResult) => {
+    ({ data, type }: BarcodeScanningResult) => {
       if (!isScannerEnabled) {
         return;
       }
@@ -1210,14 +1271,16 @@ export default function CreateAlarmScreen() {
       }
 
       haptics.success();
+      const scannedType = type === 'qr' ? 'qr' : 'barcode';
       setExpectedQrPayload(data);
+      setCodeType(scannedType);
       setProofCodeCapturedAt(new Date().toISOString());
       setSelectedSavedCodePresetId(null);
       setErrors((currentErrors) => ({
         ...currentErrors,
         expectedQrPayload: undefined,
       }));
-      setScannerMessage(linkMode === 'scanBarcode' ? 'Barcode payload captured.' : 'QR payload captured.');
+      setScannerMessage(scannedType === 'barcode' ? 'Barcode linked.' : 'QR code linked.');
       setIsScannerVisible(false);
 
       if (scannerTimeoutRef.current) {
@@ -1228,7 +1291,7 @@ export default function CreateAlarmScreen() {
         setIsScannerEnabled(true);
       }, 500);
     },
-    [expectedQrPayload, isScannerEnabled, linkMode, recordTest, scannerPurpose]
+    [expectedQrPayload, isScannerEnabled, recordTest, scannerPurpose]
   );
 
   const handleCancel = useCallback(() => {
@@ -1328,6 +1391,12 @@ export default function CreateAlarmScreen() {
       nextErrors.expectedQrPayload = 'Scan or choose the exact code this checkpoint should accept.';
     }
 
+    if (isTagCompletion && !tagLink.tagId) {
+      saveInFlightRef.current = false;
+      setActiveStep(2);
+      return;
+    }
+
     const windowError = getWindowError(gracePeriod, attention);
     if (windowError) {
       nextErrors.gracePeriodSeconds = windowError;
@@ -1402,6 +1471,9 @@ export default function CreateAlarmScreen() {
         return;
       }
 
+      // Now, not at 7 in the morning. A no still saves, because there is a button to hold instead.
+      const didRefuseSteps = asksForSteps && (await requestSteps()) === 'denied';
+
       if (!newAlarmIdRef.current) {
         newAlarmIdRef.current = `${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
       }
@@ -1424,9 +1496,9 @@ export default function CreateAlarmScreen() {
         useCaseType,
         placeObject: trimmedPlaceObject || trimmedLabel,
         notes: trimmedNotes || undefined,
-        completionMethod,
+        ...getProofFields(proof, tagLink.tagId),
         expectedQrPayload: isScanCompletion ? trimmedExpectedQrPayload : '',
-        proofCodeType: isScanCompletion ? getProofCodeTypeFromLinkMode(linkMode) : undefined,
+        proofCodeType: isScanCompletion ? codeType : undefined,
         checklistItems: savedChecklistItems,
         soundId,
         // Where nobody was asked, what was saved before stays, also when that is nothing.
@@ -1482,7 +1554,7 @@ export default function CreateAlarmScreen() {
           useCaseType,
           repeatSchedule,
           gracePeriodSeconds: gracePeriod,
-          completionMethod,
+          completionMethod: nextAlarm.completionMethod,
           checklistItemCount: savedChecklistItems?.length ?? 0,
           creationCountBeforeSave: store.lifetimeAlarmCreations,
           source: isReuseMode ? 'reuse' : 'new',
@@ -1518,6 +1590,7 @@ export default function CreateAlarmScreen() {
         missingExtras.length > 0
           ? `Your phone’s notification limit is reached, so this checkpoint has no ${missingExtras.join(' or ')}.`
           : null,
+        didRefuseSteps ? getWalkFallbackNote('denied') : null,
       ].filter((warning) => warning !== null);
 
       if (warnings.length > 0) {
@@ -1576,11 +1649,12 @@ export default function CreateAlarmScreen() {
     alarmAccess,
     alert,
     askToReach,
+    asksForSteps,
     attention,
     canChooseAttention,
     confirm,
     checklistItems,
-    completionMethod,
+    codeType,
     expectedQrPayload,
     explainRefusal,
     focusNameField,
@@ -1591,13 +1665,15 @@ export default function CreateAlarmScreen() {
     isFromSetup,
     isReuseMode,
     isScanCompletion,
+    isTagCompletion,
     label,
-    linkMode,
     notes,
     notificationPermissionState,
     placeObject,
+    proof,
     repeatDays,
     repeatSchedule,
+    requestSteps,
     returnTo,
     router,
     navigation,
@@ -1610,6 +1686,7 @@ export default function CreateAlarmScreen() {
     stillUpMinutes,
     sourceAlarm,
     start,
+    tagLink.tagId,
     time,
     useCaseType,
     user,
@@ -1623,11 +1700,13 @@ export default function CreateAlarmScreen() {
     }
   }, [activeStep, isSettingUp]);
 
-  const totalSteps = isScanCompletion ? 2 : 1;
+  const totalSteps = isScanCompletion || isTagCompletion ? 2 : 1;
   const hasCheckpointName = label.trim().length > 0;
-  const stepProgressLabel = activeStep === 2 ? 'Proof code' : 'Schedule';
-  const stepStageName = activeStep === 2 ? (hasLinkedProofCode ? 'Code linked' : 'Choose a code')
-    : isScanCompletion ? 'Next · Proof code'
+  const linkStepTitle = isTagCompletion ? 'Your tag' : 'Proof code';
+  const stepProgressLabel = activeStep === 2 ? linkStepTitle : 'Schedule';
+  const stepStageName = activeStep === 2
+    ? isTagCompletion ? (tagLink.tagId ? 'Tag linked' : 'Tap it twice') : hasLinkedProofCode ? 'Code linked' : 'Choose a code'
+    : totalSteps > 1 ? `Next · ${linkStepTitle}`
     : hasCheckpointName && canSaveCheckpoint ? 'Ready to save' : 'Details';
 
   // Each step mounts its own scroll view. Reset it after native layout, once
@@ -1680,13 +1759,13 @@ export default function CreateAlarmScreen() {
               <FlowFooterButton
                 busy={isSaving}
                 busyLabel="Saving"
-                icon={blocked || canSaveCheckpoint ? undefined : activeStep === 2 ? 'scan' : undefined}
+                icon={blocked || canSaveCheckpoint || activeStep !== 2 ? undefined : isTagCompletion ? 'radio-outline' : 'scan'}
                 label={footerButtonLabel}
                 onPress={
                   blocked ? () => void openNotificationSettingsAsync() : activeStep === 2
-                    ? !hasLinkedProofCode
-                      ? () => void handleOpenScanner(linkMode === 'scanBarcode' ? 'scanBarcode' : 'scanQr')
-                      : handleSave
+                    ? canSaveCheckpoint
+                      ? handleSave
+                      : () => void (isTagCompletion ? handleTapTag() : handleOpenScanner())
                     : shouldSaveFromDetailsStep
                       ? handleSave
                       : handleContinueToLinkCode
@@ -1719,8 +1798,12 @@ export default function CreateAlarmScreen() {
         }
         leftIcon={activeStep === 1 && !isFromSetup ? 'close' : 'chevron-back'}
         onLeftPress={activeStep === 1 ? handleCancel : handleReturnToDetailsStep}
-        subtitle={activeStep === 2 ? 'Choose the code that proves completion.' : undefined}
-        title={activeStep === 2 ? 'Proof code' : isEditMode ? 'Edit checkpoint' : 'New checkpoint'}
+        subtitle={
+          activeStep !== 2
+            ? undefined
+            : isTagCompletion ? 'The tag you’ll tap to check in.' : 'Choose the code that proves completion.'
+        }
+        title={activeStep === 2 ? linkStepTitle : isEditMode ? 'Edit checkpoint' : 'New checkpoint'}
       />
 
       {totalSteps > 1 && activeStep !== 1 ? stepProgress : null}
@@ -1737,7 +1820,11 @@ export default function CreateAlarmScreen() {
           canChooseAttention={canChooseAttention}
           checklistItems={checklistItems}
           colors={colors}
-          completionMethod={completionMethod}
+          canTapTag={isTagReaderAvailable()}
+          hasLinkedTag={Boolean(tagLink.tagId)}
+          proof={proof}
+          savedProof={sourceAlarm ? getProof(sourceAlarm) : null}
+          stepAccess={stepAccess}
           errors={errors}
           expandedField={expandedField}
           formattedTime={formattedTime}
@@ -1756,7 +1843,7 @@ export default function CreateAlarmScreen() {
           areNotificationsOff={notificationPermissionState !== 'granted'}
           onStillUpChange={setStillUpMinutes}
           stillUpMinutes={stillUpMinutes}
-          onCompletionMethodChange={setCompletionMethod}
+          onProofChange={setProof}
           onDismissKeyboard={dismissKeyboard}
           onExpectedCodePress={handleContinueToLinkCode}
           onFieldToggle={toggleField}
@@ -1808,9 +1895,10 @@ export default function CreateAlarmScreen() {
             if (
               !isEditMode &&
               !hasLinkedProofCode &&
-              completionMethod === selectedTemplate.defaultCompletionMethod
+              !tagLink.tagId &&
+              proof === getDefaultProof(useCaseType, { canWalk: stepAccess !== 'unavailable' })
             ) {
-              setCompletionMethod(defaults.completionMethod);
+              setProof(getDefaultProof(nextUseCaseType, { canWalk: stepAccess !== 'unavailable' }));
             }
             if (!label.trim() || label === selectedTemplate.defaultLabel) {
               replaceName(defaults.label);
@@ -1849,8 +1937,11 @@ export default function CreateAlarmScreen() {
           time={time}
           windowRaisedFrom={windowChoice.raisedFrom}
         />
+      ) : isTagCompletion ? (
+        <TagLinkStep link={tagLink} onClear={() => setTagLink({})} onUseConfirmInstead={handleUseConfirmInstead} />
       ) : (
         <LinkCodeStep
+          codeType={codeType}
           cameraFallbackActionLabel={cameraFallbackActionLabel}
           cameraFallbackTitle={cameraFallbackTitle}
           colors={colors}
@@ -1894,6 +1985,12 @@ export default function CreateAlarmScreen() {
 }
 
 function CreateDetailsStep({
+  canTapTag,
+  hasLinkedTag,
+  onProofChange,
+  proof,
+  savedProof,
+  stepAccess,
   scrollRef,
   releaseScrollRef,
   showStepProgress,
@@ -1904,7 +2001,6 @@ function CreateDetailsStep({
   canChooseAttention,
   checklistItems,
   colors,
-  completionMethod,
   errors,
   expandedField,
   formattedTime,
@@ -1922,7 +2018,6 @@ function CreateDetailsStep({
   areNotificationsOff,
   onStillUpChange,
   stillUpMinutes = 0,
-  onCompletionMethodChange,
   onDismissKeyboard,
   onExpectedCodePress,
   onFieldToggle,
@@ -1973,7 +2068,13 @@ function CreateDetailsStep({
   canChooseAttention: boolean;
   checklistItems: ChecklistItem[];
   colors: ReturnType<typeof getAppColors>;
-  completionMethod: CompletionMethod;
+  canTapTag: boolean;
+  hasLinkedTag: boolean;
+  onProofChange: (value: CheckpointProof) => void;
+  proof: CheckpointProof;
+  /** How the checkpoint being edited or copied is finished. It stays a choice, also on a phone that can't do it. */
+  savedProof: CheckpointProof | null;
+  stepAccess: StepAccess;
   errors: FormErrors;
   scrollRef: AnimatedRef<ScrollViewInstance>;
   /** Filled in here, called when the user starts to drag the page. */
@@ -1997,7 +2098,6 @@ function CreateDetailsStep({
   areNotificationsOff: boolean;
   onStillUpChange: (value: StillUpMinutes) => void;
   stillUpMinutes?: StillUpMinutes;
-  onCompletionMethodChange: (value: CompletionMethod) => void;
   onDismissKeyboard: () => void;
   onExpectedCodePress: () => void;
   onFieldToggle: (field: NonNullable<ExpandedField>) => void;
@@ -2122,8 +2222,18 @@ function CreateDetailsStep({
     ? 'If you leave an alarm on screen, the next one may be silent. Tap Stop to allow another ring.'
     : raisedNote;
   // The routine's suggested way to finish comes first.
-  const completionOptions: CompletionMethod[] =
-    selectedTemplate.defaultCompletionMethod === 'scan' ? ['scan', 'confirm'] : ['confirm', 'scan'];
+  const canWalk = stepAccess !== 'unavailable';
+  const suggestedProof = getDefaultProof(selectedTemplate.id, { canWalk });
+  const proofOptions = [suggestedProof, ...PROOF_ORDER.filter((option) => option !== suggestedProof)].filter(
+    (option) =>
+      option === savedProof || (option === 'walk' ? canWalk : option === 'tag' ? canTapTag : true)
+  );
+  const needsLink = proof === 'scan' || proof === 'tag';
+  const isLinked = proof === 'tag' ? hasLinkedTag : hasLinkedProofCode;
+  const isCodeTested = proof === 'scan' && Boolean(proofCodeVerifiedAt);
+  const walkNote =
+    getWalkFallbackNote(stepAccess) ??
+    'Keep your phone with you. Steps count from the start, also while it’s locked. If it can’t count them, you’ll hold a button instead.';
   const selectedCircleName = findCircleName(socialCircles, selectedCircleId ?? undefined);
   const accountabilityValue =
     socialMode === 'circle' && selectedCircleId && (shareMisses || shareSuccesses)
@@ -2429,8 +2539,8 @@ function CreateDetailsStep({
 
         <CreateFieldRow
           description={
-            completionMethod === 'scan'
-              ? `How long you have to reach the code after the ${startNoun}`
+            needsLink
+              ? `How long you have to reach the ${proof === 'tag' ? 'tag' : 'code'} after the ${startNoun}`
               : `How long you have to check in after the ${startNoun}`
           }
           expanded={expandedField === 'window'}
@@ -2460,38 +2570,42 @@ function CreateDetailsStep({
         </CreateFieldRow>
 
         <CreateFieldRow
-          description={
-            completionMethod === 'scan'
-              ? 'Walk to a linked code and scan it'
-              : 'Check in from the app when it is done'
-          }
+          description={PROOF_OPTIONS[proof].description}
           expanded={expandedField === 'completion'}
           onPress={() => onFieldToggle('completion')}
           title="How you finish"
-          value={completionMethod === 'scan' ? 'Scan a code' : 'Confirm'}>
+          value={PROOF_OPTIONS[proof].title}>
           <View>
             <View style={styles.optionGrid}>
-              {completionOptions.map((method) =>
-                method === 'scan' ? (
-                  <OptionChip
-                    description="Harder to skip. Walk to a QR code or barcode"
-                    key={method}
-                    onPress={() => onCompletionMethodChange('scan')}
-                    selected={completionMethod === 'scan'}
-                    title="Scan a code"
-                  />
-                ) : (
-                  <OptionChip
-                    description="Check in from the app"
-                    key={method}
-                    onPress={() => onCompletionMethodChange('confirm')}
-                    selected={completionMethod === 'confirm'}
-                    title="Confirm"
-                  />
-                )
-              )}
+              {proofOptions.map((option) => (
+                <OptionChip
+                  description={PROOF_OPTIONS[option].description}
+                  key={option}
+                  onPress={() => onProofChange(option)}
+                  selected={proof === option}
+                  title={PROOF_OPTIONS[option].title}
+                />
+              ))}
             </View>
-            <DisclosureContent expanded={completionMethod === 'confirm' && Boolean(selectedTemplate.confirmCaution)}>
+            <DisclosureContent expanded={proof === 'walk'}>
+              <View style={styles.editorBlock}>
+                <Text style={[styles.completionCautionText, { color: colors.textSoft }]}>{walkNote}</Text>
+                {stepAccess === 'denied' ? (
+                  <AppButton
+                    label="Open Settings"
+                    onPress={() => void Linking.openSettings().catch(() => null)}
+                    size="compact"
+                    variant="secondary"
+                  />
+                ) : null}
+              </View>
+            </DisclosureContent>
+            <DisclosureContent expanded={proof === 'tag' && !canTapTag}>
+              <View style={styles.editorBlock}>
+                <Text style={[styles.completionCautionText, { color: colors.textSoft }]}>{TAG_FALLBACK_NOTE}</Text>
+              </View>
+            </DisclosureContent>
+            <DisclosureContent expanded={proof === 'confirm' && Boolean(selectedTemplate.confirmCaution)}>
               <View style={styles.editorBlock}>
                 <View style={[styles.completionCaution, { backgroundColor: colors.warningSurface }]}>
                   <Text style={[styles.completionCautionText, { color: colors.textSoft }]}>
@@ -2503,22 +2617,22 @@ function CreateDetailsStep({
           </View>
         </CreateFieldRow>
 
-        <DisclosureContent expanded={completionMethod === 'scan'}>
+        <DisclosureContent expanded={needsLink}>
           <CreateFieldRow
             description={
-              hasLinkedProofCode
-                ? proofCodeVerifiedAt
+              isLinked
+                ? isCodeTested
                   ? 'Tested and ready'
                   : 'Ready to use'
-                : 'Scan a QR code or barcode'
+                : proof === 'tag' ? 'Tap the tag you want to use' : 'Scan any code'
             }
             expanded={false}
             onPress={() => {
               onDismissKeyboard();
               onExpectedCodePress();
             }}
-            title="Proof code"
-            value={hasLinkedProofCode ? (proofCodeVerifiedAt ? 'Tested' : 'Linked') : 'Add'}
+            title={proof === 'tag' ? 'Your tag' : 'Proof code'}
+            value={isLinked ? (isCodeTested ? 'Tested' : 'Linked') : 'Add'}
           />
         </DisclosureContent>
 
@@ -2585,7 +2699,7 @@ function CreateDetailsStep({
           {!guidedFirstRun && !isForCircle ? accountabilityRow : null}
 
           <CreateFieldRow
-            description={completionMethod === 'scan' ? 'Where the proof code lives' : 'Where you do it'}
+            description={proof === 'scan' ? 'Where the proof code lives' : proof === 'tag' ? 'Where the tag is' : 'Where you do it'}
             expanded={expandedField === 'place'}
             onPress={() => onFieldToggle('place')}
             title="Place or object"
@@ -2622,6 +2736,7 @@ function CreateDetailsStep({
 }
 
 function LinkCodeStep({
+  codeType,
   cameraFallbackActionLabel,
   cameraFallbackTitle,
   colors,
@@ -2654,6 +2769,7 @@ function LinkCodeStep({
   shouldShowCameraFallback,
   stickerLabel,
 }: {
+  codeType: AlarmProofCodeType;
   cameraFallbackActionLabel: string;
   cameraFallbackTitle: string;
   colors: ReturnType<typeof getAppColors>;
@@ -2673,7 +2789,7 @@ function LinkCodeStep({
   onSticker: (action: 'print' | 'share') => void;
   stickerLabel: string;
   onOpenSavedCodes: () => void;
-  onOpenScanner: (mode: Extract<LinkMode, 'scanQr' | 'scanBarcode'>) => void;
+  onOpenScanner: () => void;
   onEndPractice: () => void;
   onScannerLayout: (y: number) => void;
   onOpenTestScanner: () => void;
@@ -2690,9 +2806,6 @@ function LinkCodeStep({
   const [walkingTo, setWalkingTo] = useState('');
   const walking = Boolean(walkingTo && walkingTo === expectedQrPayload);
   useEffect(() => setWalkingTo(''), [expectedQrPayload, proofCodeVerifiedAt]);
-  const activeBarcodeTypes =
-    scannerPurpose === 'test' || linkMode === 'scanBarcode' ? PROOF_CODE_BARCODE_TYPES : QR_BARCODE_TYPES;
-  const cameraScannerKey = `${scannerPurpose}:${linkMode}`;
   const selectedSavedCodePreset = savedCodePresets.find((preset) => preset.id === selectedSavedCodePresetId) ?? null;
   const isMade = isMadeCode(expectedQrPayload);
 
@@ -2711,21 +2824,15 @@ function LinkCodeStep({
             Enable camera access to scan, or check in without a code.
           </Text>
           <AppButton label={cameraFallbackActionLabel} onPress={onCameraFallbackAction} size="compact" />
-          <AppButton label="Use tap confirmation" onPress={onUseConfirmInstead} size="compact" variant="secondary" />
+          <AppButton label="Use Confirm for now" onPress={onUseConfirmInstead} size="compact" variant="secondary" />
         </FlowPanel>
       ) : null}
       <View style={[styles.linkModeList, { borderTopColor: colors.line }]}>
         <LinkModeTile
           glyph="scan-outline"
-          label="Scan QR code"
-          onPress={() => onOpenScanner('scanQr')}
-          selected={linkMode === 'scanQr'}
-        />
-        <LinkModeTile
-          glyph="barcode-outline"
-          label="Scan barcode"
-          onPress={() => onOpenScanner('scanBarcode')}
-          selected={linkMode === 'scanBarcode'}
+          label="Scan any code"
+          onPress={onOpenScanner}
+          selected={linkMode === 'scan'}
         />
         <LinkModeTile
           glyph="bookmark-outline"
@@ -2784,7 +2891,7 @@ function LinkCodeStep({
             <View style={styles.scannerHeader}>
               <View style={styles.scannerCopy}>
                 <Text style={[TextPresets.label, { color: colors.text }]}>
-                  {scannerPurpose === 'test' ? 'Test scan' : linkMode === 'scanBarcode' ? 'Scan barcode' : 'Scan QR code'}
+                  {scannerPurpose === 'test' ? 'Test scan' : 'Scan any code'}
                 </Text>
                 <Text style={[TextPresets.body, styles.smallBody, { color: colors.textSoft }]}>
                   {SCANNER_DISTANCE_HINT}
@@ -2813,8 +2920,8 @@ function LinkCodeStep({
             </View>
             {permissionGranted ? (
               <ProofCodeCamera
-                key={cameraScannerKey}
-                barcodeTypes={activeBarcodeTypes}
+                key={scannerPurpose}
+                barcodeTypes={PROOF_CODE_BARCODE_TYPES}
                 enableTorch={isTorchEnabled}
                 onBarcodeScanned={isScannerEnabled ? onBarcodeScanned : undefined}
                 style={styles.camera}
@@ -2850,7 +2957,7 @@ function LinkCodeStep({
               <View style={[styles.linkedCodeIcon, { backgroundColor: colors.panelMuted }]}>
                 <Ionicons
                   color={colors.text}
-                  name={linkMode === 'scanBarcode' ? 'barcode-outline' : 'qr-code-outline'}
+                  name={codeType === 'barcode' ? 'barcode-outline' : 'qr-code-outline'}
                   size={44}
                 />
               </View>
@@ -2866,7 +2973,7 @@ function LinkCodeStep({
                     hour: 'numeric',
                     minute: '2-digit',
                   })}`
-                : getLinkModeLabel(linkMode)}
+                : getLinkModeLabel(linkMode, codeType)}
             </Text>
             {isMade ? (
               <>
@@ -2897,7 +3004,7 @@ function LinkCodeStep({
           <View style={styles.emptyCodePreview}>
             <Text style={[TextPresets.label, { color: colors.text }]}>No code linked yet</Text>
             <Text style={[TextPresets.body, styles.smallBody, { color: colors.textSoft }]}>
-              Scan a code, choose a saved one, or make your own to print.
+              Scan a QR code or a barcode, choose a saved one, or make your own to print.
             </Text>
             {error ? <Text style={[styles.errorText, { color: colors.danger }]}>{error}</Text> : null}
           </View>

@@ -21,6 +21,13 @@ import {
 } from '@/lib/checkpoint-alarm';
 import { haptics } from '@/lib/haptics';
 import { ensureNotificationPermissionsAsync } from '@/lib/notifications';
+import {
+  STEP_STAND_INS,
+  TAG_STAND_INS,
+  readStepStandIn,
+  readTagStandIn,
+  saveStandIn,
+} from '@/lib/proof-stand-in';
 import { isRingTestAvailable } from '@/lib/ring-test-access';
 import {
   RING_TEST_DELAYS,
@@ -169,6 +176,8 @@ function RingTestScreen() {
         </View>
       )}
 
+      <ProofStandIns />
+
       {error ? (
         <Text accessibilityLiveRegion="polite" style={[styles.body, { color: colors.danger }]}>
           {error}
@@ -203,6 +212,42 @@ function RingTestScreen() {
         </View>
       ) : null}
     </AppScreen>
+  );
+}
+
+/** Lets a phone without a step counter or a tag reader, such as the simulator, show every state. */
+function ProofStandIns() {
+  const colors = getAppColors(useColorScheme());
+  const [steps, setSteps] = useState<string>(() => readStepStandIn() ?? 'off');
+  const [tag, setTag] = useState<string>(() => readTagStandIn() ?? 'off');
+
+  return (
+    <View style={[styles.push, { borderTopColor: colors.line }]}>
+      <Text accessibilityRole="header" style={[styles.label, { color: colors.text }]}>
+        Pretend to walk or tap
+      </Text>
+      <Text style={[styles.body, { color: colors.textSoft }]}>
+        Stands in for the step counter and the tag reader until you turn it off. Only in test builds.
+      </Text>
+      <ChoiceRow
+        label="Steps"
+        onChange={(id) => {
+          saveStandIn('steps', id);
+          setSteps(id);
+        }}
+        options={STEP_STAND_INS}
+        value={steps}
+      />
+      <ChoiceRow
+        label="Tag"
+        onChange={(id) => {
+          saveStandIn('tag', id);
+          setTag(id);
+        }}
+        options={TAG_STAND_INS}
+        value={tag}
+      />
+    </View>
   );
 }
 

@@ -14,6 +14,7 @@ import { formatAlarmRuntimeTime, formatScheduledFor, readAlarmStore } from '@/li
 import { getPrimaryAlarm } from '@/lib/dashboard';
 import { getSuccessOccurrenceTimestamp, wasClearedEarly } from '@/lib/alarm-history';
 import { DayRun, getDayRuns, isDayCleared } from '@/lib/day-scale-plan';
+import { STEPS_TO_WALK } from '@/lib/checkpoint-steps-plan';
 import { getCheckpointStreaks } from '@/lib/checkpoint-streak';
 import { haptics } from '@/lib/haptics';
 import { endCheckpointActivity } from '@/lib/live-activity';
@@ -231,6 +232,14 @@ export default function SuccessScreen() {
           : 'Done.';
   const wasScanned =
     (successState.successEntry?.completionMethod ?? successState.alarm?.completionMethod) === 'scan';
+  const shownProof = successState.successEntry?.proofMethod;
+  const proofLine = wasScanned
+    ? 'The code matched.'
+    : shownProof === 'walk'
+      ? `You walked your ${STEPS_TO_WALK} steps.`
+      : shownProof === 'tag'
+        ? 'Your tag matched.'
+        : null;
   const checkpointName =
     successState.successEntry?.label ?? successState.alarm?.label ?? 'this checkpoint';
   const subtitle = practice
@@ -242,12 +251,12 @@ export default function SuccessScreen() {
     : isFirstClear
       ? wasScanned
         ? `You got to the code for ${checkpointName}, and it matched.`
-        : `You checked in for ${checkpointName}.`
+        : [`You checked in for ${checkpointName}.`, proofLine].filter(Boolean).join(' ')
       : earnedGracePass
         ? 'That earns you a Grace Pass. It can cover one miss and keep your streak.'
         : isLastOfDay
           ? `All ${dayRuns.length} cleared.`
-          : [wasScanned ? 'The code matched.' : null, streak > 1 ? `${streak} in a row.` : null]
+          : [proofLine, streak > 1 ? `${streak} in a row.` : null]
               .filter(Boolean)
               .join(' ') || 'You checked in.';
   const nextTitle = shouldPromptSecondCheckpoint

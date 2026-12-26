@@ -32,21 +32,29 @@ function getAlarmSemanticKey(alarm: AlarmDefinition) {
   ].join('::');
 }
 
+type LaterChoices = Pick<AlarmDefinition, 'attention' | 'stillUpMinutes' | 'proofMethod' | 'proofTagId'>;
+
 /**
- * An older app version drops `attention` and `stillUpMinutes`. A copy without them must not turn an
- * alarm into a reminder. Off is saved as 0, so a newer copy can still switch the question off.
+ * An older app version drops the choices it doesn't know. A copy without them must not turn an alarm
+ * into a reminder, or a walk into a button. Switching the question after a check-in off is saved as 0,
+ * so that is a choice too.
  */
+function getLaterChoices(preferred: LaterChoices, other: LaterChoices): LaterChoices {
+  const { proofMethod, proofTagId } = preferred.proofMethod ? preferred : other;
+  return {
+    attention: preferred.attention ?? other.attention,
+    stillUpMinutes: preferred.stillUpMinutes ?? other.stillUpMinutes,
+    proofMethod,
+    proofTagId,
+  };
+}
+
 function mergeAlarmDefinition(existing: AlarmDefinition, incoming: AlarmDefinition) {
   if (getAlarmUpdatedTimestamp(incoming) <= getAlarmUpdatedTimestamp(existing)) {
-    const missing = {
-      ...(existing.attention === undefined && incoming.attention !== undefined
-        ? { attention: incoming.attention }
-        : {}),
-      ...(existing.stillUpMinutes === undefined && incoming.stillUpMinutes !== undefined
-        ? { stillUpMinutes: incoming.stillUpMinutes }
-        : {}),
-    };
-    return Object.keys(missing).length > 0 ? { ...existing, ...missing } : existing;
+    const isMissingChoice = (['attention', 'stillUpMinutes', 'proofMethod'] as const).some(
+      (choice) => existing[choice] === undefined && incoming[choice] !== undefined
+    );
+    return isMissingChoice ? { ...existing, ...getLaterChoices(existing, incoming) } : existing;
   }
 
   return {
@@ -54,8 +62,7 @@ function mergeAlarmDefinition(existing: AlarmDefinition, incoming: AlarmDefiniti
     id: existing.id,
     clientId: existing.clientId ?? incoming.clientId ?? incoming.id,
     createdAt: existing.createdAt,
-    attention: incoming.attention ?? existing.attention,
-    stillUpMinutes: incoming.stillUpMinutes ?? existing.stillUpMinutes,
+    ...getLaterChoices(incoming, existing),
   };
 }
 

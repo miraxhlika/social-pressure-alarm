@@ -12,7 +12,8 @@ import {
 } from './alarm-schedule';
 import type { SetupStep } from './analytics-plan';
 import { getDefaultAttention } from './attention-plan';
-import { FIRST_RUN_GRACE_SECONDS, getCheckpointTemplate } from './checkpoint-templates';
+import { getProofFields } from './checkpoint-completion';
+import { FIRST_RUN_GRACE_SECONDS, getCheckpointTemplate, getDefaultProof } from './checkpoint-templates';
 
 /**
  * The choices on the first setup screen and what they become. No React Native
@@ -80,6 +81,8 @@ export type FirstSetup = {
   days: RepeatWeekday[];
   /** Left out on phones that can’t ring, so nothing starts ringing there after an update. */
   attention?: CheckpointAttention;
+  /** Setup never asks for a code or a tag, so it is one of these. */
+  proof: 'confirm' | 'walk';
 };
 
 export const EMPTY_FIRST_SETUP: FirstSetupDraft = {
@@ -116,7 +119,7 @@ function cleanName(name: string) {
 export function resolveFirstSetup(
   draft: FirstSetupDraft,
   now = new Date(),
-  { canChooseAttention = false }: { canChooseAttention?: boolean } = {}
+  { canChooseAttention = false, canWalk = false }: { canChooseAttention?: boolean; canWalk?: boolean } = {}
 ): FirstSetup {
   const template = getCheckpointTemplate(draft.useCaseType);
   const suggestedDays = template.repeatSchedule === 'weekdays' ? WORK_WEEKDAYS : ALL_WEEKDAYS;
@@ -127,6 +130,7 @@ export function resolveFirstSetup(
     time: draft.time ?? getRoutineStartTime(draft.useCaseType, now),
     days: draft.days ?? [...suggestedDays],
     ...(canChooseAttention ? { attention: draft.attention ?? getDefaultAttention(draft.useCaseType) } : {}),
+    proof: canWalk && getDefaultProof(draft.useCaseType, { canWalk }) === 'walk' ? 'walk' : 'confirm',
   };
 }
 
@@ -161,7 +165,7 @@ export function buildFirstAlarm(setup: FirstSetup, { id, now = new Date() }: { i
     label: setup.label,
     useCaseType: setup.useCaseType,
     placeObject: setup.label,
-    completionMethod: 'confirm',
+    ...getProofFields(setup.proof),
     expectedQrPayload: '',
     ...canonicalizeRepeatDays(setup.days),
     timezone: getDeviceTimezone(),
