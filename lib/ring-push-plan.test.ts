@@ -11,6 +11,7 @@ function assertEquals<T>(actual: T, expected: T) {
 
 const SHARED_SWIFT = [
   'AlarmController.swift',
+  'AlarmSound.swift',
   'FollowUpRing.swift',
   'FollowUpTime.swift',
   'OpenRingIntent.swift',
@@ -106,6 +107,14 @@ Deno.test('the extension keeps identical copies of the shared alarm code', async
       throw new Error(`${file} differs between modules/checkpoint-alarm and targets/checkpoint-ring-push`);
     }
   }
+});
+
+Deno.test('the extension brings its own Crisp Beacon, so its alarms can be heard', async () => {
+  const [app, extension] = await Promise.all([
+    Deno.readFile('assets/sounds/crisp_beacon.wav'),
+    Deno.readFile('targets/checkpoint-ring-push/assets/crisp_beacon.wav'),
+  ]);
+  assertEquals(app.length === extension.length && app.every((byte, index) => byte === extension[index]), true);
 });
 
 Deno.test('the extension reads the keys the push sends', async () => {

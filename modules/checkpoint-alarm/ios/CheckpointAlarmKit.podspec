@@ -26,4 +26,6 @@ Pod::Spec.new do |s|
   }
 
   s.source_files = "**/*.{h,m,swift}"
+  # Copied into the app itself, the only place iOS looks for bundled alarm sounds.
+  s.resources = "sounds/*.wav"
 end

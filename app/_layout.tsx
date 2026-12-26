@@ -228,6 +228,18 @@ function AppNavigation() {
               }}
             />
             <Stack.Screen
+              name="alarm-sound"
+              options={{
+                animation: reduceMotion ? 'none' : 'slide_from_right',
+              }}
+            />
+            <Stack.Screen
+              name="own-sound"
+              options={{
+                animation: reduceMotion ? 'none' : 'slide_from_right',
+              }}
+            />
+            <Stack.Screen
               name="sync"
               options={{
                 animation: reduceMotion ? 'none' : 'slide_from_right',

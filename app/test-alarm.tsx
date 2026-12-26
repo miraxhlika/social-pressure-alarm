@@ -16,6 +16,7 @@ import { useAlarmAttention } from '@/hooks/use-alarm-attention';
 import { useColorScheme } from '@/hooks/use-color-scheme';
 import { useGoBack } from '@/hooks/use-go-back';
 import { saveAlarmTestResult } from '@/lib/alarm-test';
+import { getAlarmSoundFile } from '@/lib/alarm-sound';
 import {
   ALARM_TEST_DELAY_SECONDS,
   ALARM_TEST_DETAIL,
@@ -27,7 +28,6 @@ import {
   getAlarmTestConflict,
   readAlarmTest,
 } from '@/lib/alarm-test-plan';
-import { CHECKPOINT_ALARM_SOUND } from '@/lib/attention-plan';
 import {
   cancelSystemAlarm,
   listSystemAlarms,
@@ -232,6 +232,7 @@ export default function TestAlarmScreen() {
         return;
       }
 
+      const soundFileName = await getAlarmSoundFile();
       const alarms = listSystemAlarms();
       const pending = findPendingTest(alarms);
 
@@ -251,7 +252,7 @@ export default function TestAlarmScreen() {
 
       const alarmId = await scheduleSystemAlarm({
         title: 'Test alarm',
-        soundFileName: CHECKPOINT_ALARM_SOUND,
+        soundFileName,
         time: { firesAtMs: dueAtMs },
         openAppLabel: 'Open app',
         slot: ALARM_TEST_DETAIL,

@@ -39,7 +39,7 @@ export type SystemAlarmTime = { firesAtMs: number } | { weekly: SystemAlarmWeekl
 export type SystemAlarmRequest = SystemAlarmTag & {
   title: string;
   time: SystemAlarmTime;
-  /** A file bundled with the app. Left out, it is the system alarm sound. */
+  /** A bundled file or an own sound. Left out or not playable, it is Crisp Beacon. */
   soundFileName?: string;
   /** Adds a second button that stops the ring and opens the app, for example "Check in". */
   openAppLabel?: string;
@@ -53,6 +53,9 @@ export type SystemAlarmRequest = SystemAlarmTag & {
   /** Saved in the ring log with the alarm. */
   detail?: string;
 };
+
+/** `levels` says how loud each part is, from 0 to 1. */
+export type InspectedSound = { seconds: number; levels: number[] };
 
 /** Flat, because it crosses to Swift as a record. */
 type NativeAlarmRequest = SystemAlarmTag & {
@@ -84,6 +87,12 @@ type CheckpointAlarmNativeModule = {
   getRingLog(): unknown;
   clearRingLog(): void;
   canAnswerStillUp?(): boolean;
+  // Missing in builds without AlarmSound.swift.
+  getSoundUri?(fileName: string): string | null;
+  inspectSound?(uri: string, count: number): Promise<InspectedSound>;
+  saveOwnSound?(uri: string, startSeconds: number): Promise<{ fileName: string; seconds: number }>;
+  pruneOwnSounds?(keptFileName: string | null): Promise<void>;
+  discardSoundDraft?(uri: string): Promise<void>;
 };
 
 const installedModule =
@@ -160,6 +169,41 @@ export function reopenSystemRun(ownerId: string, runStartMs: number) {
 /** Whether "I'm up" on the Lock Screen ends the alarm natively. Otherwise it has to open the app. */
 export function canAnswerStillUpInBackground() {
   return nativeModule?.canAnswerStillUp?.() ?? false;
+}
+
+/** Whether this build can play other sounds than Crisp Beacon. */
+export function canChangeAlarmSound() {
+  return Boolean(nativeModule?.getSoundUri);
+}
+
+/** The very file an alarm would play, or null when it can't be played. */
+export function getAlarmSoundUri(fileName: string): string | null {
+  return nativeModule?.getSoundUri?.(fileName) ?? null;
+}
+
+export async function inspectSound(uri: string, count: number): Promise<InspectedSound> {
+  if (!nativeModule?.inspectSound) {
+    throw new Error('Alarm sounds are unavailable.');
+  }
+  return nativeModule.inspectSound(uri, count);
+}
+
+/** Turns part of a file into a new alarm sound on this phone. */
+export async function saveOwnSoundFile(uri: string, startSeconds: number) {
+  if (!nativeModule?.saveOwnSound) {
+    throw new Error('Alarm sounds are unavailable.');
+  }
+  return nativeModule.saveOwnSound(uri, startSeconds);
+}
+
+/** Removes own sounds except this one and any that an alarm still set would play. */
+export async function pruneOwnSoundFiles(keptFileName: string | null) {
+  await nativeModule?.pruneOwnSounds?.(keptFileName);
+}
+
+/** Removes the copy that a recording or the file picker left behind. */
+export async function discardSoundDraft(uri: string) {
+  await nativeModule?.discardSoundDraft?.(uri);
 }
 
 /** Raw events; read them with `normalizeRingEvents`. */

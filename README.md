@@ -248,7 +248,7 @@ Each checkpoint is an **Alarm**, which rings through silent mode and Focus, or a
 
 ### How it rings
 
-Checkpoint alarms and **Test my alarm** use the bundled Crisp Beacon tone. The default system tone failed to load on two iOS 27.2 simulators. The sound picker applies to reminders.
+Every alarm on the phone, with its follow-ups, “Are you still up?” and **Test my alarm**, plays the sound chosen under You → **Alarm sound**: Crisp Beacon, one of three longer tones, or a sound of your own. The sound picker in a checkpoint applies to reminders. See [Alarm sounds](#alarm-sounds).
 
 - The first ring is set in advance. For the next three runs, if the window lasts at least 17 minutes and there’s room, the app also tries one backup at +16 minutes. An immediate retry starts with a short delay.
 - **An untouched alarm can silence the next one.** On 25 December 2026, two iOS 27.2 simulators each ran once locked and once unlocked, with the app closed. The first tone stopped after about 15 minutes. At +16 minutes all four alarms fired. Playback started on both locked phones and neither unlocked phone during at least 65 seconds of observation. A pending banner can outlast its sound. This may also affect another checkpoint. Don’t rely on an unattended repeat.
@@ -256,6 +256,16 @@ Checkpoint alarms and **Test my alarm** use the bundled Crisp Beacon tone. The d
 - Two alarm starts need at least 16 minutes between them. The forms explain conflicts. Sync can leave a run to a reminder or, with notifications off, without an alert. A follow-up can ring as little as 5 minutes before another checkpoint’s alarm. If nobody touches it by then, both go silent. Closer than that, or within 16 minutes after the other alarm, it moves later or is dropped. Spacing reduces overlap but cannot clear an untouched banner.
 
 A check-in, the emergency stop, or a miss the app has seen removes every ring left in the run.
+
+### Alarm sounds
+
+- **Never silent.** iOS gets only a file name and doesn’t say when it can’t play it. So `AlarmSound.swift` opens the file first, each time an alarm is set, also after Stop. A missing, damaged or too long file becomes Crisp Beacon, and only without that the system sound, which failed to load on two iOS 27.2 simulators.
+- **Under 30 seconds.** Apple asks for that. A sound of your own is cut to 29 seconds, turned into a 16-bit WAV, made louder if it’s quiet, and repeated inside the file until it lasts at least 15.
+- **No gentle rise.** AlarmKit has no volume or fade, so a rise can only be drawn into the file. Each time the file starts over it would go quiet again.
+- **On this phone only.** Nothing is synced. The file is in `Library/Sounds` and left out of backups, so a restored phone uses Crisp Beacon until the sound is replaced. Signing out, **Delete data** and **Delete account** remove both. A file goes only once no alarm that is set needs it.
+- The file name is part of a ring’s signature, so a change replaces the alarms that are set, new ones first.
+- `lib/alarm-sound-plan.ts` has the rules, `lib/alarm-sound.ts` keeps the choice, and `OwnSound.swift` converts the file. `npm run sounds:generate` makes the tones.
+- To go back to Crisp Beacon everywhere, set `enabled` to `false` for `alarm_sounds` in the `app_switches` table. `supabase/migrations/20261229093000_alarm_sounds_switch.sql` adds it. Without the row the feature is on.
 
 ### Bedtime check
 

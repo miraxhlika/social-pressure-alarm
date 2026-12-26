@@ -2,6 +2,7 @@ import { FunctionsHttpError } from '@supabase/supabase-js';
 import * as AppleAuthentication from 'expo-apple-authentication';
 import { Platform } from 'react-native';
 
+import { forgetAlarmSound } from '@/lib/alarm-sound';
 import { resetAlarmStore, waitForAlarmHydration } from '@/lib/alarms';
 import { AccountDeletionResult, readAccountDeletionAnswer, usesAppleSignIn } from '@/lib/social/account-deletion-plan';
 import { clearMySocialCirclesCache } from '@/lib/social/circles';
@@ -71,6 +72,7 @@ async function forgetAccountOnThisPhone(userId: string) {
   // The account is already gone, so nothing here may stop the sign-out.
   await resetAlarmStore().catch(() => null);
   await clearStorageScopes([userId, GUEST_STORAGE_SCOPE]).catch(() => null);
+  await forgetAlarmSound().catch(() => null);
   clearMySocialCirclesCache();
   await getSupabaseClient()?.auth.signOut({ scope: 'local' }).catch(() => null);
 }
