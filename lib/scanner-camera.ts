@@ -5,8 +5,6 @@ export type ScannerBarcodeTypes = NonNullable<
   NonNullable<ComponentProps<typeof CameraView>['barcodeScannerSettings']>['barcodeTypes']
 >;
 
-export const QR_BARCODE_TYPES: ScannerBarcodeTypes = ['qr'];
-
 export const PROOF_CODE_BARCODE_TYPES: ScannerBarcodeTypes = [
   'qr',
   'ean13',

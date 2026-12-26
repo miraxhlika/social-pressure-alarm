@@ -27,6 +27,8 @@ import {
   getAlarmPhase,
 } from '@/lib/alarms';
 import type { ShownAttention } from '@/lib/attention-choice-plan';
+import { getProof } from '@/lib/checkpoint-completion';
+import { STEPS_TO_WALK } from '@/lib/checkpoint-steps-plan';
 import { formatGracePeriodLabel, getEnteredPlace } from '@/lib/checkpoint-templates';
 import { haptics } from '@/lib/haptics';
 import { getCheckpointSocialLabel, isCheckpointShared } from '@/lib/social/settings';
@@ -116,6 +118,13 @@ function getMethodLabel(alarm: Alarm, place: string | undefined) {
   if (alarm.completionMethod === 'scan') {
     const code = alarm.proofCodeType === 'barcode' ? 'Barcode' : 'QR code';
     return place ? `${code} at ${place}` : code;
+  }
+
+  switch (getProof(alarm)) {
+    case 'walk':
+      return `Walk ${STEPS_TO_WALK} steps`;
+    case 'tag':
+      return place ? `Tag at ${place}` : 'Tap a tag';
   }
 
   const checklistCount = alarm.checklistItems?.length ?? 0;

@@ -1,6 +1,6 @@
 import { DateTimePickerAndroid } from '@react-native-community/datetimepicker';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Platform, Pressable, StyleSheet, Text, View, type ViewInstance } from 'react-native';
+import { Linking, Platform, Pressable, StyleSheet, Text, View, type ViewInstance } from 'react-native';
 import { useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router';
 
 import { allowReminders, useAllowAlarms } from '@/components/reach-warning';
@@ -18,6 +18,7 @@ import { ReadingRow } from '@/components/ui/reading-row';
 import { StatusPill } from '@/components/ui/status-pill';
 import { Radius, Spacing, TabularType, TextPresets, getAppColors, Gutter } from '@/constants/theme';
 import { useAlarmAttention } from '@/hooks/use-alarm-attention';
+import { useStepAccess } from '@/hooks/use-step-access';
 import { useColorScheme } from '@/hooks/use-color-scheme';
 import { useReturnToApp } from '@/hooks/use-return-to-app';
 import {
@@ -39,7 +40,10 @@ import {
   getSuccessOccurrenceTimestamp,
   wasClearedEarly,
 } from '@/lib/alarm-history';
-import { getProofCodeType } from '@/lib/checkpoint-completion';
+import { getProof, getProofCodeType } from '@/lib/checkpoint-completion';
+import { STEPS_TO_WALK, getWalkFallbackNote } from '@/lib/checkpoint-steps-plan';
+import { isTagReaderAvailable } from '@/lib/checkpoint-tag';
+import { TAG_FALLBACK_NOTE } from '@/lib/checkpoint-tag-plan';
 import { getCheckpointStreaks } from '@/lib/checkpoint-streak';
 import {
   describeFallback,
@@ -47,7 +51,7 @@ import {
   getRingingCheckpoints,
   type ShownAttention,
 } from '@/lib/attention-choice-plan';
-import { formatGracePeriodLabel, getUseCaseLabel } from '@/lib/checkpoint-templates';
+import { formatGracePeriodLabel, getEnteredPlace, getUseCaseLabel } from '@/lib/checkpoint-templates';
 import { endDayOff, pauseUntil, readNextSkipDate, skipNextRun } from '@/lib/day-off';
 import { getRepeatRule } from '@/lib/alarm-schedule';
 import { DayOff, getDayOff, MAX_PAUSE_DAYS, planPauseUntil, planSkipNextRun } from '@/lib/day-off-plan';
@@ -739,14 +743,14 @@ export default function CheckpointDetailsScreen() {
               onChangeTime={() => handleEdit('time')}
             />
           ) : null}
-          <SetupRow
-            label="Finish by"
-            value={
-              alarm.completionMethod === 'scan'
-                ? `${proofCodeLabel}${alarm.placeObject && alarm.placeObject !== alarm.label ? ` · ${alarm.placeObject}` : ''}`
-                : 'Confirming in the app'
-            }
-          />
+          {alarm.completionMethod === 'scan' ? (
+            <SetupRow
+              label="Finish by"
+              value={`${proofCodeLabel}${alarm.placeObject && alarm.placeObject !== alarm.label ? ` · ${alarm.placeObject}` : ''}`}
+            />
+          ) : (
+            <UnscannedProofRow alarm={alarm} />
+          )}
           {alarm.checklistItems?.length ? (
             <SetupRow
               label="Checklist"
@@ -858,6 +862,53 @@ function SetupRow({ label, value }: { label: string; value: string }) {
     <View accessible style={[styles.row, { borderTopColor: colors.line }]}>
       <Text style={[styles.rowDescription, { color: colors.textSoft }]}>{label}</Text>
       <Text style={[styles.rowLabel, { color: colors.text }]}>{value}</Text>
+    </View>
+  );
+}
+
+/** How a checkpoint without a code is finished, and what happens on a phone that can't do that. */
+function UnscannedProofRow({ alarm }: { alarm: Alarm }) {
+  const colors = getAppColors(useColorScheme());
+  const { access, request } = useStepAccess();
+  const proof = getProof(alarm);
+
+  if (proof !== 'walk' && proof !== 'tag') {
+    return <SetupRow label="Finish by" value="Confirming in the app" />;
+  }
+
+  const place = getEnteredPlace(alarm);
+  const value = proof === 'walk' ? `Walking ${STEPS_TO_WALK} steps` : `Tapping your tag${place ? ` · ${place}` : ''}`;
+  const canAsk = proof === 'walk' && access === 'undetermined';
+  const note =
+    proof === 'tag'
+      ? isTagReaderAvailable()
+        ? null
+        : TAG_FALLBACK_NOTE
+      : canAsk
+        ? 'This phone hasn’t been allowed to count your steps yet.'
+        : getWalkFallbackNote(access);
+
+  if (!note) {
+    return <SetupRow label="Finish by" value={value} />;
+  }
+
+  return (
+    <View style={[styles.row, { borderTopColor: colors.line }]}>
+      <View accessible>
+        <Text style={[styles.rowDescription, { color: colors.textSoft }]}>Finish by</Text>
+        <Text style={[styles.rowLabel, { color: colors.text }]}>{value}</Text>
+        <Text style={[styles.rowDescription, { color: colors.warning }]}>{note}</Text>
+      </View>
+      {canAsk || (proof === 'walk' && access === 'denied') ? (
+        <AppButton
+          haptic={false}
+          label={canAsk ? 'Allow step counting' : 'Open Settings'}
+          onPress={() => void (canAsk ? request() : Linking.openSettings().catch(() => null))}
+          size="compact"
+          style={styles.rowButton}
+          variant="secondary"
+        />
+      ) : null}
     </View>
   );
 }

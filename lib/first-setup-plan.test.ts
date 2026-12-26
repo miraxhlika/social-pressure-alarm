@@ -113,6 +113,18 @@ Deno.test('waking up is saved without a code to scan', () => {
   assertEquals([alarm.notificationIds, alarm.isPracticeRun], [undefined, undefined]);
 });
 
+Deno.test('waking up is proven by walking where the phone can count steps', () => {
+  const getProofMethod = (useCaseType: FirstSetupDraft['useCaseType'], canWalk: boolean) => {
+    const setup = resolveFirstSetup({ ...EMPTY_FIRST_SETUP, useCaseType }, NOON, { canWalk });
+    const alarm = buildFirstAlarm(setup, { id: 'first', now: NOON });
+    return [alarm.completionMethod, alarm.proofMethod];
+  };
+
+  assertEquals(getProofMethod('wake_up', true), ['confirm', 'walk']);
+  assertEquals(getProofMethod('wake_up', false), ['confirm', 'confirm']);
+  assertEquals(getProofMethod('leave_home', true), ['confirm', 'confirm']);
+});
+
 Deno.test('a run that passed while the prompt was open moves on', () => {
   const alarm = build({ useCaseType: 'workout' }, december(18, 17, 59));
   assertEquals(withUpcomingRun(alarm, december(18, 17, 59)).scheduledFor, december(18, 18).toISOString());

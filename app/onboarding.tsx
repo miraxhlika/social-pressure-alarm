@@ -33,11 +33,13 @@ import { AppColors, Fonts, Gutter, Spacing, TabularType, TextPresets, getAppColo
 import { useAskToReach, type AskedReach } from '@/hooks/use-ask-to-reach';
 import { useColorScheme } from '@/hooks/use-color-scheme';
 import { readCrowding, useCrowdingAlarm } from '@/hooks/use-crowding-alarm';
+import { useStepAccess } from '@/hooks/use-step-access';
 import { canonicalizeRepeatDays, formatRepeatDays } from '@/lib/alarm-schedule';
 import { formatAlarmTime, readLocalAlarmStore, saveNewAlarm } from '@/lib/alarms';
 import { trackAnalyticsEvent } from '@/lib/analytics';
 import { getReach, hasRing } from '@/lib/attention-choice-plan';
 import type { AlarmAccess } from '@/lib/attention-plan';
+import { STEPS_TO_WALK, type StepAccess } from '@/lib/checkpoint-steps-plan';
 import { FIRST_CHECKPOINT_TEMPLATES, FIRST_RUN_GRACE_SECONDS } from '@/lib/checkpoint-templates';
 import {
   buildFirstAlarm,
@@ -152,7 +154,8 @@ export default function OnboardingScreen() {
   const { alarmAccess, askToReach, canChooseAttention, explainRefusal } = useAskToReach();
   // Usually none, but signing in from here can bring them.
   const [savedAlarms, setSavedAlarms] = useState<Alarm[]>([]);
-  const chosenSetup = resolveFirstSetup(draft, now, { canChooseAttention });
+  const { access: stepAccess, request: requestSteps } = useStepAccess();
+  const chosenSetup = resolveFirstSetup(draft, now, { canChooseAttention, canWalk: stepAccess !== 'unavailable' });
   const start = { ...chosenSetup.time, ...canonicalizeRepeatDays(chosenSetup.days) };
   const crowding = useCrowdingAlarm({
     alarms: savedAlarms,
@@ -359,6 +362,11 @@ export default function OnboardingScreen() {
         reminderError = error ?? new Error();
       }
 
+      // Now, not at 7 in the morning. After a no there is a button instead, as the screen says.
+      if (setup.proof === 'walk' && stepAccess === 'undetermined') {
+        await requestSteps();
+      }
+
       // The checkpoint exists, so setup is done even if marking it fails. The next launch notices.
       await finishOnboarding({ isSignedIn: Boolean(user) }).catch(() => null);
 
@@ -454,6 +462,7 @@ export default function OnboardingScreen() {
             onSave={() => void handleSave()}
             onSkip={() => void handleSkip()}
             setup={setup}
+            stepAccess={stepAccess}
           />
         )}
       </Animated.View>
@@ -546,8 +555,22 @@ function WelcomeStep({ onNext, onSignIn }: { onNext: () => void; onSignIn?: () =
 function getSaveHelper(
   attention: CheckpointAttention,
   alarmAccess: AlarmAccess,
-  notificationState: NotificationPermissionState
+  notificationState: NotificationPermissionState,
+  asksForSteps: boolean
 ) {
+  if (asksForSteps) {
+    switch (getReach({ access: alarmAccess, attention, notifications: notificationState })) {
+      case 'ask-alarms':
+        return 'Next, allow alarms so it can ring on silent, and step counting.';
+      case 'ask-notifications':
+        return 'Next, allow notifications so we can remind you, and step counting.';
+      case 'nothing':
+        break;
+      default:
+        return 'Next, allow step counting so you can walk to check in.';
+    }
+  }
+
   switch (getReach({ access: alarmAccess, attention, notifications: notificationState })) {
     case 'ask-alarms':
       return 'Next, allow alarms so it can ring on silent.';
@@ -577,6 +600,7 @@ function SetupStep({
   onSave,
   onSkip,
   setup,
+  stepAccess,
 }: {
   alarmAccess: AlarmAccess;
   /** Why only a reminder is possible at this time. Empty when an alarm is too. */
@@ -591,6 +615,7 @@ function SetupStep({
   onSave: () => void;
   onSkip: () => void;
   setup: FirstSetup;
+  stepAccess: StepAccess;
 }) {
   const { colors, styles } = useOnboardingTheme();
   const { reduceMotion } = useMaterialPreferences();
@@ -607,6 +632,12 @@ function SetupStep({
   const noAlert = !rings && notificationState === 'denied';
   const firstRun = `First ${noAlert ? 'check-in' : rings ? 'alarm' : 'reminder'} ${getReminderDayLabel(getFirstReminder(setup, now), now)} at ${formattedTime}.`;
   const minutes = FIRST_RUN_GRACE_SECONDS / 60;
+  const isWalk = setup.proof === 'walk';
+  const proofLine = !isWalk
+    ? ''
+    : stepAccess === 'denied'
+      ? ' Step counting is off in Settings, so you’ll hold a button to check in.'
+      : ` You check in by walking ${STEPS_TO_WALK} steps with your phone. If it can’t count them, you’ll hold a button.`;
 
   const setTime = (time: Date) => onChange({ time: { hour: time.getHours(), minute: time.getMinutes() } });
 
@@ -636,7 +667,7 @@ function SetupStep({
       footer={
         <View style={styles.setupFooter}>
           <AppButton busy={isSaving} busyLabel="Saving" label={largeText ? 'Save' : 'Save checkpoint'} onPress={onSave} />
-          <Text style={styles.helper}>{getSaveHelper(attention, alarmAccess, notificationState)}</Text>
+          <Text style={styles.helper}>{getSaveHelper(attention, alarmAccess, notificationState, isWalk && stepAccess === 'undetermined')}</Text>
         </View>
       }
       keyboardAware
@@ -736,12 +767,13 @@ function SetupStep({
               : !noAlert && setup.attention === 'reminder'
                 ? `${firstRun} It’s quiet when your phone is silent. You have ${minutes} minutes to check in.`
                 : `${firstRun} Then you have ${minutes} minutes to check in.`}
+            {proofLine}
           </Animated.Text>
         </View>
 
         <Animated.View layout={reduceMotion ? undefined : makeRoom}>
           <FlowListRow
-            description={rings ? 'Scan a code or add a checklist' : 'Scan a code, add a checklist or pick a sound'}
+            description={rings ? 'Another way to check in, or a checklist' : 'Another way to check in, a checklist or a sound'}
             grouped
             onPress={onMoreOptions}
             title="More options"
