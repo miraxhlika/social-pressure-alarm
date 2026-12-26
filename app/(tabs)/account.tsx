@@ -22,6 +22,8 @@ import { disclosureTiming } from '@/constants/motion';
 import { Fonts, Radius, Spacing, TextPresets, getAppColors, Gutter } from '@/constants/theme';
 import { useAlarmAttention } from '@/hooks/use-alarm-attention';
 import { useColorScheme } from '@/hooks/use-color-scheme';
+import { forgetAlarmSound, isAlarmSoundChoiceOn, readAlarmSound } from '@/lib/alarm-sound';
+import { getSoundLabel } from '@/lib/alarm-sound-plan';
 import { clearAlarmTestResult, readAlarmTestResult } from '@/lib/alarm-test';
 import { type AlarmTestResult, getAlarmTestSummary } from '@/lib/alarm-test-plan';
 import { formatAlarmTime, hydrateAlarmRuntimeForCurrentUser, readAlarmStore, readLocalAlarmStore, resetAlarmStore } from '@/lib/alarms';
@@ -248,6 +250,7 @@ export default function AccountScreen() {
   const { access: alarmAccess, request: requestAlarmAccess } = useAlarmAttention();
   const alarmAccessCopy = alarmAccess !== 'unsupported' ? ALARM_ACCESS_COPY[alarmAccess] : null;
   const [alarmTestResult, setAlarmTestResult] = useState<AlarmTestResult | null>(null);
+  const [alarmSoundLabel, setAlarmSoundLabel] = useState<string>();
   const hydratedFormKeyRef = useRef<string | null>(null);
   const [displayName, setDisplayName] = useState('');
   const [handle, setHandle] = useState('');
@@ -365,16 +368,18 @@ export default function AccountScreen() {
 
   const loadReminderSettings = useCallback(async () => {
     try {
-      const [storedPreferences, scope, liveActivityPreference, usagePreference, testResult] = await Promise.all([
+      const [storedPreferences, scope, liveActivityPreference, usagePreference, testResult, alarmSound] = await Promise.all([
         readNotificationPreferences(),
         getActiveStorageScope(),
         readLiveActivityPreference(),
         readUsageSharingPreference(),
         readAlarmTestResult(),
+        readAlarmSound(),
         refreshPermissionStates(),
       ]);
 
       setAlarmTestResult(testResult);
+      setAlarmSoundLabel(getSoundLabel(alarmSound));
 
       setLiveActivitiesEnabled(liveActivityPreference);
       setSharesUsage(usagePreference);
@@ -456,6 +461,7 @@ export default function AccountScreen() {
     try {
       await cancelAllCheckpointNotificationsAsync();
       await signOut();
+      await forgetAlarmSound().catch(() => null);
       void loadReminderSettings().catch(() => null);
       await syncWeeklyReviewReminderAsync(undefined, { requestPermissions: false }).catch(() => null);
       setActiveSettingsPanel(null);
@@ -694,6 +700,7 @@ export default function AccountScreen() {
         clearMissReasons(),
         clearAlarmTestResult(),
       ]);
+      await forgetAlarmSound();
       // Last, because removing the checkpoints still adds to it.
       await clearRingRecord();
       await loadReminderSettings();
@@ -1128,6 +1135,15 @@ export default function AccountScreen() {
             </AppCard>
           </View>
         ) : null}
+        {alarmAccessCopy && isAlarmSoundChoiceOn() ? (
+          <SettingsRow
+            hidesSubtitle
+            subtitle="What every alarm on this phone plays"
+            title="Alarm sound"
+            value={alarmSoundLabel}
+            onPress={() => router.push('/alarm-sound' as Href)}
+          />
+        ) : null}
         {alarmAccessCopy ? (
           <SettingsRow
             subtitle={getAlarmTestSummary(alarmTestResult, formatTestDate) ?? "Try an alarm in 10 seconds"}
@@ -1237,7 +1253,7 @@ export default function AccountScreen() {
                     <View style={styles.preferenceCopy}>
                       <Text style={[styles.preferenceLabel, { color: colors.text }]}>Sound</Text>
                       <Text style={[styles.preferenceDescription, { color: colors.textSoft }]}>
-                        For reminders and other notifications. Alarms always use Crisp Beacon.
+                        For reminders and other notifications, not for alarms.
                       </Text>
                     </View>
                     <SoundscapePicker
