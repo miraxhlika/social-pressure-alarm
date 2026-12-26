@@ -46,6 +46,46 @@ export function getNotificationIdsForAlarms(
     .map((notification) => notification.identifier);
 }
 
+export type ShownNotification = { date: number; request: NotificationIdentity };
+
+export type CheckpointOutlook = {
+  id: string;
+  /** Null when nothing comes after the finished run. */
+  nextRunAtMs: number | null;
+  nextPrepAtMs: number | null;
+};
+
+/** The ones that ask for a check-in. */
+const CALL_KINDS = ['primary', 'urgency', 'snooze'];
+/** iOS can deliver a moment before the minute. */
+const EARLY_DELIVERY_MS = 1000;
+
+/**
+ * What is still on the Lock Screen for runs that are over. It goes by when it was shown, because a
+ * miss can be recorded a day later, while the next reminder is already there.
+ */
+export function getFinishedNotificationIds(
+  shown: readonly ShownNotification[],
+  checkpoints: readonly CheckpointOutlook[]
+) {
+  const checkpointsById = new Map(checkpoints.map((checkpoint) => [checkpoint.id, checkpoint]));
+
+  return shown
+    .filter(({ date, request }) => {
+      const checkpoint = checkpointsById.get(getNotificationAlarmId(request) ?? '');
+      const kind = String(request.content?.data?.kind);
+      const isCall = CALL_KINDS.includes(kind);
+
+      if (!checkpoint || (!isCall && kind !== 'readiness')) {
+        return false;
+      }
+
+      const nextAtMs = isCall ? checkpoint.nextRunAtMs : checkpoint.nextPrepAtMs;
+      return nextAtMs === null || date < nextAtMs - EARLY_DELIVERY_MS;
+    })
+    .map(({ request }) => request.identifier);
+}
+
 export function getOrphanedNotificationIds(
   notifications: NotificationIdentity[],
   activeAlarmIds: Iterable<string>

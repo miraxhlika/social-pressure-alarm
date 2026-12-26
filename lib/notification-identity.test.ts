@@ -1,4 +1,5 @@
 import {
+  getFinishedNotificationIds,
   getNotificationIdsForAlarms,
   getOptionalNotificationsToEvict,
   getOrphanedNotificationIds,
@@ -147,4 +148,58 @@ Deno.test('real alarms are told apart from notifications by their id', () => {
   if (JSON.stringify(split) !== '{"notificationIds":["checkpoint:a:r1:readiness:w1"],"systemAlarmIds":["0b1c"]}') {
     throw new Error(`Unexpected split: ${JSON.stringify(split)}`);
   }
+});
+
+const at = (day: number, hour: number, minute = 0, ms = 0) => new Date(2026, 11, day, hour, minute, 0, ms).getTime();
+
+function makeShown(alarmId: string, kind: string, date: number) {
+  return { date, request: makeScheduled(alarmId, kind, String(date)) };
+}
+
+function getFinished(shown: ReturnType<typeof makeShown>[], nextRunAtMs: number | null, nextPrepAtMs: number | null = at(1, 0)) {
+  const ids = getFinishedNotificationIds(shown, [{ id: 'alarm-a', nextRunAtMs, nextPrepAtMs }]);
+  return shown.filter(({ request }) => ids.includes(request.identifier));
+}
+
+Deno.test('after a check-in, everything shown for that run goes', () => {
+  const shown = [
+    makeShown('alarm-a', 'primary', at(7, 7)),
+    makeShown('alarm-a', 'snooze', at(7, 7, 5)),
+    makeShown('alarm-a', 'urgency', at(7, 7, 8)),
+  ];
+
+  assertEquals(getFinished(shown, at(8, 7)), shown);
+});
+
+Deno.test('a miss recorded the next morning leaves the reminder that is due now', () => {
+  const missed = makeShown('alarm-a', 'primary', at(7, 7));
+  const dueNow = makeShown('alarm-a', 'primary', at(8, 7, 0, 40));
+
+  assertEquals(getFinished([missed, dueNow], at(8, 7)), [missed]);
+  // iOS can deliver a moment before the minute.
+  assertEquals(getFinished([makeShown('alarm-a', 'primary', at(8, 7) - 300)], at(8, 7)), []);
+});
+
+Deno.test('the evening prep for the next run stays, an older one goes', () => {
+  const old = makeShown('alarm-a', 'readiness', at(6, 20));
+  const tonight = makeShown('alarm-a', 'readiness', at(7, 20));
+
+  assertEquals(getFinished([old, tonight], at(8, 7), at(7, 20)), [old]);
+});
+
+Deno.test('a checkpoint with no next run keeps nothing', () => {
+  const shown = [makeShown('alarm-a', 'primary', at(7, 7)), makeShown('alarm-a', 'readiness', at(6, 20))];
+
+  assertEquals(getFinished(shown, null, null), shown);
+});
+
+Deno.test('other checkpoints and other kinds of messages are left alone', () => {
+  const shown = [
+    makeShown('alarm-b', 'primary', at(7, 7)),
+    makeShown('alarm-a', 'something-else', at(7, 7)),
+    { date: at(7, 7), request: { identifier: 'weekly-review:1', content: { data: { kind: 'weekly-review' } } } },
+    { date: at(7, 7), request: { identifier: 'circle', content: { data: null } } },
+  ];
+
+  assertEquals(getFinishedNotificationIds(shown, [{ id: 'alarm-a', nextRunAtMs: null, nextPrepAtMs: null }]), []);
 });

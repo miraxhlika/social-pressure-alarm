@@ -25,6 +25,7 @@ import { loadFeatureSwitches } from '@/lib/feature-switches';
 import { getHeldDays, getHeldRuns } from '@/lib/held-reminders';
 import {
   BEDTIME_CHECK_KIND,
+  getFinishedNotificationIds,
   getNotificationAlarmId,
   getNotificationIdsForAlarms,
   getOptionalNotificationsToEvict,
@@ -931,6 +932,34 @@ export async function cancelCheckpointSnoozeAsync(alarmId: string) {
       )
       .map((notification) => Notifications.cancelScheduledNotificationAsync(notification.identifier))
   );
+}
+
+/**
+ * Takes reminders of finished runs off the Lock Screen. Pass checkpoints as they are saved after the
+ * check-in or miss. Never fails, because a leftover reminder is no reason to lose a check-in.
+ */
+export async function dismissFinishedRemindersAsync(alarms: readonly Alarm[]) {
+  if (alarms.length === 0) {
+    return;
+  }
+
+  try {
+    const shown = await Notifications.getPresentedNotificationsAsync();
+    const finishedIds = getFinishedNotificationIds(
+      shown,
+      alarms.map((alarm) => {
+        const nextRun = alarm.isActive && alarm.scheduledFor ? new Date(alarm.scheduledFor) : null;
+        return {
+          id: alarm.id,
+          nextRunAtMs: nextRun?.getTime() ?? null,
+          nextPrepAtMs: nextRun && getEveningReadinessDate(nextRun).getTime(),
+        };
+      })
+    );
+    await Promise.all(finishedIds.map((identifier) => Notifications.dismissNotificationAsync(identifier)));
+  } catch {
+    // They stay until the app opens again.
+  }
 }
 
 export async function cancelOrphanedAlarmNotificationsAsync(activeAlarmIds: Iterable<string>) {
