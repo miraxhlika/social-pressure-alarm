@@ -881,11 +881,26 @@ export default function AccountScreen() {
     { address: legalLinks.supportEmail, subtitle: legalLinks.supportEmail ?? 'By email', title: 'Contact us' },
   ].filter(({ address }) => address || isRingTestAvailable);
 
+  // Blank while the session loads, so nobody signed in is told their checkpoints are only here.
+  const personLine = user
+    ? profile?.handle
+      ? `@${profile.handle}`
+      : signedInAccountLabel
+    : isLoading
+      ? undefined
+      : 'Your checkpoints stay on this phone.';
+
   return (
     <AppScreen hasDock contentStyle={styles.flowContent} keyboardAware>
-      <FlowTopBar
-        title="Settings"
-      />
+      <FlowTopBar subtitle={personLine} title={profile?.displayName.trim() || 'You'} />
+
+      <GlassSurface style={[styles.settingsList, styles.firstList]}>
+        <SettingsRow
+          subtitle="Check-ins, misses and how each week went"
+          title="Your history"
+          onPress={() => router.push('/history')}
+        />
+      </GlassSurface>
 
       <SettingsSectionLabel>Account</SettingsSectionLabel>
       <GlassSurface style={styles.settingsList}>
@@ -1022,7 +1037,100 @@ export default function AccountScreen() {
         ) : null}
       </GlassSurface>
 
-      <SettingsSectionLabel>App permissions</SettingsSectionLabel>
+      <SettingsSectionLabel>{alarmAccessCopy ? 'Alarms and reminders' : 'Reminders'}</SettingsSectionLabel>
+      <GlassSurface style={styles.settingsList}>
+        <SettingsRow
+          isExpanded={activeSettingsPanel === 'reminders'}
+          subtitle={isReminderPreferencesLoading ? 'Sound and extra reminders' : getReminderSummary(savedReminderPreferences)}
+          title="Reminders"
+          onPress={() => setActiveSettingsPanel(activeSettingsPanel === 'reminders' ? null : 'reminders')}
+        />
+        {activeSettingsPanel === 'reminders' ? (
+          <View style={styles.settingsDetailSlot}>
+            <AppCard tone="transparent" variant="inline" style={styles.settingsDetailCard}>
+              {isReminderPreferencesLoading ? (
+                <SpinnerText label="Loading your reminders" textStyle={styles.helperCaption} />
+              ) : (
+                <>
+                  <PreferenceSwitch
+                    isFirst
+                    label="Last call"
+                    description="A second reminder before the window closes."
+                    value={reminderPreferences.urgencyRemindersEnabled}
+                    onValueChange={(value) => {
+                      setReminderPreferences((current) => ({ ...current, urgencyRemindersEnabled: value }));
+                      setReminderFeedback(null);
+                    }}
+                  />
+                  <PreferenceSwitch
+                    label="Evening prep"
+                    description="A quiet reminder the night before."
+                    value={reminderPreferences.eveningReadinessRemindersEnabled}
+                    onValueChange={(value) => {
+                      setReminderPreferences((current) => ({ ...current, eveningReadinessRemindersEnabled: value }));
+                      setReminderFeedback(null);
+                    }}
+                  />
+                  <PreferenceSwitch
+                    label="Bedtime check"
+                    description={`At ${formatAlarmTime(BEDTIME_HOUR, 0)}, only if the next morning had a problem when you last opened the app.`}
+                    value={reminderPreferences.bedtimeCheckEnabled}
+                    onValueChange={(value) => {
+                      setReminderPreferences((current) => ({ ...current, bedtimeCheckEnabled: value }));
+                      setReminderFeedback(null);
+                    }}
+                  />
+                  <PreferenceSwitch
+                    label="Weekly review"
+                    description="How the week went, on Sunday."
+                    value={reminderPreferences.weeklyReviewRemindersEnabled}
+                    onValueChange={(value) => {
+                      setReminderPreferences((current) => ({ ...current, weeklyReviewRemindersEnabled: value }));
+                      setReminderFeedback(null);
+                    }}
+                  />
+                  <View style={styles.soundscapeSection}>
+                    <View style={styles.preferenceCopy}>
+                      <Text style={[styles.preferenceLabel, { color: colors.text }]}>Sound</Text>
+                      <Text style={[styles.preferenceDescription, { color: colors.textSoft }]}>
+                        For reminders and other notifications. Alarms always use Crisp Beacon.
+                      </Text>
+                    </View>
+                    <SoundscapePicker
+                      showUrgencyHint={reminderPreferences.urgencyRemindersEnabled}
+                      value={reminderPreferences.soundId ?? 'default'}
+                      onChange={(soundId) => {
+                        setReminderPreferences((current) => ({ ...current, soundId: soundId ?? 'default' }));
+                        setReminderFeedback(null);
+                      }}
+                    />
+                  </View>
+                  {reminderFeedback && reminderFeedbackColors ? (
+                    <FeedbackMessage colors={reminderFeedbackColors} message={reminderFeedback.message} />
+                  ) : null}
+                  <AppButton
+                    busy={isReminderPreferencesSubmitting}
+                    busyLabel="Saving"
+                    disabled={!hasUnsavedReminderChanges}
+                    label={hasUnsavedReminderChanges ? 'Save changes' : 'Saved'}
+                    onPress={handleSaveReminderPreferences}
+                    variant={hasUnsavedReminderChanges ? 'primary' : 'secondary'}
+                  />
+                </>
+              )}
+            </AppCard>
+          </View>
+        ) : null}
+        {alarmAccessCopy ? (
+          <SettingsRow
+            subtitle={getAlarmTestSummary(alarmTestResult, formatTestDate) ?? "Try an alarm in 10 seconds"}
+            title="Test my alarm"
+            onPress={() => router.push('/test-alarm' as Href)}
+          />
+        ) : null}
+      </GlassSurface>
+
+      <SettingsSectionLabel>Permissions</SettingsSectionLabel>
       <GlassSurface style={styles.settingsList}>
         <SettingsRow
           isExpanded={activeSettingsPanel === 'notifications'}
@@ -1128,13 +1236,6 @@ export default function AccountScreen() {
             </AppCard>
           </View>
         ) : null}
-        {alarmAccessCopy ? (
-          <SettingsRow
-            subtitle={getAlarmTestSummary(alarmTestResult, formatTestDate) ?? "Try an alarm in 10 seconds"}
-            title="Test my alarm"
-            onPress={() => router.push('/test-alarm' as Href)}
-          />
-        ) : null}
         <SettingsRow
           isExpanded={activeSettingsPanel === 'camera'}
           hidesSubtitle
@@ -1181,91 +1282,26 @@ export default function AccountScreen() {
         ) : null}
       </GlassSurface>
 
-      <SettingsSectionLabel>Preferences</SettingsSectionLabel>
-      <GlassSurface style={styles.settingsList}>
-        <SettingsRow
-          isExpanded={activeSettingsPanel === 'reminders'}
-          subtitle={isReminderPreferencesLoading ? 'Sound and extra reminders' : getReminderSummary(savedReminderPreferences)}
-          title="Reminders"
-          onPress={() => setActiveSettingsPanel(activeSettingsPanel === 'reminders' ? null : 'reminders')}
-        />
-        {activeSettingsPanel === 'reminders' ? (
-          <View style={styles.settingsDetailSlot}>
-            <AppCard tone="transparent" variant="inline" style={styles.settingsDetailCard}>
-              {isReminderPreferencesLoading ? (
-                <SpinnerText label="Loading your reminders" textStyle={styles.helperCaption} />
-              ) : (
-                <>
-                  <PreferenceSwitch
-                    isFirst
-                    label="Last call"
-                    description="A second reminder before the window closes."
-                    value={reminderPreferences.urgencyRemindersEnabled}
-                    onValueChange={(value) => {
-                      setReminderPreferences((current) => ({ ...current, urgencyRemindersEnabled: value }));
-                      setReminderFeedback(null);
-                    }}
-                  />
-                  <PreferenceSwitch
-                    label="Evening prep"
-                    description="A quiet reminder the night before."
-                    value={reminderPreferences.eveningReadinessRemindersEnabled}
-                    onValueChange={(value) => {
-                      setReminderPreferences((current) => ({ ...current, eveningReadinessRemindersEnabled: value }));
-                      setReminderFeedback(null);
-                    }}
-                  />
-                  <PreferenceSwitch
-                    label="Bedtime check"
-                    description={`At ${formatAlarmTime(BEDTIME_HOUR, 0)}, only if the next morning had a problem when you last opened the app.`}
-                    value={reminderPreferences.bedtimeCheckEnabled}
-                    onValueChange={(value) => {
-                      setReminderPreferences((current) => ({ ...current, bedtimeCheckEnabled: value }));
-                      setReminderFeedback(null);
-                    }}
-                  />
-                  <PreferenceSwitch
-                    label="Weekly review"
-                    description="How the week went, on Sunday."
-                    value={reminderPreferences.weeklyReviewRemindersEnabled}
-                    onValueChange={(value) => {
-                      setReminderPreferences((current) => ({ ...current, weeklyReviewRemindersEnabled: value }));
-                      setReminderFeedback(null);
-                    }}
-                  />
-                  <View style={styles.soundscapeSection}>
-                    <View style={styles.preferenceCopy}>
-                      <Text style={[styles.preferenceLabel, { color: colors.text }]}>Sound</Text>
-                      <Text style={[styles.preferenceDescription, { color: colors.textSoft }]}>
-                        For reminders and other notifications. Alarms always use Crisp Beacon.
-                      </Text>
-                    </View>
-                    <SoundscapePicker
-                      showUrgencyHint={reminderPreferences.urgencyRemindersEnabled}
-                      value={reminderPreferences.soundId ?? 'default'}
-                      onChange={(soundId) => {
-                        setReminderPreferences((current) => ({ ...current, soundId: soundId ?? 'default' }));
-                        setReminderFeedback(null);
-                      }}
-                    />
-                  </View>
-                  {reminderFeedback && reminderFeedbackColors ? (
-                    <FeedbackMessage colors={reminderFeedbackColors} message={reminderFeedback.message} />
-                  ) : null}
-                  <AppButton
-                    busy={isReminderPreferencesSubmitting}
-                    busyLabel="Saving"
-                    disabled={!hasUnsavedReminderChanges}
-                    label={hasUnsavedReminderChanges ? 'Save changes' : 'Saved'}
-                    onPress={handleSaveReminderPreferences}
-                    variant={hasUnsavedReminderChanges ? 'primary' : 'secondary'}
-                  />
-                </>
-              )}
-            </AppCard>
-          </View>
-        ) : null}
-      </GlassSurface>
+      {helpRows.length > 0 ? (
+        <>
+          <SettingsSectionLabel>Help and privacy</SettingsSectionLabel>
+          <GlassSurface style={styles.settingsList}>
+            {helpRows.map(({ address, subtitle, title }) => (
+              <SettingsRow
+                key={title}
+                subtitle={subtitle}
+                title={title}
+                value={address ? undefined : 'Not set yet'}
+                onPress={() => {
+                  if (address) {
+                    void handleOpenHelp(address);
+                  }
+                }}
+              />
+            ))}
+          </GlassSurface>
+        </>
+      ) : null}
 
       <SettingsSectionLabel>Your data</SettingsSectionLabel>
       <GlassSurface style={styles.settingsList}>
@@ -1311,31 +1347,10 @@ export default function AccountScreen() {
       {dataFeedback && dataFeedbackColors ? (
         <FeedbackMessage colors={dataFeedbackColors} message={dataFeedback.message} />
       ) : null}
-      <Text style={[styles.localFooter, { color: colors.textSoft }]}>
-        {user
-          ? 'Checkpoints are kept on this device and in your account.'
-          : 'Checkpoints stay on this device unless you sign in.'}
-      </Text>
-
-      {helpRows.length > 0 ? (
-        <>
-          <SettingsSectionLabel>Help and privacy</SettingsSectionLabel>
-          <GlassSurface style={styles.settingsList}>
-            {helpRows.map(({ address, subtitle, title }) => (
-              <SettingsRow
-                key={title}
-                subtitle={subtitle}
-                title={title}
-                value={address ? undefined : 'Not set yet'}
-                onPress={() => {
-                  if (address) {
-                    void handleOpenHelp(address);
-                  }
-                }}
-              />
-            ))}
-          </GlassSurface>
-        </>
+      {user ? (
+        <Text style={[styles.localFooter, { color: colors.textSoft }]}>
+          Checkpoints are kept on this device and in your account.
+        </Text>
       ) : null}
 
       {isRingTestAvailable ? (
@@ -1590,6 +1605,9 @@ const styles = StyleSheet.create({
     borderCurve: 'continuous',
     borderRadius: Radius.lg,
     overflow: 'hidden',
+  },
+  firstList: {
+    marginTop: Spacing.lg,
   },
   settingsValueStacked: {
     maxWidth: undefined,
