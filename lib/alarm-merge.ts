@@ -32,10 +32,21 @@ function getAlarmSemanticKey(alarm: AlarmDefinition) {
   ].join('::');
 }
 
-/** An older app version drops `attention`. A copy without it must not turn an alarm into a reminder. */
+/**
+ * An older app version drops `attention` and `stillUpMinutes`. A copy without them must not turn an
+ * alarm into a reminder. Off is saved as 0, so a newer copy can still switch the question off.
+ */
 function mergeAlarmDefinition(existing: AlarmDefinition, incoming: AlarmDefinition) {
   if (getAlarmUpdatedTimestamp(incoming) <= getAlarmUpdatedTimestamp(existing)) {
-    return incoming.attention && !existing.attention ? { ...existing, attention: incoming.attention } : existing;
+    const missing = {
+      ...(existing.attention === undefined && incoming.attention !== undefined
+        ? { attention: incoming.attention }
+        : {}),
+      ...(existing.stillUpMinutes === undefined && incoming.stillUpMinutes !== undefined
+        ? { stillUpMinutes: incoming.stillUpMinutes }
+        : {}),
+    };
+    return Object.keys(missing).length > 0 ? { ...existing, ...missing } : existing;
   }
 
   return {
@@ -44,6 +55,7 @@ function mergeAlarmDefinition(existing: AlarmDefinition, incoming: AlarmDefiniti
     clientId: existing.clientId ?? incoming.clientId ?? incoming.id,
     createdAt: existing.createdAt,
     attention: incoming.attention ?? existing.attention,
+    stillUpMinutes: incoming.stillUpMinutes ?? existing.stillUpMinutes,
   };
 }
 

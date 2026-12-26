@@ -13,8 +13,10 @@ import {
 import {
   cancelRings,
   getAttentionOnThisPhone,
+  listStillUpRingIds,
   removeOrphanedRings,
   removeRings,
+  removeStillUpRings,
   setRings,
 } from '@/lib/alarm-engine';
 import { withFallbackDates } from '@/lib/attention-choice-plan';
@@ -36,6 +38,7 @@ import {
   getCheckpointNotificationCategory,
   getCheckpointNotificationCategoryForKind,
 } from '@/lib/notification-categories';
+import { canAnswerStillUpInBackground } from '@/lib/checkpoint-alarm';
 import { canRecordDoneInBackground } from '@/lib/lock-screen-done';
 import {
   getCheckpointNotificationCopy,
@@ -55,6 +58,7 @@ import {
   normalizeNotificationPreferences,
   resolveNotificationPreferences,
 } from '@/lib/notification-preferences-plan';
+import { formatStillUpTime, getStillUpNotificationCopy } from '@/lib/still-up-plan';
 import {
   GUEST_STORAGE_SCOPE,
   readScopedStorageValue,
@@ -70,6 +74,7 @@ const NOTIFICATION_PREFERENCES_STORAGE_KEY = 'social-pressure-alarm/notification
 const WEEKLY_REVIEW_NOTIFICATION_STORAGE_KEY = 'social-pressure-alarm/weekly-review-notification';
 const CHECKPOINT_NOTIFICATION_ID_PREFIX = 'checkpoint';
 const WEEKLY_REVIEW_NOTIFICATION_ID = 'weekly-review:1';
+const STILL_UP_NOTIFICATION_ID_PREFIX = 'still-up:';
 const IOS_PENDING_NOTIFICATION_LIMIT = 64;
 
 /** Real alarms are set by `lib/alarm-engine.ts`. */
@@ -185,7 +190,8 @@ export async function configureNotificationsAsync() {
           options: {
             opensAppToForeground:
               action.options.opensAppToForeground ||
-              (action.identifier === NOTIFICATION_ACTION_IDS.MARK_DONE && !canRecordDoneInBackground()),
+              (action.identifier === NOTIFICATION_ACTION_IDS.MARK_DONE && !canRecordDoneInBackground()) ||
+              (action.identifier === NOTIFICATION_ACTION_IDS.IM_UP && !canAnswerStillUpInBackground()),
           },
         }))
       ).catch(() => null);
@@ -947,7 +953,57 @@ export async function cancelOrphanedAlarmNotificationsAsync(activeAlarmIds: Iter
 }
 
 export async function cancelAllCheckpointNotificationsAsync() {
+  await removeStillUpRings().catch(() => null);
+  await cancelStillUpNotificationsAsync().catch(() => null);
   await cancelOrphanedAlarmNotificationsAsync([]);
+}
+
+/** Without an `alarmId` in its data, because this must never open a check-in. */
+export async function scheduleStillUpNotificationAsync(
+  alarm: Alarm,
+  { askAtMs, ringId, ringAtMs }: { askAtMs: number; ringId: string; ringAtMs: number }
+) {
+  const [preferences] = await Promise.all([
+    readNotificationPreferences(),
+    ensureAndroidNotificationChannelsAsync().catch(() => null),
+  ]);
+  const { channelId, sound } = getNotificationSound(alarm, preferences, 'still-up');
+  await scheduleLocalNotificationAsync(
+    {
+      identifier: `${STILL_UP_NOTIFICATION_ID_PREFIX}${ringId}`,
+      content: {
+        ...getStillUpNotificationCopy(formatStillUpTime(ringAtMs)),
+        sound,
+        interruptionLevel: 'timeSensitive',
+        categoryIdentifier: NOTIFICATION_CATEGORY_IDS.STILL_UP,
+        data: { kind: 'still-up', stillUpRingId: ringId },
+      },
+      trigger: { type: Notifications.SchedulableTriggerInputTypes.DATE, date: new Date(askAtMs), channelId },
+    },
+    'The question could not be scheduled.'
+  );
+}
+
+/** Removes "Are you still up?" where no alarm waits for the answer any more. */
+export async function cancelStillUpNotificationsAsync() {
+  const [scheduled, presented] = await Promise.all([
+    Notifications.getAllScheduledNotificationsAsync(),
+    Notifications.getPresentedNotificationsAsync(),
+  ]);
+  // Read last. The alarm is set before its notification, so one from a check-in just now is kept.
+  const openRingIds = listStillUpRingIds();
+  const isOver = (identifier: string) =>
+    identifier.startsWith(STILL_UP_NOTIFICATION_ID_PREFIX) &&
+    !openRingIds.includes(identifier.slice(STILL_UP_NOTIFICATION_ID_PREFIX.length));
+
+  await Promise.all([
+    ...scheduled
+      .filter(({ identifier }) => isOver(identifier))
+      .map(({ identifier }) => Notifications.cancelScheduledNotificationAsync(identifier)),
+    ...presented
+      .filter(({ request }) => isOver(request.identifier))
+      .map(({ request }) => Notifications.dismissNotificationAsync(request.identifier)),
+  ]);
 }
 
 export async function syncWeeklyReviewReminderAsync(

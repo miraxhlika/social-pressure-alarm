@@ -32,6 +32,17 @@ import { isFeatureOn } from '@/lib/feature-switches';
 import { createTurnQueue } from '@/lib/local-changes-plan';
 import { getRingRegistrationId } from '@/lib/notification-identity';
 import { recordRingPlan, recordRingRefused, recordRingsRemoved } from '@/lib/ring-record';
+import {
+  STILL_UP_ANSWER,
+  STILL_UP_DETAIL,
+  STILL_UP_TITLE,
+  findStillUpRings,
+  getStillUpRingsInTheWay,
+  getStillUpTag,
+  pickUnwantedStillUpRings,
+  planStillUp,
+  type StillUpPlan,
+} from '@/lib/still-up-plan';
 import type { Alarm, AlarmNotificationRegistration } from '@/types/alarm';
 
 /**
@@ -201,10 +212,19 @@ async function setRingsInTurn(
   if (testId && attempt(() => cancelSystemAlarm(testId))) {
     testRings = testRings.filter((ring) => ring.id !== testId);
   }
+  // Nor may "Are you still up?".
+  const removeStillUp = (rings: readonly { id: string }[]) => {
+    rings.forEach((ring) => cancelRing(ring.id));
+    testRings = testRings.filter((ring) => !rings.some(({ id }) => id === ring.id));
+    return rings.length > 0;
+  };
+  const startsMs = [scheduledFor.getTime(), ...plan.firstRings.map((ring) => ring.dueAtMs)];
+  removeStillUp(getStillUpRingsInTheWay(testRings, startsMs, alarm.gracePeriodSeconds));
   const { repeats, evicted } = chooseRepeats({
     ownerId: alarm.id,
     plan,
-    held: [...held, ...testRings],
+    // A question doesn't count: it goes as soon as iOS has no room left.
+    held: [...held, ...testRings.filter((ring) => findStillUpRings([ring]).length === 0)],
     limit: ringLimit,
     now: now.getTime(),
   });
@@ -248,6 +268,10 @@ async function setRingsInTurn(
       } catch (error) {
         if (!isLimitReached(error)) {
           throw error;
+        }
+
+        if (removeStillUp(findStillUpRings(testRings))) {
+          continue;
         }
 
         ringLimit = Math.min(ringLimit, Math.max(MIN_RING_LIMIT, held.length + testRings.length));
@@ -417,6 +441,68 @@ export async function endRingsForRun(
         silenceRing(ring);
       }
     }
+  });
+}
+
+/**
+ * Sets the one alarm behind "Are you still up?" after a check-in, or says why not. An earlier
+ * question ends either way, because checking in answers it.
+ */
+export function setStillUpRing(
+  alarm: Alarm & { stillUpMinutes: number },
+  options: { checkedInAtMs: number; canNotify: boolean; ringingAlarms: readonly Alarm[] }
+): Promise<StillUpPlan & { ringId?: string }> {
+  return runInTurn(async () => {
+    findStillUpRings(listSystemAlarms()).forEach((ring) => cancelRing(ring.id));
+    const plan = planStillUp({
+      ...options,
+      alarm,
+      held: listSystemAlarms(),
+      limit: ringLimit,
+      now: Date.now(),
+      timezone: getDeviceTimezone(),
+    });
+
+    if ('skipped' in plan) {
+      return plan;
+    }
+
+    // Without an owner and a window, so Stop never sets another one.
+    const ringId = await scheduleSystemAlarm({
+      title: STILL_UP_TITLE,
+      time: { firesAtMs: plan.ringAtMs },
+      soundFileName: CHECKPOINT_ALARM_SOUND,
+      openAppLabel: STILL_UP_ANSWER,
+      detail: STILL_UP_DETAIL,
+      ...getStillUpTag(alarm, plan),
+    });
+    return { ...plan, ringId };
+  });
+}
+
+/** Right away, also when it rings now. Without an id, every question. */
+export async function removeStillUpRings(ringId?: string): Promise<void> {
+  if (getSystemAlarmAccess() === 'unsupported') {
+    return;
+  }
+
+  await changeNowAndInTurn(() =>
+    findStillUpRings(listSystemAlarms())
+      .filter((ring) => ringId === undefined || ring.id === ringId)
+      .forEach((ring) => cancelRing(ring.id))
+  );
+}
+
+/** The questions that are waiting or open. */
+export function listStillUpRingIds(): string[] {
+  return findStillUpRings(listSystemAlarms()).map((ring) => ring.id);
+}
+
+/** Takes back the questions these checkpoints no longer ask. */
+export function removeUnwantedStillUpRings(alarms: readonly Alarm[]): Promise<void> {
+  return runInTurn(async () => {
+    const asking = isFeatureOn('still_up') ? alarms.filter((alarm) => getAttentionOnThisPhone(alarm) === 'alarm') : [];
+    pickUnwantedStillUpRings(listSystemAlarms(), asking, Date.now()).forEach((ring) => cancelRing(ring.id));
   });
 }
 

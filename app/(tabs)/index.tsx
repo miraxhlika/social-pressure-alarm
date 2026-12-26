@@ -25,6 +25,7 @@ import Animated, {
 
 import { AlarmMark } from '@/components/alarm-mark';
 import { readReachWarning, ReachWarningRow } from '@/components/reach-warning';
+import { StillUpCard } from '@/components/still-up-card';
 import { AppButton } from '@/components/ui/app-button';
 import { AppScreen } from '@/components/ui/app-screen';
 import { registerTodayDial, todayDialFrame } from '@/lib/today-dial';
@@ -41,6 +42,7 @@ import { useColorScheme } from '@/hooks/use-color-scheme';
 import { useReturnToApp } from '@/hooks/use-return-to-app';
 import { useSavedCheckpoint } from '@/hooks/use-saved-checkpoint';
 import { useSnoozedUntil } from '@/hooks/use-snoozed-until';
+import { useStillUp } from '@/hooks/use-still-up';
 import {
   formatEmergencyStop,
   getFailureOccurrenceTimestamp,
@@ -70,6 +72,7 @@ import {
   isNotificationPermissionEnabled,
 } from '@/lib/notifications';
 import { ProgressSummary, getProgressSummary } from '@/lib/progress';
+import type { StillUpQuestion } from '@/lib/still-up-plan';
 import { DayMark, getWeekMarks } from '@/lib/week-marks';
 import { useAppDialog } from '@/providers/app-dialog-provider';
 import { useMaterialPreferences } from '@/providers/material-preferences';
@@ -806,6 +809,12 @@ export default function TodayScreen() {
   // Kept apart from what is loaded, so a load that was already running can't bring it back.
   const [isSuggestionAnswered, setIsSuggestionAnswered] = useState(false);
   const snoozedUntil = useSnoozedUntil(state.alarms);
+  const stillUp = useStillUp();
+  // Stays until its card has folded away, so nothing else takes its place halfway.
+  const [stillUpCard, setStillUpCard] = useState<StillUpQuestion | null>(stillUp);
+  if (stillUp && stillUp !== stillUpCard) {
+    setStillUpCard(stillUp);
+  }
 
   useEffect(() => {
     const interval = setInterval(() => {
@@ -1246,7 +1255,15 @@ export default function TodayScreen() {
         </HomeReveal>
       ) : (
         <>
-          {state.comeback ? (
+          {stillUpCard ? (
+            <StillUpCard
+              gap={Spacing.xl}
+              isAnswered={!stillUp}
+              key={stillUpCard.ringId}
+              onGone={() => setStillUpCard(null)}
+              question={stillUpCard}
+            />
+          ) : state.comeback ? (
             <ComebackCard
               comeback={state.comeback}
               isSpending={isSpendingGracePass}

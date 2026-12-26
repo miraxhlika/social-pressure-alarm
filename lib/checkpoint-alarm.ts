@@ -83,6 +83,7 @@ type CheckpointAlarmNativeModule = {
   reopenRun(ownerId: string, runStartMs: number): void;
   getRingLog(): unknown;
   clearRingLog(): void;
+  canAnswerStillUp?(): boolean;
 };
 
 const installedModule =
@@ -154,6 +155,11 @@ export function endStartedSystemRuns(ownerIds: readonly string[]) {
 /** Only when deliberately scheduling a future run again. */
 export function reopenSystemRun(ownerId: string, runStartMs: number) {
   nativeModule?.reopenRun(ownerId, runStartMs);
+}
+
+/** Whether "I'm up" on the Lock Screen ends the alarm natively. Otherwise it has to open the app. */
+export function canAnswerStillUpInBackground() {
+  return nativeModule?.canAnswerStillUp?.() ?? false;
 }
 
 /** Raw events; read them with `normalizeRingEvents`. */

@@ -35,6 +35,7 @@ import {
 import { getSupabaseClient } from '@/lib/social/client';
 import { sendCircleNudgeReply } from '@/lib/social/push';
 import { flushAlarmEventQueue } from '@/lib/social/queue';
+import { answerStillUp } from '@/lib/still-up';
 import { Alarm } from '@/types/alarm';
 
 const NOTIFICATION_ACTION_GRACE_MS = 1200;
@@ -363,6 +364,7 @@ export function useAlarmRuntime() {
         alarmId: getAlarmIdFromNotification(response),
         alarmEventId: getNotificationPayload(response)?.alarmEventId,
         kind: getNotificationKind(response),
+        stillUpRingId: getNotificationPayload(response)?.stillUpRingId,
       });
 
       switch (intent.type) {
@@ -383,6 +385,12 @@ export function useAlarmRuntime() {
           );
         case 'mark-done':
           return handleDoneFromNotification(intent.alarmId, response);
+        case 'still-up':
+          // The alarm is usually gone already: StillUpAnswer.swift ends it at the tap.
+          await answerStillUp(intent.ringId);
+          await Notifications.clearLastNotificationResponseAsync().catch(() => null);
+          // It moves to no screen, so a checkpoint that is due can still open.
+          return false;
         case 'open-circles':
           router.replace('/circles');
           await Notifications.clearLastNotificationResponseAsync().catch(() => null);

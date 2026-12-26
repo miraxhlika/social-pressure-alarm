@@ -1,6 +1,7 @@
 {
   "platforms": ["apple"],
   "apple": {
-    "modules": ["CheckpointAlarmModule"]
+    "modules": ["CheckpointAlarmModule"],
+    "appDelegateSubscribers": ["StillUpAnswerSubscriber"]
   }
 }

@@ -65,6 +65,7 @@ import { readDoneTaps } from '@/lib/lock-screen-done';
 import { planLockScreenClears } from '@/lib/lock-screen-done-plan';
 import { getWeeklyCompletionStats } from '@/lib/progress';
 import { settleRingRecord } from '@/lib/ring-record';
+import { normalizeStillUpMinutes } from '@/lib/still-up-plan';
 import { syncWidgetSnapshot } from '@/lib/widget-snapshot';
 import { hasSocialBackendConfig } from '@/lib/social/config';
 import {
@@ -306,6 +307,7 @@ function normalizeAlarm(rawAlarm: unknown): Alarm | null {
     checklistItems: normalizeChecklistItems(legacyAlarm.checklistItems),
     soundId: normalizeNotificationSoundId(legacyAlarm.soundId),
     attention: normalizeAttention(legacyAlarm.attention),
+    stillUpMinutes: normalizeStillUpMinutes(legacyAlarm.stillUpMinutes),
     ...normalizeRepeat(legacyAlarm.repeatSchedule, legacyAlarm.repeatDays),
     timezone:
       getTrimmedString(legacyAlarm.timezone) && isValidTimezone(getTrimmedString(legacyAlarm.timezone) as string)
@@ -1335,6 +1337,7 @@ async function syncReminders(scope: string, alarmIds?: readonly string[]): Promi
     }
 
     if (result.changedIds.length === 0 || round === MAX_REMINDER_ROUNDS) {
+      await tidyStillUp(savedStore);
       return savedStore;
     }
 
@@ -1591,7 +1594,13 @@ async function enqueueRecentGuestHistoryForSync(
   return events.length;
 }
 
-type ResolvedRun = { alarm: Alarm; scheduledFor?: string };
+/** Takes back "Are you still up?" where it is no longer wanted. */
+async function tidyStillUp(store: AlarmStore) {
+  const stillUp = await import('@/lib/still-up');
+  await stillUp.tidyStillUp(store.alarms);
+}
+
+type ResolvedRun = { alarm: Alarm; scheduledFor?: string; checkedInAt?: string };
 
 /** After a check-in or a miss, nothing of that run may ring. Works offline and never fails. */
 async function endRings({ alarm, scheduledFor }: ResolvedRun) {
@@ -1615,6 +1624,7 @@ async function applyLockScreenClears(scope: string) {
 
   const {
     result: { clearedIds, clearedRuns, eventRecords },
+    store: savedStore,
   } = await changeLocalState(scope, (state) => {
     let { store } = state;
     const clearedIds: string[] = [];
@@ -1631,7 +1641,11 @@ async function applyLockScreenClears(scope: string) {
       if (resolution) {
         store = resolution.store;
         clearedIds.push(clear.alarmId);
-        clearedRuns.push({ alarm: resolution.alarm, scheduledFor: clear.scheduledFor });
+        clearedRuns.push({
+          alarm: resolution.alarm,
+          scheduledFor: clear.scheduledFor,
+          checkedInAt: resolution.eventRecord ? clear.capturedAt : undefined,
+        });
 
         if (resolution.eventRecord) {
           eventRecords.push(resolution.eventRecord);
@@ -1658,6 +1672,14 @@ async function applyLockScreenClears(scope: string) {
 
   // Before anything else that takes time: the rest of the run could still ring.
   await Promise.all(clearedRuns.map(endRings));
+
+  for (const { alarm, checkedInAt } of clearedRuns) {
+    if (checkedInAt) {
+      const { askStillUp } = await import('@/lib/still-up');
+      await askStillUp(alarm, checkedInAt, savedStore.alarms);
+    }
+  }
+
   await enqueueAlarmEvents(eventRecords);
   // Only now: until the clear is saved, the tap is the only record of it.
   remove();
@@ -2028,6 +2050,7 @@ export async function saveNewAlarm(alarm: Alarm) {
     };
   });
   recheckReminders(scope, alarmToSave.id);
+  await tidyStillUp(savedStore);
 
   if (shouldSyncRemoteAlarms()) {
     await waitForUpload(uploadAlarms(scope, [alarmToSave.id]));
@@ -2043,7 +2066,7 @@ export async function updateAlarm(updatedAlarm: Alarm, retryOf?: FailureHistoryE
     clientId: updatedAlarm.clientId ?? updatedAlarm.id,
     updatedAt: new Date().toISOString(),
   };
-  const { result: previous } = await changeLocalState(scope, ({ store, runtimeStore }) => {
+  const { result: previous, store: savedStore } = await changeLocalState(scope, ({ store, runtimeStore }) => {
     const previousMetadata = runtimeStore.alarms[alarmToSave.id];
 
     // Deleted meanwhile, here or on another phone, and it stays that way.
@@ -2085,6 +2108,8 @@ export async function updateAlarm(updatedAlarm: Alarm, retryOf?: FailureHistoryE
   } else {
     recheckReminders(scope, alarmToSave.id);
   }
+
+  await tidyStillUp(savedStore);
 
   if (shouldSyncRemoteAlarms()) {
     await waitForUpload(uploadAlarms(scope, [alarmToSave.id]));
@@ -2204,6 +2229,7 @@ export async function deleteAlarm(id: string) {
   void endCheckpointActivity(id);
   const { cancelAlarmNotificationsForAlarmAsync } = await import('@/lib/notifications');
   await cancelAlarmNotificationsForAlarmAsync(id, notificationIds);
+  await tidyStillUp(savedStore);
 
   if (shouldSyncRemoteAlarms()) {
     await waitForUpload(deleteUploadedAlarm(scope, id));
@@ -2254,7 +2280,7 @@ export async function resolveAlarm(
   }
 ) {
   const scope = await getActiveStorageScope();
-  const { result } = await changeLocalState(scope, ({ store, runtimeStore }) => {
+  const { result, store: savedStore } = await changeLocalState(scope, ({ store, runtimeStore }) => {
     const alarm = store.alarms.find((candidate) => candidate.id === id);
 
     if (
@@ -2306,6 +2332,12 @@ export async function resolveAlarm(
   const hasRings = updatedAlarm.notificationRegistrations?.some(({ kind }) => kind === 'ring') ?? false;
   const isOver = outcome === 'confirmed' || options.emergencyStoppedAt !== undefined || hasRings;
   await endRings({ alarm: updatedAlarm, scheduledFor: result.run });
+
+  // Now, because the app may be closed right after. Practice has no record, so it asks nothing.
+  if (outcome === 'confirmed' && eventRecord) {
+    const { askStillUp } = await import('@/lib/still-up');
+    await askStillUp(updatedAlarm, options.capturedAt, savedStore.alarms);
+  }
 
   // This run may still have reminders to come: the one at its start after an
   // early check-in, or the last call. Nobody should be asked again. Alarms also

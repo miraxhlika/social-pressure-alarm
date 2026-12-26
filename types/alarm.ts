@@ -12,6 +12,8 @@ export type RepeatSchedule = 'once' | 'daily' | 'weekdays' | 'custom';
 export type RepeatWeekday = 0 | 1 | 2 | 3 | 4 | 5 | 6;
 /** `alarm` rings through silent mode until the check-in. `reminder` is a normal notification. */
 export type CheckpointAttention = 'alarm' | 'reminder';
+/** Minutes from a check-in until the app asks "Are you still up?". 0 is off. */
+export type StillUpMinutes = 0 | 5 | 10 | 15;
 /** `ring` is a real iOS alarm. The others are notifications. */
 export type AlarmNotificationKind = 'primary' | 'urgency' | 'readiness' | 'ring';
 export type AlarmProofCodeType = 'qr' | 'barcode';
@@ -134,6 +136,8 @@ export type AlarmDefinition = {
   soundId?: NotificationSoundId;
   /** What the person chose. Unset means `reminder`, as for every checkpoint made before the choice existed. */
   attention?: CheckpointAttention;
+  /** Unset is off too, but means nobody chose here, so a choice made on another phone stays. */
+  stillUpMinutes?: StillUpMinutes;
   repeatSchedule: RepeatSchedule;
   /** Chosen days when `repeatSchedule` is `custom`; ignored otherwise. */
   repeatDays?: RepeatWeekday[];

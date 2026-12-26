@@ -20,6 +20,7 @@ import { Radius, Spacing, TabularType, TextPresets, getAppColors, Gutter } from 
 import { useAlarmAttention } from '@/hooks/use-alarm-attention';
 import { useColorScheme } from '@/hooks/use-color-scheme';
 import { useReturnToApp } from '@/hooks/use-return-to-app';
+import { useCanAskStillUp } from '@/hooks/use-still-up';
 import {
   ALARM_RUNTIME_CACHE_MAX_AGE_MS,
   createNextAlarmDateForSchedule,
@@ -57,6 +58,7 @@ import { getNotificationPermissionState, isNotificationPermissionEnabled } from 
 import { getProgressSummary, ProgressSummary } from '@/lib/progress';
 import { findCrowdingAlarm } from '@/lib/ring-spacing-plan';
 import { getCheckpointSocialDescription } from '@/lib/social/settings';
+import { getStillUpSetting } from '@/lib/still-up-plan';
 import { GUEST_STORAGE_SCOPE } from '@/lib/storage';
 import { useAppDialog } from '@/providers/app-dialog-provider';
 import { useSocialSession } from '@/providers/social-session-provider';
@@ -332,6 +334,7 @@ export default function CheckpointDetailsScreen() {
   // Alarms may have been allowed in Settings.
   useReturnToApp(refreshRings);
   const { access, canChoose, getShown } = useAlarmAttention();
+  const canAskStillUp = useCanAskStillUp();
   const attention = alarm ? getShown(alarm) : 'reminder';
   const crowdingAlarm =
     alarm && (attention === 'fell-back' || attention === 'not-set')
@@ -738,6 +741,9 @@ export default function CheckpointDetailsScreen() {
               onAllowReminders={() => void allowReminders(refreshRings)}
               onChangeTime={() => handleEdit('time')}
             />
+          ) : null}
+          {canAskStillUp && attention === 'alarm' && alarm.stillUpMinutes ? (
+            <SetupRow label="After you check in" value={getStillUpSetting(alarm.stillUpMinutes)} />
           ) : null}
           <SetupRow
             label="Finish by"
