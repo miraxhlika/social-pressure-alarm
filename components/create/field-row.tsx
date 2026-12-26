@@ -12,7 +12,7 @@ import {
 } from 'react-native';
 import Animated, { useAnimatedStyle } from 'react-native-reanimated';
 
-import { DisclosureChevron, DisclosureContent, useDisclosureProgress } from '@/components/create/disclosure';
+import { DisclosureChevron, DisclosureContent, useDisclosureProgress, useRevealOnRequest } from '@/components/create/disclosure';
 import { Spacing, TabularType, TextPresets, getAppColors } from '@/constants/theme';
 import { useColorScheme } from '@/hooks/use-color-scheme';
 import { haptics } from '@/lib/haptics';
@@ -25,6 +25,7 @@ export function CreateFieldRow({
   expanded,
   note = '',
   onPress,
+  revealRequest = 0,
   title,
   value,
 }: {
@@ -34,6 +35,8 @@ export function CreateFieldRow({
   /** Something the form changed by itself. Shows with the row open or closed. */
   note?: string;
   onPress: () => void;
+  /** A new number scrolls the row into view, for a tap somewhere else that leads here. */
+  revealRequest?: number;
   title: string;
   value: string;
 }) {
@@ -42,10 +45,13 @@ export function CreateFieldRow({
   const largeText = fontScale >= 1.3;
   const hasEditor = Boolean(children);
   const row = useRef<ViewInstance>(null);
+  const header = useRef<ViewInstance>(null);
   const progress = useDisclosureProgress(expanded);
   // Keeps its words while it slides away.
   const [lastNote, setLastNote] = useState(note);
   if (note && note !== lastNote) setLastNote(note);
+
+  useRevealOnRequest(row, header, revealRequest);
 
   useEffect(() => {
     if (note) AccessibilityInfo.announceForAccessibility(`${title}. ${note}`);
@@ -75,6 +81,7 @@ export function CreateFieldRow({
           haptics.selection();
           onPress();
         }}
+        ref={header}
         style={({ pressed }) => [styles.fieldHeader, largeText && styles.fieldHeaderStacked, pressed && styles.disclosurePressed]}>
         <View style={[styles.fieldCopy, largeText && styles.fieldCopyStacked]}>
           <Text style={[styles.fieldTitle, { color: colors.text }]}>{title}</Text>

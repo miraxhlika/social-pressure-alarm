@@ -19,7 +19,6 @@ import {
   getEnteredPlace,
 } from '@/lib/checkpoint-templates';
 import {
-  DEFAULT_CUSTOM_REPEAT_DAYS,
   createFirstRunTime,
   createInitialTime,
   normalizeRepeatScheduleParam,
@@ -83,7 +82,6 @@ export function useCreateLoad({
         const shouldGuideFirstRun = isFromSetup || store.lifetimeAlarmCreations === 0;
         const prefilledTime = readPrefillTime(params.prefillTime);
         const prefilledDays = readPrefillRepeatDays(params.prefillRepeatDays);
-        const prefilledRepeat = prefilledDays ? canonicalizeRepeatDays(prefilledDays) : null;
         const suggestedProof = getDefaultProof(template.useCaseType, {
           canWalk: getStepAccess() !== 'unavailable',
         });
@@ -109,21 +107,19 @@ export function useCreateLoad({
         loadSchedule({
           time,
           pickedDate: null,
-          repeatSchedule:
-            prefilledRepeat?.repeatSchedule ??
-            normalizeRepeatScheduleParam(params.prefillRepeatSchedule, template.repeatSchedule),
-          repeatDays: prefilledRepeat?.repeatDays,
+          repeat: prefilledDays
+            ? canonicalizeRepeatDays(prefilledDays)
+            : { repeatSchedule: normalizeRepeatScheduleParam(params.prefillRepeatSchedule, template.repeatSchedule) },
+          areDaysSet: Boolean(prefilledDays ?? params.prefillRepeatSchedule),
         });
         loadAttention({ attention: normalizeAttention(params.prefillAttention) ?? null, stillUpMinutes: undefined });
+        const hasWindow = Number.isFinite(prefilledWindow) && prefilledWindow >= 15;
         loadWindow(
-          Number.isFinite(prefilledWindow) && prefilledWindow >= 15
-            ? prefilledWindow
-            : shouldGuideFirstRun
-              ? FIRST_RUN_GRACE_SECONDS
-              : template.gracePeriodSeconds
+          hasWindow ? prefilledWindow : shouldGuideFirstRun ? FIRST_RUN_GRACE_SECONDS : template.gracePeriodSeconds,
+          hasWindow
         );
-        // Someone from setup has just picked the days.
-        goToStep(1, shouldGuideFirstRun && !isFromSetup ? 'schedule' : null);
+        // Someone who came from a circle is here to share with it.
+        goToStep(1, params.prefillCircleId ? 'sharing' : null);
         return;
       }
 
@@ -165,9 +161,8 @@ export function useCreateLoad({
           alarm.repeatSchedule === 'once' && activeDate && activeDate.getTime() > Date.now()
             ? startOfLocalDay(activeDate)
             : null,
-        repeatSchedule: alarm.repeatSchedule,
-        repeatDays:
-          alarm.repeatSchedule === 'custom' && alarm.repeatDays?.length ? alarm.repeatDays : DEFAULT_CUSTOM_REPEAT_DAYS,
+        repeat: { repeatSchedule: alarm.repeatSchedule, repeatDays: alarm.repeatDays },
+        areDaysSet: true,
       });
       loadDetails({
         checklistItems: alarm.checklistItems ?? [],
@@ -184,7 +179,7 @@ export function useCreateLoad({
       loadSharing(isEditMode ? alarm.socialSettings : undefined);
       // From before there was a choice, so it stays the reminder it has always been.
       loadAttention({ attention: alarm.attention ?? 'reminder', stillUpMinutes: alarm.stillUpMinutes });
-      loadWindow(alarm.gracePeriodSeconds);
+      loadWindow(alarm.gracePeriodSeconds, true);
     };
 
     void loadFormData();

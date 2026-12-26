@@ -1,7 +1,8 @@
 import type { RepeatSchedule, RepeatWeekday, UseCaseType } from '../types/alarm';
 import {
+  ALL_WEEKDAYS,
+  WORK_WEEKDAYS,
   canonicalizeRepeatDays,
-  formatRepeatDays,
   getRepeatRule,
   getRepeatRuleDays,
 } from './alarm-schedule';
@@ -13,9 +14,6 @@ import { getRoutineStartTime } from './first-setup-plan';
  */
 
 export const MAX_ONE_TIME_DAYS_AHEAD = 365;
-
-// Starting point the first time someone switches to custom days.
-export const DEFAULT_CUSTOM_REPEAT_DAYS: RepeatWeekday[] = [1, 3, 5];
 
 export type QuickTimePreset =
   | { id: string; kind: 'fixed'; label: string; hour: number; minute: number }
@@ -96,32 +94,36 @@ export function normalizeRepeatScheduleParam(value: string | undefined, fallback
   return value === 'daily' || value === 'weekdays' || value === 'once' ? value : fallback;
 }
 
-export function getRepeatLabel(repeatSchedule: RepeatSchedule, repeatDays: readonly RepeatWeekday[]) {
-  switch (repeatSchedule) {
-    case 'daily':
-      return 'Daily';
-    case 'weekdays':
-      return 'Weekdays';
-    case 'custom':
-      return formatRepeatDays(repeatDays);
-    default:
-      return 'Once';
-  }
-}
-
 export type RepeatChoice = { repeatSchedule: RepeatSchedule; repeatDays?: RepeatWeekday[] };
 
-/** Snaps to the matching preset: all seven is Daily, Mon–Fri is Weekdays. Null when no day would be left. */
-export function toggleRepeatDay(
-  { repeatSchedule, repeatDays }: RepeatChoice,
-  day: RepeatWeekday
-): RepeatChoice | null {
-  const currentDays = getRepeatRuleDays(getRepeatRule({ repeatSchedule, repeatDays })) ?? [];
-  const nextDays = currentDays.includes(day)
-    ? currentDays.filter((candidate) => candidate !== day)
-    : [...currentDays, day];
+/** One tap for the usual sets. "Once" is the set without any days. */
+export const REPEAT_PRESETS: readonly { id: string; label: string; days: readonly RepeatWeekday[] }[] = [
+  { id: 'once', label: 'Once', days: [] },
+  { id: 'daily', label: 'Every day', days: ALL_WEEKDAYS },
+  { id: 'weekdays', label: 'Weekdays', days: WORK_WEEKDAYS },
+  { id: 'weekends', label: 'Weekends', days: [0, 6] },
+];
 
-  return nextDays.length === 0 ? null : canonicalizeRepeatDays(nextDays);
+/** The days that are on. None is a one-time run. */
+export function getChosenDays({ repeatSchedule, repeatDays }: RepeatChoice): readonly RepeatWeekday[] {
+  return getRepeatRuleDays(getRepeatRule({ repeatSchedule, repeatDays })) ?? [];
+}
+
+/** How a set of days is saved: `once` without any, and the same values as ever for every day and weekdays. */
+export function chooseDays(days: readonly RepeatWeekday[]): RepeatChoice {
+  return days.length === 0 ? { repeatSchedule: 'once' } : canonicalizeRepeatDays(days);
+}
+
+export function toggleRepeatDay(choice: RepeatChoice, day: RepeatWeekday): RepeatChoice {
+  const days = getChosenDays(choice);
+  return chooseDays(days.includes(day) ? days.filter((candidate) => candidate !== day) : [...days, day]);
+}
+
+export function getRepeatPreset(choice: RepeatChoice) {
+  const days = getChosenDays(choice);
+  return REPEAT_PRESETS.find(
+    (preset) => preset.days.length === days.length && preset.days.every((day) => days.includes(day))
+  )?.id;
 }
 
 export function getOneTimeError(

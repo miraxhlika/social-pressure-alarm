@@ -10,10 +10,9 @@ import {
 } from '@/lib/checkpoint-templates';
 import type { UseCaseType } from '@/types/alarm';
 
-/** Picking a category fills in what suits it, but never replaces what someone chose themselves. */
+/** Picking a routine fills in what suits it, but never replaces what someone chose themselves. */
 export function useCreateRoutine({
   attention,
-  clearWindowError,
   details,
   isEditMode,
   isFirstCheckpoint,
@@ -22,7 +21,6 @@ export function useCreateRoutine({
   schedule,
 }: {
   attention: CreateAttention;
-  clearWindowError: () => void;
   details: CreateDetails;
   isEditMode: boolean;
   isFirstCheckpoint: boolean;
@@ -35,8 +33,8 @@ export function useCreateRoutine({
     const canWalk = proof.stepAccess !== 'unavailable';
 
     details.setUseCaseType(defaults.useCaseType);
-    schedule.suggestRepeat(defaults.repeatSchedule === 'once' ? 'daily' : defaults.repeatSchedule);
-    attention.loadWindow(isFirstCheckpoint ? FIRST_RUN_GRACE_SECONDS : defaults.gracePeriodSeconds);
+    schedule.suggestDays(defaults.repeatSchedule === 'weekdays' ? 'weekdays' : 'daily');
+    attention.suggestWindow(isFirstCheckpoint ? FIRST_RUN_GRACE_SECONDS : defaults.gracePeriodSeconds);
     // Follow the new routine's suggestion unless this checkpoint already has its own way to finish.
     if (
       !isEditMode &&
@@ -52,6 +50,5 @@ export function useCreateRoutine({
     if (!placeObject.trim()) {
       details.setEnteredPlace(null);
     }
-    clearWindowError();
   };
 }

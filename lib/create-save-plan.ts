@@ -19,8 +19,8 @@ export function getWindowError(seconds: number, attention: CheckpointAttention) 
   }
 
   return attention === 'alarm'
-    ? 'An alarm needs at least 300 seconds (5 min), so it can ring again.'
-    : 'Use at least 15 seconds.';
+    ? 'An alarm needs at least 5 minutes, so it can ring again.'
+    : 'Give yourself at least 1 minute.';
 }
 
 /** Only what is wrong. Empty when it can be saved. */

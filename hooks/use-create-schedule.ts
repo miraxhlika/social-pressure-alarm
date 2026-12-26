@@ -1,9 +1,11 @@
-import { useCallback, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import { AppState } from 'react-native';
 
 import { createNextAlarmDateForSchedule } from '@/lib/alarms';
 import { getRepeatRule } from '@/lib/alarm-schedule';
 import {
-  DEFAULT_CUSTOM_REPEAT_DAYS,
+  type RepeatChoice,
+  chooseDays,
   combineDateAndTime,
   createInitialTime,
   formatScheduleDateLabel,
@@ -14,63 +16,102 @@ import {
 } from '@/lib/create-schedule-plan';
 import type { RepeatSchedule, RepeatWeekday } from '@/types/alarm';
 
-/**
- * The time, the days and the date of a one-time run.
- * React Compiler would keep "Today" and the first run as they were when the form opened.
- */
-export function useCreateSchedule(clearError: () => void) {
-  'use no memo';
+const CLOCK_CHECK_MS = 5_000;
 
+/** Moves on once a minute, so an open form never promises a time that is over. */
+function useCurrentMinute() {
+  const [now, setNow] = useState(() => new Date());
+
+  useEffect(() => {
+    const update = () => {
+      const next = new Date();
+      setNow((current) =>
+        Math.floor(current.getTime() / 60_000) === Math.floor(next.getTime() / 60_000) ? current : next
+      );
+    };
+    const interval = setInterval(update, CLOCK_CHECK_MS);
+    // Timers pause in the background.
+    const subscription = AppState.addEventListener('change', (state) => {
+      if (state === 'active') {
+        update();
+      }
+    });
+
+    return () => {
+      clearInterval(interval);
+      subscription.remove();
+    };
+  }, []);
+
+  return now;
+}
+
+/** The time, the days and the date of a one-time run. */
+export function useCreateSchedule(clearError: () => void) {
+  const now = useCurrentMinute();
   const [time, setTime] = useState(() => createInitialTime());
   // null = no explicit date; the one-time date follows the time (today/tomorrow).
   const [pickedDate, setPickedDate] = useState<Date | null>(null);
-  const [repeatSchedule, setRepeatSchedule] = useState<RepeatSchedule>('once');
-  // The custom day set; kept while a preset is selected so switching back restores it.
-  const [repeatDays, setRepeatDays] = useState<RepeatWeekday[]>(DEFAULT_CUSTOM_REPEAT_DAYS);
-  const scheduleDate = useMemo(() => pickedDate ?? getDefaultScheduleDate(time), [pickedDate, time]);
+  // Like most routines, so the form rarely moves once it is filled in.
+  const [repeat, setRepeat] = useState<RepeatChoice>({ repeatSchedule: 'daily' });
+  // Days that someone set are never replaced by a routine's suggestion.
+  const [areDaysSet, setAreDaysSet] = useState(false);
+  const { repeatDays, repeatSchedule } = repeat;
+  const scheduleDate = useMemo(
+    () => pickedDate ?? getDefaultScheduleDate(time, now),
+    [now, pickedDate, time]
+  );
   const formattedTime = useMemo(
     () => time.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }),
     [time]
   );
   const firstRun =
     repeatSchedule === 'once'
-      ? combineDateAndTime(pickedDate ?? getDefaultScheduleDate(time), time)
-      : createNextAlarmDateForSchedule(time.getHours(), time.getMinutes(), getRepeatRule({ repeatSchedule, repeatDays }));
+      ? combineDateAndTime(scheduleDate, time)
+      : createNextAlarmDateForSchedule(time.getHours(), time.getMinutes(), getRepeatRule(repeat), now);
 
-  /** Without `repeatDays` the custom day set stays as it was. */
   const load = useCallback(
-    (saved: { time: Date; pickedDate: Date | null; repeatSchedule: RepeatSchedule; repeatDays?: RepeatWeekday[] }) => {
+    (saved: {
+      time: Date;
+      pickedDate: Date | null;
+      repeat: RepeatChoice;
+      areDaysSet: boolean;
+    }) => {
       setTime(saved.time);
       setPickedDate(saved.pickedDate);
-      setRepeatSchedule(saved.repeatSchedule);
-      if (saved.repeatDays) {
-        setRepeatDays(saved.repeatDays);
-      }
+      setRepeat(saved.repeat);
+      setAreDaysSet(saved.areDaysSet);
     },
     []
   );
 
+  const changeRepeat = (next: RepeatChoice) => {
+    setRepeat(next);
+    setAreDaysSet(true);
+    clearError();
+  };
+
   return {
     firstRun,
     formattedTime,
-    pickedDate,
+    now,
     repeatDays,
     repeatSchedule,
     scheduleDate,
-    scheduleDateLabel: formatScheduleDateLabel(scheduleDate),
+    scheduleDateLabel: formatScheduleDateLabel(scheduleDate, now),
     time,
     getError: () => getOneTimeError({ repeatSchedule, scheduleDate, time }),
     load,
-    /** The days a routine suggests. */
-    suggestRepeat: setRepeatSchedule,
+    suggestDays: (suggested: Exclude<RepeatSchedule, 'custom'>) => {
+      if (!areDaysSet) {
+        setRepeat({ repeatSchedule: suggested });
+      }
+    },
     changeDate: (nextDate: Date) => {
       setPickedDate(startOfLocalDay(nextDate));
       clearError();
     },
-    changeRepeat: (nextSchedule: RepeatSchedule) => {
-      setRepeatSchedule(nextSchedule);
-      clearError();
-    },
+    changeDays: (days: readonly RepeatWeekday[]) => changeRepeat(chooseDays(days)),
     changeTime: (nextTime: Date, options?: { relative?: boolean }) => {
       setTime(nextTime);
       // "+15m" means from now, so drop any explicitly picked date.
@@ -79,17 +120,7 @@ export function useCreateSchedule(clearError: () => void) {
       }
       clearError();
     },
-    toggleDay: (day: RepeatWeekday) => {
-      const next = toggleRepeatDay({ repeatSchedule, repeatDays }, day);
-      if (!next) {
-        return;
-      }
-
-      setRepeatSchedule(next.repeatSchedule);
-      if (next.repeatDays) {
-        setRepeatDays(next.repeatDays);
-      }
-    },
+    toggleDay: (day: RepeatWeekday) => changeRepeat(toggleRepeatDay(repeat, day)),
   };
 }
 

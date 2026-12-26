@@ -1,3 +1,4 @@
+import type { ReactNode } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 
 import { FlowFooterButton } from '@/components/ui/flow-primitives';
@@ -14,12 +15,15 @@ export function CreateFooter({
   isTimingBlocked,
   onDone,
   onPress,
+  summary,
 }: {
   footer: ReturnType<typeof getFooter>;
   isSaving: boolean;
   isTimingBlocked: boolean;
   onDone: () => void;
   onPress: () => void;
+  /** What will happen once it is saved. */
+  summary: ReactNode;
 }) {
   const colors = getAppColors(useColorScheme());
   const keyboardVisible = useKeyboardVisible();
@@ -34,6 +38,7 @@ export function CreateFooter({
 
   return (
     <View style={styles.bottomFooter}>
+      {summary}
       {isTimingBlocked && footer.action !== 'open-settings' ? (
         <Pressable accessibilityRole="button" onPress={() => void openExactAlarmSettingsAsync()}>
           <Text style={[styles.footerHelperText, { color: colors.accent }]}>Reminders may arrive late. Fix exact timing</Text>

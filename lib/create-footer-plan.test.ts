@@ -1,4 +1,4 @@
-import { getFirstRunCopy, getFooter, getSaveHelper } from './create-footer-plan';
+import { getFooter, getSaveHelper } from './create-footer-plan';
 
 function assertEquals(actual: unknown, expected: unknown) {
   if (JSON.stringify(actual) !== JSON.stringify(expected)) {
@@ -6,8 +6,7 @@ function assertEquals(actual: unknown, expected: unknown) {
   }
 }
 
-const NOW = new Date(2026, 11, 26, 10, 20).getTime();
-const HELPER = { asksForSteps: false, firstRunCopy: 'First alarm tomorrow at 7:00', isAlarmChosen: true, reach: 'alarm' } as const;
+const HELPER = { asksForSteps: false, isAlarmChosen: true, isSummaryShown: true, reach: 'alarm' } as const;
 const FORM = {
   activeStep: 1,
   canSave: true,
@@ -16,21 +15,13 @@ const FORM = {
   isTag: false,
   notifications: 'granted',
   reach: 'reminder',
-  saveHelper: 'First reminder today at 11:00',
+  saveHelper: 'You’ll be asked to allow step counting when you save.',
   saveLabel: 'Save checkpoint',
   tagTaps: 0,
 } as const;
 
-Deno.test('the first run is named after what will really happen', () => {
-  const firstRun = new Date(2026, 11, 27, 7, 0);
-  assertEquals(getFirstRunCopy({ firstRun, formattedTime: '7:00', reach: 'alarm' }, NOW), 'First alarm tomorrow at 7:00');
-  assertEquals(getFirstRunCopy({ firstRun, formattedTime: '7:00', reach: 'reminder' }, NOW), 'First reminder tomorrow at 7:00');
-  assertEquals(getFirstRunCopy({ firstRun: new Date(NOW), formattedTime: '10:20', reach: 'alarm' }, NOW), '');
-  assertEquals(getFirstRunCopy({ firstRun: null, formattedTime: '7:00', reach: 'alarm' }, NOW), '');
-});
-
 Deno.test('a question from iOS is announced before it comes', () => {
-  assertEquals(getSaveHelper(HELPER), 'First alarm tomorrow at 7:00');
+  assertEquals(getSaveHelper(HELPER), '');
   assertEquals(getSaveHelper({ ...HELPER, asksForSteps: true }), 'You’ll be asked to allow step counting when you save.');
   assertEquals(
     getSaveHelper({ ...HELPER, asksForSteps: true, reach: 'ask-alarms' }),
@@ -40,7 +31,7 @@ Deno.test('a question from iOS is announced before it comes', () => {
     getSaveHelper({ ...HELPER, reach: 'ask-notifications' }),
     'You’ll be asked to allow notifications when you save.'
   );
-  assertEquals(getSaveHelper({ ...HELPER, reach: 'nothing' }), 'Alarms and notifications are off. You can still save.');
+  assertEquals(getSaveHelper({ ...HELPER, reach: 'nothing' }), 'You can still save.');
   assertEquals(
     getSaveHelper({ ...HELPER, isAlarmChosen: false, reach: 'nothing' }),
     'Allow notifications to save a reminder.'
@@ -51,7 +42,7 @@ Deno.test('the button saves as soon as nothing has to be linked, on either step'
   for (const activeStep of [1, 2] as const) {
     assertEquals(getFooter({ ...FORM, activeStep }), {
       action: 'save',
-      helper: 'First reminder today at 11:00',
+      helper: 'You’ll be asked to allow step counting when you save.',
       label: 'Save checkpoint',
     });
   }
@@ -62,7 +53,7 @@ Deno.test('a reminder that nobody would notice opens Settings, an alarm still sa
   assertEquals(getFooter({ ...FORM, isAlarmChosen: true, reach: 'nothing' }).action, 'save');
 });
 
-Deno.test('quiet notifications are mentioned instead of the first run', () => {
+Deno.test('quiet notifications are mentioned first', () => {
   assertEquals(
     getFooter({ ...FORM, notifications: 'provisional' }).helper,
     'Notifications are delivered quietly. Enable alerts in Settings for sound.'

@@ -72,7 +72,7 @@ export function CircleOutcomeChoices({ circleId, colors, misses, clears, childre
         )}
         {(misses || clears) && (
           <Text style={[TextPresets.body, { color: colors.textSoft }]}>
-            Your existing sharing selection is still on. Choose Private to stop sharing.
+            Your existing sharing selection is still on. Choose Only you to stop sharing.
           </Text>
         )}
         {failed && <AppButton label="Retry" onPress={() => { setFailed(false); setAttempt(value => value + 1); }} size="compact" />}

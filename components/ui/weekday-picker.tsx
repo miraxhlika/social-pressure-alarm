@@ -6,8 +6,17 @@ import { DISPLAY_WEEKDAY_ORDER, getWeekdayFullName } from '@/lib/alarm-schedule'
 import { haptics } from '@/lib/haptics';
 import type { RepeatWeekday } from '@/types/alarm';
 
-/** Seven day buttons, Monday first. The last day that is on can't be turned off. */
-export function WeekdayPicker({ days, onToggle }: { days: readonly RepeatWeekday[]; onToggle: (day: RepeatWeekday) => void }) {
+/** Seven day buttons, Monday first. The last day that is on can't be turned off, unless no days means something here. */
+export function WeekdayPicker({
+  days,
+  emptyHint,
+  onToggle,
+}: {
+  days: readonly RepeatWeekday[];
+  /** What turning off the last day does, for VoiceOver. Without it that isn't possible. */
+  emptyHint?: string;
+  onToggle: (day: RepeatWeekday) => void;
+}) {
   const colors = getAppColors(useColorScheme());
   const largeText = useWindowDimensions().fontScale >= 1.3;
 
@@ -15,19 +24,20 @@ export function WeekdayPicker({ days, onToggle }: { days: readonly RepeatWeekday
     <View accessibilityRole="toolbar" style={[styles.row, largeText && styles.rowLarge]}>
       {DISPLAY_WEEKDAY_ORDER.map((day) => {
         const isOn = days.includes(day);
-        const isLastOn = isOn && days.length === 1;
+        const isLast = isOn && days.length === 1;
+        const isStuck = isLast && !emptyHint;
 
         return (
           <Pressable
-            accessibilityHint={isLastOn ? 'At least one day stays selected' : undefined}
+            accessibilityHint={isLast ? emptyHint ?? 'At least one day stays selected' : undefined}
             accessibilityLabel={getWeekdayFullName(day)}
             accessibilityRole="checkbox"
-            accessibilityState={{ checked: isOn, disabled: isLastOn }}
+            accessibilityState={{ checked: isOn, disabled: isStuck }}
             // Seven across leaves them just under 44 points on a narrow phone.
             hitSlop={{ bottom: 4, left: 2, right: 2, top: 4 }}
             key={day}
             onPress={() => {
-              if (isLastOn) {
+              if (isStuck) {
                 haptics.warning();
                 return;
               }

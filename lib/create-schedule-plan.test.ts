@@ -1,11 +1,15 @@
 import {
+  REPEAT_PRESETS,
+  type RepeatChoice,
+  chooseDays,
   combineDateAndTime,
   createFirstRunTime,
   createInitialTime,
   formatScheduleDateLabel,
+  getChosenDays,
   getDefaultScheduleDate,
   getOneTimeError,
-  getRepeatLabel,
+  getRepeatPreset,
   normalizeRepeatScheduleParam,
   toggleRepeatDay,
 } from './create-schedule-plan';
@@ -55,15 +59,21 @@ Deno.test('only schedules a link may ask for are taken from it', () => {
   assertEquals(normalizeRepeatScheduleParam(undefined, 'daily'), 'daily');
 });
 
-Deno.test('every schedule has a label', () => {
-  assertEquals(getRepeatLabel('once', []), 'Once');
-  assertEquals(getRepeatLabel('daily', []), 'Daily');
-  assertEquals(getRepeatLabel('weekdays', []), 'Weekdays');
-  assertEquals(getRepeatLabel('custom', [0, 6]), 'Weekends');
-  assertEquals(getRepeatLabel('custom', [1, 3, 5]), 'Mon, Wed, Fri');
+Deno.test('every saved schedule shows its days and is saved the same again', () => {
+  const saved: RepeatChoice[] = [
+    { repeatSchedule: 'once' },
+    { repeatSchedule: 'daily' },
+    { repeatSchedule: 'weekdays' },
+    { repeatSchedule: 'custom', repeatDays: [0, 6] },
+    { repeatSchedule: 'custom', repeatDays: [1, 3, 5] },
+    { repeatSchedule: 'custom', repeatDays: [2] },
+  ];
+
+  assertEquals(saved.map(getChosenDays), [[], [0, 1, 2, 3, 4, 5, 6], [1, 2, 3, 4, 5], [0, 6], [1, 3, 5], [2]]);
+  assertEquals(saved.map((choice) => chooseDays(getChosenDays(choice))), saved);
 });
 
-Deno.test('a day that completes a preset snaps to it', () => {
+Deno.test('a day that completes every day or weekdays is saved as that', () => {
   assertEquals(toggleRepeatDay({ repeatSchedule: 'custom', repeatDays: [1, 2, 3, 4] }, 5), { repeatSchedule: 'weekdays' });
   assertEquals(toggleRepeatDay({ repeatSchedule: 'custom', repeatDays: [0, 1, 2, 3, 4, 5] }, 6), { repeatSchedule: 'daily' });
   assertEquals(toggleRepeatDay({ repeatSchedule: 'weekdays', repeatDays: [1, 3] }, 5), {
@@ -76,8 +86,22 @@ Deno.test('a day that completes a preset snaps to it', () => {
   });
 });
 
-Deno.test('the last day stays on', () => {
-  assertEquals(toggleRepeatDay({ repeatSchedule: 'custom', repeatDays: [2] }, 2), null);
+Deno.test('without any day it runs once, and a day makes it repeat again', () => {
+  assertEquals(toggleRepeatDay({ repeatSchedule: 'custom', repeatDays: [2] }, 2), { repeatSchedule: 'once' });
+  assertEquals(toggleRepeatDay({ repeatSchedule: 'once', repeatDays: [1, 3] }, 4), {
+    repeatSchedule: 'custom',
+    repeatDays: [4],
+  });
+});
+
+Deno.test('a preset is marked however its days were picked', () => {
+  assertEquals(getRepeatPreset({ repeatSchedule: 'once' }), 'once');
+  assertEquals(getRepeatPreset({ repeatSchedule: 'daily' }), 'daily');
+  assertEquals(getRepeatPreset({ repeatSchedule: 'custom', repeatDays: [6, 0] }), 'weekends');
+  assertEquals(getRepeatPreset({ repeatSchedule: 'custom', repeatDays: [1, 6] }), undefined);
+  for (const { days, id } of REPEAT_PRESETS) {
+    assertEquals(getRepeatPreset(chooseDays(days)), id);
+  }
 });
 
 Deno.test('only a one-time run can be in the past', () => {
