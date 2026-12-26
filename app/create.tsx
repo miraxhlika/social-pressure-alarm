@@ -1578,7 +1578,7 @@ export default function CreateAlarmScreen() {
       ].filter((name) => name !== null);
       const warnings = [
         exactAlarmAccess === 'inexact'
-          ? 'Exact timing is off, so reminders may arrive late. Turn it on in Settings, under Notifications.'
+          ? 'Exact timing is off, so reminders may arrive late. Turn it on in the You tab, under Notifications.'
           : null,
         asked.reach === 'alarm' && !isRinging
           ? scheduled?.isNothingSet
@@ -1620,11 +1620,11 @@ export default function CreateAlarmScreen() {
           (await readPendingCircleInvite()) ? '/circles' : { pathname: '/', params: receipt }
         );
       } else if (returnTo === '/') {
-        router.replace({ pathname: returnTo, params: receipt });
+        router.dismissTo({ pathname: returnTo, params: receipt });
       } else if (returnTo === '/alarms') {
-        router.replace({ pathname: returnTo, params: { savedCheckpoint: nextAlarm.id } });
+        router.dismissTo({ pathname: returnTo, params: { savedCheckpoint: nextAlarm.id } });
       } else {
-        router.replace(returnTo);
+        router.dismissTo(returnTo);
       }
     } catch (error) {
       // By checkpoint, because an alarm has rings to remove as well.
