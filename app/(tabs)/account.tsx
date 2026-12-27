@@ -4,9 +4,10 @@ import { Ionicons } from '@expo/vector-icons';
 import { useCameraPermissions } from 'expo-camera';
 import type { User } from '@supabase/supabase-js';
 import { type Href, useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router';
-import { AccessibilityInfo, AppState, I18nManager, Linking, Platform, Pressable, Share, StyleSheet, Switch, Text, View, useWindowDimensions } from 'react-native';
+import { AccessibilityInfo, AppState, I18nManager, Keyboard, Linking, Platform, Pressable, Share, StyleSheet, Switch, Text, View, useWindowDimensions } from 'react-native';
 import Animated, { useAnimatedStyle, useSharedValue, withTiming } from 'react-native-reanimated';
 
+import { DisclosureContent } from '@/components/create/disclosure';
 import { AppButton } from '@/components/ui/app-button';
 import { AppCard } from '@/components/ui/app-card';
 import { AppInput } from '@/components/ui/app-input';
@@ -22,7 +23,9 @@ import { Spinner, SpinnerText } from '@/components/ui/spinner';
 import { disclosureTiming } from '@/constants/motion';
 import { Fonts, Radius, Spacing, TextPresets, getAppColors, Gutter } from '@/constants/theme';
 import { useAlarmAttention } from '@/hooks/use-alarm-attention';
+import { useAutoSave } from '@/hooks/use-auto-save';
 import { useColorScheme } from '@/hooks/use-color-scheme';
+import { useReminderPreferences } from '@/hooks/use-reminder-preferences';
 import { forgetAlarmSound, isAlarmSoundChoiceOn, readAlarmSound } from '@/lib/alarm-sound';
 import { getSoundLabel } from '@/lib/alarm-sound-plan';
 import { clearAlarmTestResult, readAlarmTestResult } from '@/lib/alarm-test';
@@ -49,15 +52,14 @@ import {
 } from '@/lib/live-activity';
 import { clearMissReasons } from '@/lib/miss-reasons';
 import {
-  DEFAULT_NOTIFICATION_PREFERENCES,
+  type NotificationPreferences,
   NotificationPermissionState,
   cancelAllCheckpointNotificationsAsync,
   ensureNotificationPermissionsAsync,
   getNotificationPermissionState,
   isNotificationPermissionEnabled,
+  openNotificationSettingsAsync,
   readNotificationPreferences,
-  saveNotificationPreferences,
-  syncNotificationStrategyAsync,
   syncWeeklyReviewReminderAsync,
 } from '@/lib/notifications';
 import { clearRingRecord, readRings } from '@/lib/ring-record';
@@ -71,7 +73,9 @@ import {
   getMetadataString,
   normalizeHandle,
 } from '@/lib/social/profile-defaults';
+import { isHandleConflictError } from '@/lib/social/profile';
 import { registerSignedInDevicePushToken } from '@/lib/social/push';
+import type { UpsertSocialProfileInput } from '@/lib/social/types';
 import { resetSocialSyncState } from '@/lib/social/queue';
 import { GUEST_STORAGE_SCOPE, getActiveStorageScope } from '@/lib/storage';
 import { type WeekRecord as WeekRecordDays, getWeekRecord } from '@/lib/week-marks';
@@ -89,6 +93,8 @@ type FormFeedback = {
   message: string;
 };
 type SettingsPanel = 'account' | 'notifications' | 'alarms' | 'camera' | 'reminders' | null;
+type ReminderName = keyof NotificationPreferences;
+const DEFAULT_CIRCLE_ALERTS = { allowCircleNotifications: true, allowMissedAlarmAlerts: true };
 const DEFAULT_TIMEZONE = Intl.DateTimeFormat().resolvedOptions().timeZone;
 
 function getProviderLabel(user: User | null | undefined) {
@@ -134,13 +140,9 @@ function getProfileErrors({
 }
 
 function getFriendlyProfileError(error: unknown) {
-  const message = error instanceof Error ? error.message : 'Your profile could not be saved right now.';
-
-  if (/duplicate key|profiles_handle_key|handle/i.test(message)) {
-    return 'That handle is already taken. Try another one.';
-  }
-
-  return message;
+  return isHandleConflictError(error)
+    ? 'That handle is already taken. Try another one.'
+    : 'Your profile couldn’t be saved. Check your connection and try again.';
 }
 
 function hasErrors(errors: Record<string, string | undefined>) {
@@ -254,11 +256,10 @@ export default function AccountScreen() {
   const [alarmTestResult, setAlarmTestResult] = useState<AlarmTestResult | null>(null);
   const [week, setWeek] = useState<WeekRecordDays | null>(null);
   const [alarmSoundLabel, setAlarmSoundLabel] = useState<string>();
-  const hydratedFormKeyRef = useRef<string | null>(null);
+  /** What the form was last filled with, to tell what someone has typed since. */
+  const hydratedFormRef = useRef<{ displayName: string; handle: string; key: string; userId?: string } | null>(null);
   const [displayName, setDisplayName] = useState('');
   const [handle, setHandle] = useState('');
-  const [allowCircleNotifications, setAllowCircleNotifications] = useState(true);
-  const [allowMissedAlarmAlerts, setAllowMissedAlarmAlerts] = useState(true);
   const [isProfileSubmitting, setIsProfileSubmitting] = useState(false);
   const [isSigningOut, setIsSigningOut] = useState(false);
   const [hasAttemptedProfileSubmit, setHasAttemptedProfileSubmit] = useState(false);
@@ -270,14 +271,11 @@ export default function AccountScreen() {
     useState<LiveActivityAvailability>('unsupported');
   const [liveActivitiesEnabled, setLiveActivitiesEnabled] = useState(true);
   const [sharesUsage, setSharesUsage] = useState(true);
-  const [reminderPreferences, setReminderPreferences] = useState(DEFAULT_NOTIFICATION_PREFERENCES);
-  // What is actually persisted, so the form can tell the user when a change still needs saving.
-  const [savedReminderPreferences, setSavedReminderPreferences] = useState(DEFAULT_NOTIFICATION_PREFERENCES);
   const [isReminderPreferencesLoading, setIsReminderPreferencesLoading] = useState(true);
-  const [isReminderPreferencesSubmitting, setIsReminderPreferencesSubmitting] = useState(false);
   const reminderScopeRef = useRef<string | null>(null);
-  const hasUnsavedRemindersRef = useRef(false);
   const [reminderFeedback, setReminderFeedback] = useState<FormFeedback | null>(null);
+  const [lastChangedReminder, setLastChangedReminder] = useState<ReminderName | null>(null);
+  const [circleAlertFeedback, setCircleAlertFeedback] = useState<FormFeedback | null>(null);
   const [dataFeedback, setDataFeedback] = useState<FormFeedback | null>(null);
   const [isExportingData, setIsExportingData] = useState(false);
   const [isDeletingData, setIsDeletingData] = useState(false);
@@ -305,27 +303,93 @@ export default function AccountScreen() {
   const suggestedHandle = createSuggestedHandle(user);
   const signedInAccountLabel = getAccountLabel(user);
 
-  useEffect(() => {
-    const hydrationKey = `${user?.id ?? 'signed-out'}:${profile?.updatedAt ?? 'no-profile'}`;
+  const latestProfileRef = useRef(profile);
+  const profileSavesRef = useRef<Promise<unknown>>(Promise.resolve());
 
-    if (hydratedFormKeyRef.current === hydrationKey) {
+  useEffect(() => {
+    latestProfileRef.current = profile;
+  }, [profile]);
+
+  /**
+   * The server always gets the whole profile, so saves run one by one and each starts from the last.
+   * A switch never takes a half-typed name with it.
+   */
+  const saveProfilePart = (part: Partial<UpsertSocialProfileInput>) => {
+    const save = async () => {
+      const current = latestProfileRef.current;
+      latestProfileRef.current = await saveProfile({
+        displayName: current?.displayName.trim() || suggestedDisplayName,
+        handle: current?.handle || suggestedHandle,
+        avatarUrl: current?.avatarUrl,
+        timezone: current?.timezone.trim() || DEFAULT_TIMEZONE,
+        allowCircleNotifications: current?.allowCircleNotifications ?? true,
+        allowMissedAlarmAlerts: current?.allowMissedAlarmAlerts ?? true,
+        ...part,
+      });
+    };
+    const result = profileSavesRef.current.then(save);
+    profileSavesRef.current = result.catch(() => null);
+    return result;
+  };
+
+  const {
+    beginLoad: beginLoadingCircleAlerts,
+    change: changeCircleAlerts,
+    value: circleAlerts,
+  } = useAutoSave({
+    initial: DEFAULT_CIRCLE_ALERTS,
+    save: saveProfilePart,
+    onFail: () => {
+      const message = 'That couldn’t be saved, so it’s back to how it was. Check your connection and try again.';
+      haptics.error();
+      setCircleAlertFeedback({ tone: 'danger', message });
+      AccessibilityInfo.announceForAccessibility(message);
+    },
+  });
+
+  useEffect(() => {
+    const key = `${user?.id ?? 'signed-out'}:${profile?.updatedAt ?? 'no-profile'}`;
+    const previous = hydratedFormRef.current;
+
+    if (previous?.key === key) {
       return;
     }
 
-    hydratedFormKeyRef.current = hydrationKey;
-    setDisplayName(profile?.displayName ?? suggestedDisplayName);
-    setHandle(profile?.handle ?? suggestedHandle);
-    setAllowCircleNotifications(profile?.allowCircleNotifications ?? true);
-    setAllowMissedAlarmAlerts(profile?.allowMissedAlarmAlerts ?? true);
-    setProfileFeedback(null);
-    setHasAttemptedProfileSubmit(false);
-  }, [profile, suggestedDisplayName, suggestedHandle, user?.id]);
+    const isSomeoneElse = !previous || previous.userId !== user?.id;
+    const next = {
+      displayName: profile?.displayName ?? suggestedDisplayName,
+      handle: profile?.handle ?? suggestedHandle,
+    };
+    hydratedFormRef.current = { ...next, key, userId: user?.id };
+
+    // A switch that saves updates the profile too, and must not wipe what is being typed.
+    const keepTyped = (stored: string, before?: string) => (typed: string) =>
+      isSomeoneElse || typed === before ? stored : typed;
+    setDisplayName(keepTyped(next.displayName, previous?.displayName));
+    setHandle(keepTyped(next.handle, previous?.handle));
+    beginLoadingCircleAlerts()(
+      {
+        allowCircleNotifications: profile?.allowCircleNotifications ?? true,
+        allowMissedAlarmAlerts: profile?.allowMissedAlarmAlerts ?? true,
+      },
+      { isSomeoneElse }
+    );
+
+    if (isSomeoneElse) {
+      setProfileFeedback(null);
+      setCircleAlertFeedback(null);
+      setHasAttemptedProfileSubmit(false);
+    }
+  }, [beginLoadingCircleAlerts, profile, suggestedDisplayName, suggestedHandle, user?.id]);
 
   const profileErrors = getProfileErrors({
     displayName,
     handle,
   });
   const normalizedHandle = normalizeHandle(handle);
+  const isProfileChanged =
+    !profile || displayName.trim() !== profile.displayName.trim() || normalizedHandle !== profile.handle;
+  const circleAlertFeedbackColors = circleAlertFeedback ? getFeedbackColors(circleAlertFeedback.tone, colors) : null;
   const profileFeedbackColors = profileFeedback ? getFeedbackColors(profileFeedback.tone, colors) : null;
   const reminderFeedbackColors = reminderFeedback ? getFeedbackColors(reminderFeedback.tone, colors) : null;
   const dataFeedbackColors = dataFeedback ? getFeedbackColors(dataFeedback.tone, colors) : null;
@@ -369,7 +433,46 @@ export default function AccountScreen() {
     // The setters never change. Without them here, React Compiler skips this screen.
   }, [setExactAlarmAccessState, setLiveActivityAvailability, setNotificationPermissionState, setReminderFeedback]);
 
+  const {
+    beginLoad: beginLoadingReminders,
+    change: changeReminderPreferences,
+    value: reminderPreferences,
+  } = useReminderPreferences({
+    onPermissionState: setNotificationPermissionState,
+    onProblem: (tone, message) => {
+      if (tone === 'danger') haptics.error();
+      else haptics.warning();
+      setReminderFeedback({ tone, message });
+      AccessibilityInfo.announceForAccessibility(message);
+    },
+  });
+
+  const changeReminder = <Name extends ReminderName>(name: Name, value: NotificationPreferences[Name]) => {
+    setReminderFeedback(null);
+    setLastChangedReminder(name);
+    void changeReminderPreferences({ [name]: value } as Pick<NotificationPreferences, Name>);
+  };
+
+  // The panel is taller than the screen, so a problem shows right under what was tapped.
+  const renderReminderFeedback = (name: ReminderName) =>
+    lastChangedReminder === name && reminderFeedback && reminderFeedbackColors ? (
+      <View style={styles.reminderFeedback}>
+        <FeedbackMessage colors={reminderFeedbackColors} message={reminderFeedback.message} />
+        {reminderFeedback.tone === 'warning' ? (
+          <AppButton
+            label="Open Settings"
+            onPress={() => void openNotificationSettingsAsync().catch(() => null)}
+            size="compact"
+            style={styles.feedbackAction}
+            variant="secondary"
+          />
+        ) : null}
+      </View>
+    ) : null;
+
   const loadReminderSettings = useCallback(async () => {
+    const showReminderPreferences = beginLoadingReminders();
+
     try {
       const [storedPreferences, scope, liveActivityPreference, usagePreference, testResult, store, alarmSound] = await Promise.all([
         readNotificationPreferences(),
@@ -389,17 +492,14 @@ export default function AccountScreen() {
       setLiveActivitiesEnabled(liveActivityPreference);
       setSharesUsage(usagePreference);
 
-      // Switches that aren't saved yet stay as they are, unless someone else is signed in now.
-      if (reminderScopeRef.current !== scope || !hasUnsavedRemindersRef.current) {
-        reminderScopeRef.current = scope;
-        setReminderPreferences(storedPreferences);
-        setSavedReminderPreferences(storedPreferences);
-        setReminderFeedback(null);
-      }
+      const isSomeoneElse = reminderScopeRef.current !== scope;
+      reminderScopeRef.current = scope;
+      showReminderPreferences(storedPreferences, { isSomeoneElse });
+      setReminderFeedback(null);
     } finally {
       setIsReminderPreferencesLoading(false);
     }
-  }, [refreshPermissionStates]);
+  }, [beginLoadingReminders, refreshPermissionStates]);
 
   // Another screen can turn on the last call or change who is signed in.
   useFocusEffect(
@@ -429,25 +529,18 @@ export default function AccountScreen() {
     }
 
     const trimmedDisplayName = displayName.trim();
-    const profileTimezone = (profile?.timezone ?? DEFAULT_TIMEZONE).trim() || DEFAULT_TIMEZONE;
 
     setIsProfileSubmitting(true);
     setProfileFeedback(null);
 
     try {
-      await saveProfile({
-        displayName: trimmedDisplayName,
-        handle: normalizedHandle,
-        timezone: profileTimezone,
-        allowCircleNotifications,
-        allowMissedAlarmAlerts,
-      });
-      setHandle(normalizedHandle);
+      await saveProfilePart({ displayName: trimmedDisplayName, handle: normalizedHandle });
+      setDisplayName((typed) => (typed.trim() === trimmedDisplayName ? trimmedDisplayName : typed));
+      setHasAttemptedProfileSubmit(false);
+      Keyboard.dismiss();
       haptics.success();
-      setProfileFeedback({
-        tone: 'success',
-        message: 'Profile saved.',
-      });
+      // The button leaves once everything is saved, which VoiceOver can't tell.
+      AccessibilityInfo.announceForAccessibility('Profile saved.');
     } catch (error) {
       haptics.error();
       setProfileFeedback({
@@ -817,63 +910,6 @@ export default function AccountScreen() {
     }
   };
 
-  const hasUnsavedReminderChanges =
-    JSON.stringify(reminderPreferences) !== JSON.stringify(savedReminderPreferences);
-
-  useEffect(() => {
-    hasUnsavedRemindersRef.current = hasUnsavedReminderChanges;
-  }, [hasUnsavedReminderChanges]);
-
-  const handleSaveReminderPreferences = async () => {
-    const wantsOptionalReminder =
-      reminderPreferences.urgencyRemindersEnabled ||
-      reminderPreferences.eveningReadinessRemindersEnabled ||
-      reminderPreferences.weeklyReviewRemindersEnabled ||
-      // It starts on, so only switching it on is a reason to ask for notifications.
-      (reminderPreferences.bedtimeCheckEnabled && !savedReminderPreferences.bedtimeCheckEnabled);
-
-    setIsReminderPreferencesSubmitting(true);
-    setReminderFeedback(null);
-
-    try {
-      if (wantsOptionalReminder) {
-        const hasPermission = await ensureNotificationPermissionsAsync();
-        const nextPermissionState = await getNotificationPermissionState();
-        setNotificationPermissionState(nextPermissionState);
-
-        if (!hasPermission) {
-          await saveNotificationPreferences(reminderPreferences);
-          setSavedReminderPreferences(reminderPreferences);
-          await syncWeeklyReviewReminderAsync(reminderPreferences, {
-            requestPermissions: false,
-          });
-          haptics.warning();
-          setReminderFeedback({
-            tone: 'warning',
-            message: 'Preferences were saved, but notifications are still blocked in device settings.',
-          });
-          return;
-        }
-      }
-
-      await syncNotificationStrategyAsync(reminderPreferences);
-      setSavedReminderPreferences(reminderPreferences);
-      void registerSignedInDevicePushToken().catch(() => null);
-      setNotificationPermissionState(await getNotificationPermissionState());
-      haptics.success();
-      setReminderFeedback(null);
-      AccessibilityInfo.announceForAccessibility('Reminder preferences saved.');
-    } catch (error) {
-      haptics.error();
-      setReminderFeedback({
-        tone: 'danger',
-        message: error instanceof Error ? error.message : 'Reminder preferences could not be updated right now.',
-      });
-    } finally {
-      setIsReminderPreferencesSubmitting(false);
-    }
-  };
-
   const handleOpenHelp = async (address: string) => {
     try {
       await openLegalLink(address);
@@ -974,20 +1010,35 @@ export default function AccountScreen() {
                       placeholder="Early Riser"
                       value={displayName}
                     />
-                    <AppInput
-                      autoCapitalize="none"
-                      autoCorrect={false}
-                      containerStyle={styles.profileField}
-                      error={hasAttemptedProfileSubmit ? profileErrors.handle : undefined}
-                      helper={hasAttemptedProfileSubmit && profileErrors.handle ? undefined : handleHelper}
-                      label="Handle"
-                      onChangeText={(value) => {
-                        setHandle(normalizeHandle(value));
-                        setProfileFeedback(null);
-                      }}
-                      placeholder="early_riser"
-                      value={handle}
-                    />
+                    <View>
+                      <AppInput
+                        autoCapitalize="none"
+                        autoCorrect={false}
+                        containerStyle={styles.profileField}
+                        error={hasAttemptedProfileSubmit ? profileErrors.handle : undefined}
+                        helper={hasAttemptedProfileSubmit && profileErrors.handle ? undefined : handleHelper}
+                        label="Handle"
+                        onChangeText={(value) => {
+                          setHandle(normalizeHandle(value));
+                          setProfileFeedback(null);
+                        }}
+                        placeholder="early_riser"
+                        value={handle}
+                      />
+                      {/* Other people see these, and a handle can be taken, so they wait for a tap. */}
+                      <DisclosureContent expanded={isProfileChanged}>
+                        <AppButton
+                          busy={isProfileSubmitting}
+                          busyLabel="Saving"
+                          label="Save"
+                          onPress={handleSaveProfile}
+                          style={styles.profileSave}
+                        />
+                      </DisclosureContent>
+                    </View>
+                    {profileFeedback && profileFeedbackColors ? (
+                      <FeedbackMessage colors={profileFeedbackColors} message={profileFeedback.message} />
+                    ) : null}
                   </AccountSettingsGroup>
 
                   <AccountSettingsGroup
@@ -996,32 +1047,26 @@ export default function AccountScreen() {
                     <PreferenceSwitch
                       label="Circle activity"
                       description="Invites, check-ins and messages."
-                      value={allowCircleNotifications}
+                      value={circleAlerts.allowCircleNotifications}
                       onValueChange={(value) => {
-                        setAllowCircleNotifications(value);
-                        setProfileFeedback(null);
+                        setCircleAlertFeedback(null);
+                        void changeCircleAlerts({ allowCircleNotifications: value });
                       }}
                     />
                     <PreferenceSwitch
                       label="Missed checkpoints"
                       description="When someone in a circle misses one they share."
-                      value={allowMissedAlarmAlerts}
+                      value={circleAlerts.allowMissedAlarmAlerts}
                       onValueChange={(value) => {
-                        setAllowMissedAlarmAlerts(value);
-                        setProfileFeedback(null);
+                        setCircleAlertFeedback(null);
+                        void changeCircleAlerts({ allowMissedAlarmAlerts: value });
                       }}
                     />
                   </AccountSettingsGroup>
-                  {profileError ? <Text style={[TextPresets.body, { color: colors.danger }]}>{profileError}</Text> : null}
-                  {profileFeedback && profileFeedbackColors ? (
-                    <FeedbackMessage colors={profileFeedbackColors} message={profileFeedback.message} />
+                  {circleAlertFeedback && circleAlertFeedbackColors ? (
+                    <FeedbackMessage colors={circleAlertFeedbackColors} message={circleAlertFeedback.message} />
                   ) : null}
-                  <AppButton
-                    busy={isProfileSubmitting || isProfileLoading}
-                    busyLabel="Saving"
-                    label="Save changes"
-                    onPress={handleSaveProfile}
-                  />
+                  {profileError ? <Text style={[TextPresets.body, { color: colors.danger }]}>{profileError}</Text> : null}
                   <Pressable
                     accessibilityLabel={isSigningOut ? 'Signing out' : 'Sign out'}
                     accessibilityRole="button"
@@ -1074,7 +1119,7 @@ export default function AccountScreen() {
         ) : null}
         <SettingsRow
           isExpanded={activeSettingsPanel === 'reminders'}
-          subtitle={isReminderPreferencesLoading ? 'Sound and extra reminders' : getReminderSummary(savedReminderPreferences)}
+          subtitle={isReminderPreferencesLoading ? 'Sound and extra reminders' : getReminderSummary(reminderPreferences)}
           title="Reminders"
           onPress={() => setActiveSettingsPanel(activeSettingsPanel === 'reminders' ? null : 'reminders')}
         />
@@ -1090,38 +1135,30 @@ export default function AccountScreen() {
                     label="Last call"
                     description="A second reminder before the window closes."
                     value={reminderPreferences.urgencyRemindersEnabled}
-                    onValueChange={(value) => {
-                      setReminderPreferences((current) => ({ ...current, urgencyRemindersEnabled: value }));
-                      setReminderFeedback(null);
-                    }}
+                    onValueChange={(value) => changeReminder('urgencyRemindersEnabled', value)}
                   />
+                  {renderReminderFeedback('urgencyRemindersEnabled')}
                   <PreferenceSwitch
                     label="Evening prep"
                     description="A quiet reminder the night before."
                     value={reminderPreferences.eveningReadinessRemindersEnabled}
-                    onValueChange={(value) => {
-                      setReminderPreferences((current) => ({ ...current, eveningReadinessRemindersEnabled: value }));
-                      setReminderFeedback(null);
-                    }}
+                    onValueChange={(value) => changeReminder('eveningReadinessRemindersEnabled', value)}
                   />
+                  {renderReminderFeedback('eveningReadinessRemindersEnabled')}
                   <PreferenceSwitch
                     label="Bedtime check"
                     description={`At ${formatAlarmTime(BEDTIME_HOUR, 0)}, only if the next morning had a problem when you last opened the app.`}
                     value={reminderPreferences.bedtimeCheckEnabled}
-                    onValueChange={(value) => {
-                      setReminderPreferences((current) => ({ ...current, bedtimeCheckEnabled: value }));
-                      setReminderFeedback(null);
-                    }}
+                    onValueChange={(value) => changeReminder('bedtimeCheckEnabled', value)}
                   />
+                  {renderReminderFeedback('bedtimeCheckEnabled')}
                   <PreferenceSwitch
                     label="Weekly review"
                     description="How the week went, on Sunday."
                     value={reminderPreferences.weeklyReviewRemindersEnabled}
-                    onValueChange={(value) => {
-                      setReminderPreferences((current) => ({ ...current, weeklyReviewRemindersEnabled: value }));
-                      setReminderFeedback(null);
-                    }}
+                    onValueChange={(value) => changeReminder('weeklyReviewRemindersEnabled', value)}
                   />
+                  {renderReminderFeedback('weeklyReviewRemindersEnabled')}
                   <View style={styles.soundscapeSection}>
                     <View style={styles.preferenceCopy}>
                       <Text style={[styles.preferenceLabel, { color: colors.text }]}>Sound</Text>
@@ -1132,23 +1169,10 @@ export default function AccountScreen() {
                     <SoundscapePicker
                       showUrgencyHint={reminderPreferences.urgencyRemindersEnabled}
                       value={reminderPreferences.soundId ?? 'default'}
-                      onChange={(soundId) => {
-                        setReminderPreferences((current) => ({ ...current, soundId: soundId ?? 'default' }));
-                        setReminderFeedback(null);
-                      }}
+                      onChange={(soundId) => changeReminder('soundId', soundId ?? 'default')}
                     />
                   </View>
-                  {reminderFeedback && reminderFeedbackColors ? (
-                    <FeedbackMessage colors={reminderFeedbackColors} message={reminderFeedback.message} />
-                  ) : null}
-                  <AppButton
-                    busy={isReminderPreferencesSubmitting}
-                    busyLabel="Saving"
-                    disabled={!hasUnsavedReminderChanges}
-                    label={hasUnsavedReminderChanges ? 'Save changes' : 'Saved'}
-                    onPress={handleSaveReminderPreferences}
-                    variant={hasUnsavedReminderChanges ? 'primary' : 'secondary'}
-                  />
+                  {renderReminderFeedback('soundId')}
                 </>
               )}
             </AppCard>
@@ -1682,6 +1706,16 @@ const styles = StyleSheet.create({
   },
   profileField: {
     gap: 6,
+  },
+  profileSave: {
+    marginTop: Spacing.md,
+  },
+  feedbackAction: {
+    alignSelf: 'flex-start',
+  },
+  reminderFeedback: {
+    gap: Spacing.sm,
+    paddingBottom: Spacing.md,
   },
   signOutAction: {
     borderTopWidth: StyleSheet.hairlineWidth,

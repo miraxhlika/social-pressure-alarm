@@ -2,6 +2,7 @@ import {
   DEFAULT_NOTIFICATION_PREFERENCES,
   NEW_USER_NOTIFICATION_PREFERENCES,
   getReminderSummary,
+  isReminderSwitchedOn,
   resolveNotificationPreferences,
 } from './notification-preferences-plan.ts';
 
@@ -121,4 +122,11 @@ Deno.test('Settings names the sound and the extras that are on', () => {
     }),
     'Glacial Chime · Last call, evening prep and weekly review on'
   );
+});
+
+Deno.test('only switching a reminder on asks for notifications', () => {
+  const saved = NEW_USER_NOTIFICATION_PREFERENCES;
+  assertEquals(isReminderSwitchedOn({ ...saved, weeklyReviewRemindersEnabled: true }, saved), true);
+  assertEquals(isReminderSwitchedOn({ ...saved, urgencyRemindersEnabled: false }, saved), false);
+  assertEquals(isReminderSwitchedOn({ ...saved, soundId: 'default' }, saved), false);
 });

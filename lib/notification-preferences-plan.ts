@@ -123,3 +123,15 @@ export function getReminderSummary(preferences: NotificationPreferences) {
   const list = extras.length > 1 ? `${extras.slice(0, -1).join(', ')} and ${extras.at(-1)}` : extras[0];
   return `${sound} · ${list.charAt(0).toUpperCase()}${list.slice(1)} on`;
 }
+
+/** Only switching a reminder on is a reason to ask for notifications. A new sound or switching one off isn't. */
+export function isReminderSwitchedOn(next: NotificationPreferences, previous: NotificationPreferences) {
+  return (
+    [
+      'urgencyRemindersEnabled',
+      'eveningReadinessRemindersEnabled',
+      'weeklyReviewRemindersEnabled',
+      'bedtimeCheckEnabled',
+    ] as const
+  ).some((reminder) => next[reminder] && !previous[reminder]);
+}

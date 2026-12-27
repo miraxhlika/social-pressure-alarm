@@ -30,7 +30,7 @@ function mapProfileRow(row: Record<string, unknown>): SocialProfile {
   };
 }
 
-function isHandleConflictError(error: unknown) {
+export function isHandleConflictError(error: unknown) {
   if (typeof error === 'object' && error && 'code' in error && (error as { code?: string }).code === '23505') {
     return true;
   }
