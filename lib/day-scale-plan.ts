@@ -89,7 +89,7 @@ export function getDayRuns(
       at: new Date(getSuccessOccurrenceTimestamp(entry)),
       status: 'completed' as const,
     })),
-    ...getCountedMisses(store.failureHistory).map((entry) => ({
+    ...getCountedMisses(store).map((entry) => ({
       alarmId: entry.alarmId,
       at: new Date(getFailureOccurrenceTimestamp(entry)),
       status: 'missed' as const,

@@ -1,0 +1,106 @@
+import type { Reach } from './attention-choice-plan';
+
+/**
+ * The button at the bottom of the form and the line under it. No React Native
+ * imports so Deno can test it.
+ */
+
+/** What iOS will ask on saving, or why nothing can reach them. When it goes off is in the summary. */
+export function getSaveHelper({
+  asksForSteps,
+  isAlarmChosen,
+  isSummaryShown,
+  reach,
+}: {
+  asksForSteps: boolean;
+  isAlarmChosen: boolean;
+  /** The sentence that already says when nothing can reach them. */
+  isSummaryShown: boolean;
+  reach: Reach;
+}) {
+  switch (reach) {
+    case 'ask-alarms':
+      return `You’ll be asked to allow alarms${asksForSteps ? ' and step counting' : ''}.`;
+    case 'ask-notifications':
+      return `You’ll be asked to allow notifications${asksForSteps ? ' and step counting' : ''}.`;
+    case 'nothing':
+      return isAlarmChosen
+        ? `${isSummaryShown ? '' : 'Alarms and notifications are off. '}You can still save.`
+        : 'Allow notifications to save a reminder.';
+    default:
+      return asksForSteps ? 'You’ll be asked to allow step counting.' : '';
+  }
+}
+
+export type FooterAction = 'save' | 'open-settings' | 'go-to-link' | 'scan-code' | 'tap-tag';
+
+export function getFooter({
+  activeStep,
+  canSave,
+  isAlarmChosen,
+  isReadingTag,
+  isTag,
+  notifications,
+  reach,
+  saveHelper,
+  saveLabel,
+  tagTaps,
+}: {
+  activeStep: 1 | 2;
+  /** Nothing has to be linked, or it already is. */
+  canSave: boolean;
+  isAlarmChosen: boolean;
+  isReadingTag: boolean;
+  isTag: boolean;
+  notifications: 'granted' | 'provisional' | 'denied' | 'undetermined';
+  reach: Reach;
+  saveHelper: string;
+  saveLabel: string;
+  /** Whether the first of the two taps is done. */
+  tagTaps: 0 | 1;
+}): { action: FooterAction; helper: string; label: string } {
+  if (canSave) {
+    if (reach === 'nothing' && !isAlarmChosen) {
+      return {
+        action: 'open-settings',
+        helper: 'Allow notifications in Settings, then come back to save your reminder.',
+        label: 'Open Settings',
+      };
+    }
+
+    return {
+      action: 'save',
+      helper:
+        reach === 'reminder' && notifications === 'provisional'
+          ? 'Notifications are delivered quietly. Enable alerts in Settings for sound.'
+          : saveHelper,
+      label: saveLabel,
+    };
+  }
+
+  if (activeStep === 2) {
+    return isTag
+      ? {
+          action: 'tap-tag',
+          helper: 'Hold the top of your iPhone on the tag.',
+          label: isReadingTag ? 'Waiting for your tag' : tagTaps === 1 ? 'Tap it again' : 'Tap your tag',
+        }
+      : {
+          action: 'scan-code',
+          helper: 'Scan it where you’ll check in.',
+          label: 'Link a code',
+        };
+  }
+
+  const next = isTag ? 'Link your tag next.' : 'Choose a code next.';
+  return {
+    action: 'go-to-link',
+    helper:
+      reach === 'ask-alarms'
+        ? `${next} We’ll ask about alarms when you save.`
+        : reach === 'ask-notifications'
+          ? `${next} We’ll ask about notifications when you save.`
+          : '',
+    label: isTag ? 'Link a tag' : 'Link a proof code',
+  };
+}

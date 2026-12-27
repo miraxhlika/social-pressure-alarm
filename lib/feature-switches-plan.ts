@@ -1,7 +1,7 @@
 /** The rules for features that can be switched off from the server. No React Native imports so Deno can test it. */
 
-/** `still_up` is the question some time after a check-in. */
-export const FEATURE_SWITCHES = ['alarms', 'still_up'] as const;
+/** `still_up` is the question some time after a check-in, `alarm_sounds` the choice of alarm sound. */
+export const FEATURE_SWITCHES = ['alarms', 'still_up', 'alarm_sounds'] as const;
 export type FeatureSwitch = (typeof FEATURE_SWITCHES)[number];
 
 export type SavedSwitches = {

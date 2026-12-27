@@ -52,11 +52,11 @@ import {
   withStreakTotals,
 } from '@/lib/checkpoint-streak';
 import { rezoneRecurringRun } from '@/lib/day-off-plan';
-import { applyGracePassEarning, normalizeGracePassCount, spendGracePass } from '@/lib/grace-pass';
 import {
   applyUsedGracePasses,
   getUnsyncedGracePassEvents,
   mergeGracePassBanks,
+  normalizeGracePassCount,
 } from '@/lib/grace-pass-sync';
 import { canChangeLateLog, getUnsyncedLateLogs, mergeLateLog, setLateLog } from '@/lib/late-log-plan';
 import { endCheckpointActivity, syncCheckpointLiveActivity } from '@/lib/live-activity';
@@ -613,7 +613,7 @@ export function resolveAlarmOutcomeInStore(
     (outcome === 'missed'
       ? hasFailureHistoryForOccurrence(store.failureHistory, alarm.id, scheduledFor)
       : hasSuccessHistoryForOccurrence(store.successHistory, alarm.id, scheduledFor));
-  // Rehearsals advance the schedule without producing history, streaks or shared events.
+  // Rehearsals advance the schedule without producing history or shared events.
   const didRecordOutcome = !alarm.isPracticeRun && !isAlreadyRecorded;
   const failureEntry: FailureHistoryEntry | null =
     didRecordOutcome && outcome === 'missed'
@@ -646,8 +646,7 @@ export function resolveAlarmOutcomeInStore(
     successHistory: successEntry ? [successEntry, ...store.successHistory] : store.successHistory,
     streakCarry: store.streakCarry,
   });
-  const checkpointStreak = getCheckpointStreaks(nextHistory, alarm.id).current;
-  const resolvedStore = withStreakTotals({
+  const nextStore = withStreakTotals({
     ...store,
     alarms: sortAlarms(
       store.alarms.map((candidate) =>
@@ -656,10 +655,6 @@ export function resolveAlarmOutcomeInStore(
     ),
     ...nextHistory,
   });
-  // Every 7th consecutive clear banks a Grace Pass (max 1).
-  const nextStore = successEntry
-    ? applyGracePassEarning(resolvedStore, checkpointStreak, successEntry.confirmedAt)
-    : resolvedStore;
 
   if (!didRecordOutcome) {
     return {
@@ -687,7 +682,8 @@ export function resolveAlarmOutcomeInStore(
     source: 'device',
     socialSettings: alarm.socialSettings,
     sharePayload: {
-      currentStreak: checkpointStreak,
+      // Not shown any more, but older versions of the app expect both streaks in every event.
+      currentStreak: getCheckpointStreaks(nextHistory, alarm.id).current,
       longestStreak: nextStore.longestStreak,
       gracePeriodSeconds: alarm.gracePeriodSeconds,
       timeToScanSeconds:
@@ -2396,25 +2392,6 @@ export async function resolveAlarm(
   }
 
   return updatedAlarm;
-}
-
-/** Spend the banked Grace Pass to forgive this checkpoint's latest miss. Returns the new streak. */
-export async function spendGracePassForMissedCheckpoint(alarmId: string) {
-  const { store: savedStore } = await changeLocalState(await getActiveStorageScope(), ({ store }) => {
-    const nextStore = spendGracePass(store, alarmId);
-
-    if (!nextStore) {
-      throw new Error('No Grace Pass is available for this miss.');
-    }
-
-    return { store: nextStore, result: null };
-  });
-
-  if (shouldSyncRemoteAlarms()) {
-    void uploadGracePassEvents(getUnsyncedGracePassEvents(savedStore, [])).catch(() => null);
-  }
-
-  return savedStore;
 }
 
 /**

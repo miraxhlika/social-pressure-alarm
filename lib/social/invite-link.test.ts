@@ -24,3 +24,11 @@ Deno.test('a pasted link, message or code all give the code', () => {
   assertEquals(extractCircleInviteCode('Invite code: abc123def456'), 'abc123def456');
   assertEquals(extractCircleInviteCode('  abc123def456 '), 'abc123def456');
 });
+
+Deno.test('a code typed the way the circle card shows it works too', () => {
+  assertEquals(extractCircleInviteCode('ABC1 23DE F456'), 'ABC123DEF456');
+  assertEquals(extractCircleInviteCode(' abc1-23de-f456 '), 'abc123def456');
+  assertEquals(extractCircleInviteCode('Invite code: abc1 23de f456\nSee you there'), 'abc123def456');
+  assertEquals(extractCircleInviteCode('abc1 23de'), 'abc1 23de');
+  assertEquals(extractCircleInviteCode('abc1 23de f4567'), 'abc1 23de f4567');
+});

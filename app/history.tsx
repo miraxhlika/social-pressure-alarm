@@ -11,6 +11,7 @@ import Animated, {
   withTiming,
 } from 'react-native-reanimated';
 
+import { DaysRow } from '@/components/days-row';
 import { RingRecordCard } from '@/components/ring-record-card';
 import { AppScreen } from '@/components/ui/app-screen';
 import { EmptyState } from '@/components/ui/empty-state';
@@ -29,8 +30,8 @@ import {
 } from '@/lib/alarm-history';
 import { ALARM_RUNTIME_CACHE_MAX_AGE_MS, hydrateAlarmRuntimeForCurrentUser, readAlarmStore } from '@/lib/alarms';
 import { haptics } from '@/lib/haptics';
-import { getHeadlineStreak } from '@/lib/checkpoint-streak';
 import { getPeriodReliability, PeriodReliability, ProgressPeriod, UseCaseReliability } from '@/lib/progress';
+import { formatDays, getWeekRecord } from '@/lib/week-marks';
 import { useMaterialPreferences } from '@/providers/material-preferences';
 import { AlarmStore } from '@/types/alarm';
 import { useGoBack } from '@/hooks/use-go-back';
@@ -51,12 +52,14 @@ type PeriodStats = {
   missPoints: number[];
 };
 
+/** A shorter run says nothing yet. */
+const MIN_LONGEST_RUN = 7;
 const MAX_RHYTHM_BAR_HEIGHT = 104;
 /** Past this many in one column the indices would not fit, so it becomes a bar. */
 const MAX_INDEXED_ATTEMPTS = 5;
 /** One index and the gap above it. */
 const INDEX_PITCH = 21;
-const WEEKDAY_LABELS = ['S', 'M', 'T', 'W', 'T', 'F', 'S'];
+const WEEKDAY_LABELS = ['M', 'T', 'W', 'T', 'F', 'S', 'S'];
 const ANALYTIC_PERIOD_LABELS: Record<AnalyticPeriod, string> = {
   lastWeek: 'Last week',
   thisMonth: 'This month',
@@ -93,7 +96,8 @@ function addMonths(day: Date, amount: number) {
 
 function getStartOfWeek(day = new Date()) {
   const weekStart = startOfLocalDay(day);
-  weekStart.setDate(weekStart.getDate() - weekStart.getDay());
+  // Monday first, like the days in the form.
+  weekStart.setDate(weekStart.getDate() - ((weekStart.getDay() + 6) % 7));
   return weekStart;
 }
 
@@ -159,7 +163,7 @@ function getBucketIndex(timestamp: string, range: PeriodRange) {
 function getPeriodStats(store: AlarmStore, range: PeriodRange): PeriodStats {
   const { stats } = getPeriodReliability(store, range);
   const successes = store.successHistory.filter((entry) => isInRange(getSuccessOccurrenceTimestamp(entry), range));
-  const failures = getCountedMisses(store.failureHistory).filter((entry) =>
+  const failures = getCountedMisses(store).filter((entry) =>
     isInRange(getFailureOccurrenceTimestamp(entry), range)
   );
   const clearPoints = Array.from({ length: range.bucketCount }, () => 0);
@@ -219,13 +223,13 @@ function getReliabilityDelta(current: PeriodStats, previous: PeriodStats, compar
 
 function buildConsistencyShareMessage({
   averageClearSeconds,
-  currentStreak,
+  days,
   periodLabel,
   periodStats,
   topCategory,
 }: {
   averageClearSeconds: number | null;
-  currentStreak: number;
+  days: string | null;
   periodLabel: string;
   periodStats: PeriodStats;
   topCategory?: UseCaseReliability;
@@ -241,9 +245,13 @@ function buildConsistencyShareMessage({
     );
   }
 
-  const streakLabel = `Current streak: ${currentStreak} ${currentStreak === 1 ? 'clear' : 'clears'}`;
-  const speedLabel = averageClearSeconds === null ? null : `Avg clear speed: ${averageClearSeconds}s`;
-  lines.push(speedLabel ? `${streakLabel} · ${speedLabel}` : streakLabel);
+  const readings = [
+    days ? `Last 7 days: nothing missed on ${days}` : null,
+    averageClearSeconds === null ? null : `Avg clear speed: ${averageClearSeconds}s`,
+  ].filter(Boolean);
+  if (readings.length > 0) {
+    lines.push(readings.join(' · '));
+  }
 
   if (topCategory) {
     lines.push(`Most active: ${topCategory.label} (${topCategory.completionRate}%)`);
@@ -310,7 +318,7 @@ export default function HistoryScreen() {
     () => getMostActiveUseCases(periodReliability?.useCases ?? []),
     [periodReliability]
   );
-  const headlineStreak = useMemo(() => (store ? getHeadlineStreak(store) : null), [store]);
+  const weekRecord = useMemo(() => (store ? getWeekRecord(store, new Date()) : null), [store]);
   const reliability = periodStats.completionRate;
   const clears = periodStats.successes;
   const misses = periodStats.failures;
@@ -329,7 +337,7 @@ export default function HistoryScreen() {
     haptics.tap();
     const message = buildConsistencyShareMessage({
       averageClearSeconds,
-      currentStreak: store.currentStreak,
+      days: weekRecord && formatDays(weekRecord),
       periodLabel: ANALYTIC_PERIOD_LABELS[analyticPeriod],
       periodStats,
       topCategory: canCompareCategories ? periodCategories[0] : undefined,
@@ -339,7 +347,7 @@ export default function HistoryScreen() {
       message,
       title: `Checkpoint Alarm · ${ANALYTIC_PERIOD_LABELS[analyticPeriod]}`,
     }).catch(() => null);
-  }, [analyticPeriod, averageClearSeconds, canCompareCategories, periodCategories, periodStats, store]);
+  }, [analyticPeriod, averageClearSeconds, canCompareCategories, periodCategories, periodStats, store, weekRecord]);
 
   if (isLoading) {
     return (
@@ -360,7 +368,7 @@ export default function HistoryScreen() {
           leftAccessibilityLabel="Go back"
           leftIcon="chevron-back"
           onLeftPress={goBack}
-          title="Progress"
+          title="History"
         />
         {store ? <RingRecordCard alarms={store.alarms} /> : null}
         <EmptyState
@@ -368,7 +376,7 @@ export default function HistoryScreen() {
           description="Your check-ins and misses show up here after the first scheduled run. Practice doesn’t count."
           fill
           icon="time-outline"
-          onAction={() => router.replace('/')}
+          onAction={() => router.dismissTo('/')}
           title="No check-ins or misses yet"
         />
       </AppScreen>
@@ -385,7 +393,7 @@ export default function HistoryScreen() {
         rightAccessibilityLabel="Share consistency summary"
         rightHaptic="none"
         rightIcon="share-outline"
-        title="Progress"
+        title="History"
       />
 
       <PeriodSelector
@@ -449,19 +457,16 @@ export default function HistoryScreen() {
       </View>
 
       <View style={[styles.rows, { borderBottomColor: colors.line }]}>
+        {weekRecord ? <DaysRow record={weekRecord} /> : null}
         {periodStats.attempts > 0 ? (
-          <>
-            <ReadingRow
-              helper={headlineStreak ? `In a row, ${headlineStreak.label}` : 'Clear one to start'}
-              label="Current streak"
-              value={`${store.currentStreak}`}
-            />
-            <ReadingRow
-              helper="From due time to check-in"
-              label="Average time"
-              value={averageClearSeconds === null ? '—' : `${averageClearSeconds}s`}
-            />
-          </>
+          <ReadingRow
+            helper="From due time to check-in"
+            label="Average time"
+            value={averageClearSeconds === null ? '—' : `${averageClearSeconds}s`}
+          />
+        ) : null}
+        {store.longestStreak >= MIN_LONGEST_RUN ? (
+          <ReadingRow helper="Most check-ins without a miss" label="Longest run" value={`${store.longestStreak}`} />
         ) : null}
         <FlowListRow
           accessibilityLabel="View today’s activity"

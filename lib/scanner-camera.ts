@@ -31,4 +31,4 @@ export const PROOF_CODE_BARCODE_TYPES: ScannerBarcodeTypes = [
 export const SCANNER_CAMERA_ZOOM = 0.12;
 
 export const SCANNER_DISTANCE_HINT =
-  "Keep the phone about a hand's length away, then move in slowly.";
+  "Keep the phone about a hand’s length away, then move in slowly.";

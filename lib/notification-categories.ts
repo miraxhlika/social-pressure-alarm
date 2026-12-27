@@ -114,7 +114,7 @@ export const NOTIFICATION_CATEGORY_DEFINITIONS: readonly NotificationCategoryDef
     actions: [
       {
         identifier: NOTIFICATION_ACTION_IDS.VIEW_PROGRESS,
-        buttonTitle: 'View progress',
+        buttonTitle: 'View history',
         options: { opensAppToForeground: true },
       },
     ],

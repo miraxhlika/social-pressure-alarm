@@ -73,6 +73,8 @@ Deno.test('empty store produces the empty-state snapshot', () => {
     todayKey: '2026-11-30',
     updatedAtISO: new Date(NOW).toISOString(),
     laterCheckpoints: [],
+    weekDays: [],
+    weekKnownUntilISO: null,
   });
 });
 
@@ -143,6 +145,40 @@ Deno.test('today counts clears, misses, and checkpoints still due today', () => 
   assertEquals(snapshot.todayTotalCount, 4);
 });
 
+Deno.test('the week is sent as days, oldest first and without the empty ones', () => {
+  const store = makeStore({
+    successHistory: [
+      { alarmId: 'a', label: 'A', scheduledFor: at(7), confirmedAt: at(7, 1), timeToScanSeconds: 60, gracePeriodSeconds: 300 },
+      { alarmId: 'a', label: 'A', scheduledFor: at(7, 0, -3), confirmedAt: at(7, 1, -3), timeToScanSeconds: 60, gracePeriodSeconds: 300 },
+      { alarmId: 'a', label: 'A', scheduledFor: at(7, 0, -7), confirmedAt: at(7, 1, -7), timeToScanSeconds: 60, gracePeriodSeconds: 300 },
+    ],
+    failureHistory: [{ alarmId: 'a', label: 'A', scheduledFor: at(7, 0, -1), failedAt: at(7, 5, -1) }],
+  });
+
+  assertEquals(buildWidgetSnapshot(store, NOW).weekDays, [
+    { day: '2026-11-27', isKept: true },
+    { day: '2026-11-29', isKept: false },
+    { day: '2026-11-30', isKept: true },
+  ]);
+});
+
+Deno.test('the week is known until the first open window closes, whichever checkpoint it belongs to', () => {
+  const knownUntil = (alarms: Alarm[]) => buildWidgetSnapshot(makeStore({ alarms }), NOW).weekKnownUntilISO;
+
+  assertEquals(
+    knownUntil([
+      makeAlarm({ id: 'long', scheduledFor: at(12), gracePeriodSeconds: 3600 }),
+      makeAlarm({ id: 'short', scheduledFor: at(12, 10), gracePeriodSeconds: 300 }),
+      makeAlarm({ id: 'paused', scheduledFor: at(10), isActive: false }),
+      makeAlarm({ id: 'practice', scheduledFor: at(10), isPracticeRun: true }),
+    ]),
+    at(12, 15)
+  );
+  // Already closed, and the app has not settled it yet.
+  assertEquals(knownUntil([makeAlarm({ scheduledFor: at(8) })]), at(8, 5));
+  assertEquals(knownUntil([makeAlarm({ isActive: false })]), null);
+});
+
 Deno.test('serialization round-trips with a fixed key order', () => {
   const store = makeStore({
     currentStreak: 3,
@@ -166,6 +202,8 @@ Deno.test('serialization round-trips with a fixed key order', () => {
     'todayKey',
     'updatedAtISO',
     'laterCheckpoints',
+    'weekDays',
+    'weekKnownUntilISO',
   ]);
   // Swift decodes optionals from explicit nulls, never from missing keys.
   assertEquals(JSON.parse(serializeWidgetSnapshot(buildWidgetSnapshot(makeStore(), NOW))).nextAlarmId, null);
@@ -214,10 +252,23 @@ Deno.test('Swift widget decoder matches the snapshot keys and App Group', () => 
     }
     return [...match[1].matchAll(/var (\w+):/g)].map((field) => field[1]);
   };
-  const snapshot = buildWidgetSnapshot(makeStore({ alarms: [makeAlarm(), makeAlarm({ id: 'b', scheduledFor: at(13) })] }), NOW);
+  const snapshot = buildWidgetSnapshot(
+    makeStore({
+      alarms: [makeAlarm(), makeAlarm({ id: 'b', scheduledFor: at(13) })],
+      failureHistory: [{ alarmId: 'b', label: 'B', scheduledFor: at(6), failedAt: at(6, 5) }],
+    }),
+    NOW
+  );
 
   assertEquals(structBody('WidgetSnapshot'), Object.keys(JSON.parse(serializeWidgetSnapshot(snapshot))));
   assertEquals(structBody('WidgetCheckpoint'), Object.keys(snapshot.laterCheckpoints[0]));
+  assertEquals(structBody('WidgetDay'), Object.keys(snapshot.weekDays[0]));
+  // A snapshot written before these existed must still open in a new widget.
+  for (const field of ['weekDays: [WidgetDay]?', 'weekKnownUntilISO: String?']) {
+    if (!swift.includes(`var ${field}`)) {
+      throw new Error(`Expected an optional ${field} in CheckpointWidgetSnapshot.swift`);
+    }
+  }
 
   if (!swift.includes(`appGroupID = "${WIDGET_APP_GROUP_ID}"`)) {
     throw new Error('Swift appGroupID differs from WIDGET_APP_GROUP_ID');

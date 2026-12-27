@@ -4,6 +4,7 @@ import {
   getUnsyncedGracePassEvents,
   type GracePassEvent,
   mergeGracePassBanks,
+  normalizeGracePassCount,
 } from './grace-pass-sync.ts';
 
 function assertEquals<T>(actual: T, expected: T) {
@@ -31,6 +32,10 @@ const used = (missedDay: number, usedDay: number): GracePassEvent => ({
 });
 const earned = (earnedDay: number): GracePassEvent => ({ kind: 'earned', occurredAt: pgDay(earnedDay) });
 const emptyBank = { gracePasses: 0 };
+
+Deno.test('saved counts are read as none or one, and older stores without one as none', () => {
+  assertEquals([undefined, Number.NaN, -2, 1, 5].map(normalizeGracePassCount), [0, 0, 0, 1, 1]);
+});
 
 Deno.test('a forgiven miss stays forgiven on a new phone', () => {
   const history = applyUsedGracePasses([miss(9), miss(8)], [used(8, 9)]);

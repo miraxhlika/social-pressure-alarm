@@ -18,16 +18,7 @@ type AlarmEventProgressRow = {
   metadata?: Record<string, unknown> | null;
 };
 
-type AccountProgressState = Pick<
-  AlarmStore,
-  'currentStreak' | 'longestStreak' | 'failureHistory' | 'successHistory'
->;
-
-type CheckpointStreakState = {
-  currentStreakByAlarmId: Map<string, number>;
-  latestAlarmId: string | null;
-  longestStreak: number;
-};
+type AccountProgressState = Pick<AlarmStore, 'longestStreak' | 'failureHistory' | 'successHistory'>;
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null;
@@ -71,38 +62,27 @@ function mapFailureEntry(row: AlarmEventProgressRow): FailureHistoryEntry | null
   };
 }
 
-function buildCheckpointStreakState(rows: AlarmEventProgressRow[]): CheckpointStreakState {
+function getLongestStreak(rows: AlarmEventProgressRow[]) {
   const currentStreakByAlarmId = new Map<string, number>();
-  let latestAlarmId: string | null = null;
   let longestStreak = 0;
 
   for (const row of rows) {
-    const previousStreak = currentStreakByAlarmId.get(row.alarm_id) ?? 0;
-    const nextStreak = row.outcome === 'confirmed' ? previousStreak + 1 : 0;
+    const nextStreak = row.outcome === 'confirmed' ? (currentStreakByAlarmId.get(row.alarm_id) ?? 0) + 1 : 0;
 
     currentStreakByAlarmId.set(row.alarm_id, nextStreak);
-    latestAlarmId = row.alarm_id;
     longestStreak = Math.max(longestStreak, nextStreak);
   }
 
-  return {
-    currentStreakByAlarmId,
-    latestAlarmId,
-    longestStreak,
-  };
+  return longestStreak;
 }
 
-export function buildAccountProgressState(rows: AlarmEventProgressRow[]): AccountProgressState {
+function buildAccountProgressState(rows: AlarmEventProgressRow[]): AccountProgressState {
   const chronologicalRows = [...rows].sort(
     (left, right) => new Date(left.resolved_at).getTime() - new Date(right.resolved_at).getTime()
   );
-  const streakState = buildCheckpointStreakState(chronologicalRows);
 
   return {
-    currentStreak: streakState.latestAlarmId
-      ? streakState.currentStreakByAlarmId.get(streakState.latestAlarmId) ?? 0
-      : 0,
-    longestStreak: streakState.longestStreak,
+    longestStreak: getLongestStreak(chronologicalRows),
     successHistory: sortSuccessHistory(
       rows.map(mapSuccessEntry).filter((entry): entry is SuccessHistoryEntry => entry !== null)
     ),
@@ -112,7 +92,7 @@ export function buildAccountProgressState(rows: AlarmEventProgressRow[]): Accoun
   };
 }
 
-export async function listMyAlarmEventHistory(limitCount = MAX_HISTORY_ENTRIES) {
+async function listMyAlarmEventHistory(limitCount = MAX_HISTORY_ENTRIES) {
   const client = getSupabaseClient();
   const session = await getSocialSessionForSync();
 

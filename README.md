@@ -30,6 +30,15 @@ This builds a local release with the JavaScript bundled in the app, so it can op
 
 If the build stops because the provisioning profile doesn't support a capability, open `ios/CheckpointAlarm.xcworkspace` in Xcode, select the phone and build once so Xcode refreshes the profile. After changing native settings in `app.json` or upgrading Expo, recreate the native project with `npx expo prebuild --platform ios --clean`.
 
+## Getting around the app
+
+Three tabs: **Today** (`app/(tabs)/index.tsx`), **People** (`circles.tsx`) and **You** (`account.tsx`). The file names are older than the tab names and stay, because invite links and sign-in return to `/circles` and `/account`.
+
+- Everything else opens on top of the tabs, including the full list of checkpoints at `/alarms`. It opens from **All checkpoints** on Today.
+- To go to a screen that may already be open underneath, use `router.dismissTo`. `router.replace` would add a second copy of it.
+- A screen opened from a link has nothing underneath. `hooks/use-go-back.ts` takes it to Today.
+- `lib/app-links.test.ts` checks that the addresses in widgets, Live Activities, invites and sign-in still have a screen.
+
 ## Supabase auth setup
 
 The app now uses provider-based auth only:
@@ -53,7 +62,7 @@ Before testing sign-in, configure both providers in the hosted Supabase project:
 
 ## Deleting an account
 
-**Delete account** in Settings removes the account, everything that belongs to it, and the Sign in with Apple link. It also clears this phone, including checkpoints from before signing in.
+**Delete account** in the You tab removes the account, everything that belongs to it, and the Sign in with Apple link. It also clears this phone, including checkpoints from before signing in.
 
 - `supabase/migrations/20261224090000_account_deletion.sql` hands each circle to whoever joined first when its owner's account is deleted, in the same transaction. This also covers deleting a user from the Supabase dashboard. Every other table follows the account by foreign key, so a new table with personal data needs `references auth.users (id) on delete cascade`.
 - `supabase/functions/delete-account/` ends the Apple link, then deletes the account. If Apple fails, nothing is deleted, and the app offers to go ahead without it.
@@ -73,16 +82,24 @@ npx supabase functions deploy delete-account
 
 Release an app version with **Delete account** only after the function is deployed.
 
+## Counting days
+
+Today, You, History, each checkpoint and the widgets say how many of the last seven days had nothing missed, such as "5 of 7 days".
+
+- `lib/week-marks.ts` holds the rule, for the number and for the seven marks drawn beside it. A day counts once a run on it is finished. Days off, days with nothing due and practice are left out of both numbers, so three runs a week read as "3 of 3 days".
+- This replaced streaks and Grace Passes. Nothing old was deleted: misses forgiven by a pass stay forgiven, and History still shows the longest run.
+- Older versions of the app share the same account, so streaks are still worked out and sent with every check-in (`lib/checkpoint-streak.ts`), and passes earned or used on another phone are still read, applied and passed on (`lib/grace-pass-sync.ts`).
+
 ## Logging a miss late
 
-After a miss, **I did it late** adds the time the person did it. It stays a miss: streaks, percentages, badges, widgets and Grace Passes don't change, and the circle gets no notification. It can be added, changed or undone within 24 hours of the scheduled time, unless the checkpoint was tried again.
+After a miss, **I did it late** adds the time the person did it. It stays a miss: the day count, percentages and widgets don't change, and the circle gets no notification. It can be added, changed or undone within 24 hours of the scheduled time, unless the checkpoint was tried again.
 
 - `lib/late-log-plan.ts` holds the rules. When two phones disagree, the newest change wins, including an undo.
 - `supabase/migrations/20261225090000_log_checkpoint_late.sql` adds the `log_checkpoint_late` function, which puts the time on the person's own missed event. Until it is applied, the time shows only on the phone, and each full load tries again.
 
 ## Blocking and reporting
 
-The three dots next to someone in a circle, or on their check-in, open a sheet to report or block them. **Blocked people** in Settings lists everyone you blocked.
+The three dots next to someone in a circle, or on their check-in, open a sheet to report or block them. **Blocked people** in the You tab lists everyone you blocked.
 
 - A block works both ways and in every circle: no check-ins, cheers, nudges, replies, names or alerts. Nobody else notices.
 - Nobody stays in a circle run by someone they have a block with. An owner who blocks a member removes them and gets a new invite code. A member who blocks the owner leaves. If a circle is handed to someone, a member with a block between them leaves too.
@@ -132,7 +149,7 @@ Someone can send 20 reports a day. Reports go when either account is deleted, bu
 
 ## Privacy, terms and contact
 
-Settings and the sign-in screen link to these. Set them in `.env` for local builds, and in the `preview` and `production` environments in EAS:
+The You tab and the sign-in screen link to these. Set them in `.env` for local builds, and in the `preview` and `production` environments in EAS:
 
 - `EXPO_PUBLIC_PRIVACY_URL` and `EXPO_PUBLIC_TERMS_URL`: full `https://` addresses
 - `EXPO_PUBLIC_SUPPORT_EMAIL`: an address someone reads
@@ -150,7 +167,7 @@ While a checkpoint is ringing, or within 15 minutes of ringing while the app is 
 - `targets/checkpoint-live-activity/` holds the widget extension (SwiftUI). [`@bacons/apple-targets`](https://github.com/EvanBacon/expo-apple-targets) generates it into `ios/` during prebuild, with the bundle id `com.miraxhlika.socialpressurealarm.liveactivity`.
 - `modules/checkpoint-live-activity/` is a local Expo module that wraps ActivityKit for the app.
 - `modules/checkpoint-done-taps/` is a local Expo module that saves a "Done" tap on a reminder before JavaScript starts. `lib/lock-screen-done.ts` turns it into a clear, so it works with the app closed. Builds without the module open the app instead.
-- `lib/live-activity.ts` is the JS bridge. It does nothing on Android, on web, in Expo Go, on iOS below 16.2, or when Live Activities are turned off in Settings (in the app or in iOS).
+- `lib/live-activity.ts` is the JS bridge. It does nothing on Android, on web, in Expo Go, on iOS below 16.2, or when Live Activities are turned off, in the app or in iOS Settings.
 - `CheckpointActivityAttributes.swift` exists in both native folders and the two copies must match. `npm run test:scheduling` fails if they don't.
 
 Live Activities need a native build (they don't run in Expo Go):
@@ -197,7 +214,7 @@ To stop it without a deploy, set `enabled` to `false` for `server_card` in the `
 
 ## Usage events
 
-The app sends anonymous usage events to the `usage_events` table, mainly to see where people leave setup. **Share usage** in Settings turns this off, which also deletes the phone's random id and anything still waiting to be sent.
+The app sends anonymous usage events to the `usage_events` table, mainly to see where people leave setup. **Share usage** in the You tab turns this off, which also deletes the phone's random id and anything still waiting to be sent.
 
 - `lib/analytics-plan.ts` lists every event and the only fields it may carry. Names, notes, places, codes and ids of checkpoints, circles or accounts are never part of an event. A medication checkpoint is reported as `not_reported`.
 - `lib/analytics.ts` keeps events on the phone and sends them about two seconds later, and again whenever the app opens or goes to the background.
@@ -231,7 +248,7 @@ Each checkpoint is an **Alarm**, which rings through silent mode and Focus, or a
 
 ### How it rings
 
-Checkpoint alarms and **Test my alarm** use the bundled Crisp Beacon tone. The default system tone failed to load on two iOS 27.2 simulators. The sound picker applies to reminders.
+Every alarm on the phone, with its follow-ups, “Are you still up?” and **Test my alarm**, plays the sound chosen under You → **Alarm sound**: Crisp Beacon, one of three longer tones, or a sound of your own. The sound picker in a checkpoint applies to reminders. See [Alarm sounds](#alarm-sounds).
 
 - The first ring is set in advance. For the next three runs, if the window lasts at least 17 minutes and there’s room, the app also tries one backup at +16 minutes. An immediate retry starts with a short delay.
 - **An untouched alarm can silence the next one.** On 25 December 2026, two iOS 27.2 simulators each ran once locked and once unlocked, with the app closed. The first tone stopped after about 15 minutes. At +16 minutes all four alarms fired. Playback started on both locked phones and neither unlocked phone during at least 65 seconds of observation. A pending banner can outlast its sound. This may also affect another checkpoint. Don’t rely on an unattended repeat.
@@ -240,9 +257,19 @@ Checkpoint alarms and **Test my alarm** use the bundled Crisp Beacon tone. The d
 
 A check-in, the emergency stop, or a miss the app has seen removes every ring left in the run.
 
+### Alarm sounds
+
+- **Never silent.** iOS gets only a file name and doesn’t say when it can’t play it. So `AlarmSound.swift` opens the file first, each time an alarm is set, also after Stop. A missing, damaged or too long file becomes Crisp Beacon, and only without that the system sound, which failed to load on two iOS 27.2 simulators.
+- **Under 30 seconds.** Apple asks for that. A sound of your own is cut to 29 seconds, turned into a 16-bit WAV, made louder if it’s quiet, and repeated inside the file until it lasts at least 15.
+- **No gentle rise.** AlarmKit has no volume or fade, so a rise can only be drawn into the file. Each time the file starts over it would go quiet again.
+- **On this phone only.** Nothing is synced. The file is in `Library/Sounds` and left out of backups, so a restored phone uses Crisp Beacon until the sound is replaced. Signing out, **Delete data** and **Delete account** remove both. A file goes only once no alarm that is set needs it.
+- The file name is part of a ring’s signature, so a change replaces the alarms that are set, new ones first.
+- `lib/alarm-sound-plan.ts` has the rules, `lib/alarm-sound.ts` keeps the choice, and `OwnSound.swift` converts the file. `npm run sounds:generate` makes the tones.
+- To go back to Crisp Beacon everywhere, set `enabled` to `false` for `alarm_sounds` in the `app_switches` table. `supabase/migrations/20261229093000_alarm_sounds_switch.sql` adds it. Without the row the feature is on.
+
 ### Bedtime check
 
-A notice at 21:00 the evening before, only when something would go wrong with a checkpoint before noon: alarms aren't allowed, iOS doesn't hold the alarm, that run fell back to a reminder, or a scan checkpoint has no camera access. One notice names the worst and counts the others. **Bedtime check** in Settings turns it off.
+A notice at 21:00 the evening before, only when something would go wrong with a checkpoint before noon: alarms aren't allowed, iOS doesn't hold the alarm, that run fell back to a reminder, or a scan checkpoint has no camera access. One notice names the worst and counts the others. **Bedtime check** in the You tab turns it off.
 
 iOS can't check anything at 21:00 by itself. Each time checkpoints load or change, `lib/bedtime-check.ts` sets one dated notification if there is a problem now, and removes it once it's fixed. So a permission switched off afterwards isn't noticed until the app opens again, and with notifications off nothing can be said. The rules are in `lib/bedtime-check-plan.ts`.
 
@@ -274,7 +301,7 @@ The ring test sets alarms directly, without a checkpoint. It checks whether Appl
 npm run ios:ring-test -- --device
 ```
 
-This installs a release build with a **Ring test** row at the bottom of Settings. Development builds have it too, and store builds leave it out. Pick the situation you are testing, then the alarm rings after the delay and again a minute after Stop. Results stay on the phone until you clear them.
+This installs a release build with a **Ring test** row at the bottom of the You tab. Development builds have it too, and store builds leave it out. Pick the situation you are testing, then the alarm rings after the delay and again a minute after Stop. Results stay on the phone until you clear them.
 
 - `modules/checkpoint-alarm/` is a local Expo module that asks for alarm access and sets, lists and cancels alarms. `StopRingIntent` runs when Stop is tapped, also with the app closed, and sets the second ring.
 - One simulator build refused Stop’s intent. It worked with Xcode’s ad hoc signing on iOS 27.2 on 25 December 2026. If the alarm prompt fails, allow Alarms under Settings → Apps → Checkpoint Alarm. Confirm sound and background behavior on an iPhone.
@@ -299,7 +326,7 @@ A new wake-up checkpoint is finished by walking 30 steps, so it works on the fir
 
 ### Trying it in the simulator
 
-The simulator has no step counter and no NFC. In development and ring test builds, **Ring test** at the bottom of Settings has **Pretend to walk or tap**, with every way it can go. Other builds ignore it. It can also be set before the app starts:
+The simulator has no step counter and no NFC. In development and ring test builds, **Ring test** at the bottom of the You tab has **Pretend to walk or tap**, with every way it can go. Other builds ignore it. It can also be set before the app starts:
 
 ```bash
 xcrun simctl spawn booted defaults write com.miraxhlika.socialpressurealarm checkpointStepStandIn walks
@@ -311,16 +338,16 @@ xcrun simctl spawn booted defaults write com.miraxhlika.socialpressurealarm chec
 
 The same widget extension also ships the WidgetKit widgets, so there is still only one extension target to sign:
 
-- **Next Checkpoint** (Home Screen, small and medium): next checkpoint time, title, streak, and on medium a live countdown plus today's `2 of 3 cleared` progress.
-- **Checkpoint** (Lock Screen, rectangular and circular): next checkpoint time and streak at a glance.
+- **Next Checkpoint** (Home Screen, small and medium): next checkpoint time, title and `5 of 7 days`, and on medium a live countdown plus today's `2 of 3`.
+- **Checkpoint** (Lock Screen, rectangular and circular): next checkpoint time and `5 of 7 days` at a glance.
 
 Tapping a widget opens `socialpressurealarm://checkpoint/<id>`, or `socialpressurealarm://ringing?alarmId=<id>` while the check-in window is open, or the app's home screen when no checkpoint is set.
 
 How the data gets there:
 
 - `lib/widget-snapshot-plan.ts` builds a compact JSON snapshot from the alarm store (pure, tested by `npm run test:scheduling`).
-- `lib/widget-snapshot.ts` writes it to the App Group `UserDefaults` (`group.com.miraxhlika.socialpressurealarm`) through the local `modules/checkpoint-widget-bridge/` module, then calls `WidgetCenter.shared.reloadAllTimelines()`. It runs on every store write (create, edit, delete, clear, miss, Grace Pass, hydration), skips the write when nothing visible changed, and does nothing on Android, on web, in Expo Go, or in builds without the App Group.
-- `targets/checkpoint-live-activity/CheckpointWidgetSnapshot.swift` decodes the snapshot and builds a timeline with entries at each checkpoint's start and deadline and at midnight, so the widgets move on to the next checkpoint and reset today's count without the app running.
+- `lib/widget-snapshot.ts` writes it to the App Group `UserDefaults` (`group.com.miraxhlika.socialpressurealarm`) through the local `modules/checkpoint-widget-bridge/` module, then calls `WidgetCenter.shared.reloadAllTimelines()`. It runs on every store write (create, edit, delete, clear, miss, hydration), skips the write when nothing visible changed, and does nothing on Android, on web, in Expo Go, or in builds without the App Group.
+- `targets/checkpoint-live-activity/CheckpointWidgetSnapshot.swift` decodes the snapshot and builds a timeline with entries at each checkpoint's start and deadline and at midnight, so the widgets move on to the next checkpoint and reset today's count without the app running. The snapshot holds the week as separate days, so the week moves on at midnight too. Once a window closes that the app hasn't reported on, that day may have been missed, so the widgets leave the count out until the app writes again.
 - The snapshot keys, App Group id, and storage key are duplicated in TypeScript and Swift. `npm run test:scheduling` fails if they drift.
 
 ### App Group provisioning (EAS)

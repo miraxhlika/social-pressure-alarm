@@ -1,6 +1,7 @@
 import type { AlarmStore, CompletionMethod } from '../types/alarm';
-import { getCountedMisses } from './alarm-history';
+import { getCountedMisses, getFailureOccurrenceTimestamp, getSuccessOccurrenceTimestamp } from './alarm-history';
 import { getEnteredPlace } from './checkpoint-templates';
+import { getWeekRecord } from './week-marks';
 
 /**
  * Pure planning for the Home Screen and Lock Screen widgets: the compact JSON
@@ -31,6 +32,14 @@ export type WidgetCheckpoint = {
   placeObject: string | null;
 };
 
+/** One of the last seven days with a finished run. Days without one are left out. */
+export type WidgetDay = {
+  /** Local day, as in `todayKey`. */
+  day: string;
+  /** Nothing on it counts as missed. */
+  isKept: boolean;
+};
+
 export type WidgetSnapshot = {
   schemaVersion: number;
   nextAlarmId: string | null;
@@ -39,6 +48,7 @@ export type WidgetSnapshot = {
   nextDeadlineISO: string | null;
   completionMethod: CompletionMethod | null;
   placeObject: string | null;
+  /** Not shown any more. Widgets from before `weekDays` can't read a snapshot without it. */
   currentStreak: number;
   todayClearedCount: number;
   todayTotalCount: number;
@@ -46,6 +56,16 @@ export type WidgetSnapshot = {
   todayKey: string;
   updatedAtISO: string;
   laterCheckpoints: WidgetCheckpoint[];
+  /**
+   * The days themselves, not the count, so the widget can move the week on at midnight while the app
+   * is closed. Oldest first.
+   */
+  weekDays: WidgetDay[];
+  /**
+   * When the first window closes that the app has not heard about yet. After this a day may have been
+   * missed, so the widget stops showing the count until the app writes again. Null when nothing is set.
+   */
+  weekKnownUntilISO: string | null;
 };
 
 type SnapshotStore = Pick<AlarmStore, 'alarms' | 'currentStreak' | 'successHistory' | 'failureHistory'>;
@@ -123,13 +143,8 @@ export function getTodayWidgetProgress(store: SnapshotStore, now: number) {
     return value !== null && getLocalDayKey(value) === todayKey;
   };
 
-  // Same occurrence rule as lib/alarm-history.ts: the scheduled slot, else when it resolved.
-  const clearedCount = store.successHistory.filter((entry) =>
-    isToday(entry.scheduledFor && toTimestamp(entry.scheduledFor) !== null ? entry.scheduledFor : entry.confirmedAt)
-  ).length;
-  const missedCount = getCountedMisses(store.failureHistory).filter((entry) =>
-    isToday(entry.scheduledFor && toTimestamp(entry.scheduledFor) !== null ? entry.scheduledFor : entry.failedAt)
-  ).length;
+  const clearedCount = store.successHistory.filter((entry) => isToday(getSuccessOccurrenceTimestamp(entry))).length;
+  const missedCount = getCountedMisses(store).filter((entry) => isToday(getFailureOccurrenceTimestamp(entry))).length;
   const pendingCount = store.alarms.filter(
     (alarm) => alarm.isActive && alarm.scheduledFor !== undefined && isToday(alarm.scheduledFor)
   ).length;
@@ -139,6 +154,23 @@ export function getTodayWidgetProgress(store: SnapshotStore, now: number) {
     todayClearedCount: clearedCount,
     todayTotalCount: clearedCount + missedCount + pendingCount,
   };
+}
+
+function getWidgetWeekDays(store: SnapshotStore, now: number): WidgetDay[] {
+  return getWeekRecord(store, new Date(now)).marks.flatMap(({ date, status }) =>
+    status === 'cleared' || status === 'missed'
+      ? [{ day: getLocalDayKey(date.getTime()), isKept: status === 'cleared' }]
+      : []
+  );
+}
+
+function getWeekKnownUntil(alarms: SnapshotStore['alarms']) {
+  const deadlines = alarms.flatMap((alarm) => {
+    const firesAtMs = alarm.isActive && !alarm.isPracticeRun ? toTimestamp(alarm.scheduledFor) : null;
+    return firesAtMs === null ? [] : [firesAtMs + Math.max(0, alarm.gracePeriodSeconds) * 1000];
+  });
+
+  return deadlines.length > 0 ? new Date(Math.min(...deadlines)).toISOString() : null;
 }
 
 export function buildWidgetSnapshot(store: SnapshotStore, now = Date.now()): WidgetSnapshot {
@@ -159,6 +191,8 @@ export function buildWidgetSnapshot(store: SnapshotStore, now = Date.now()): Wid
     todayKey: today.todayKey,
     updatedAtISO: new Date(now).toISOString(),
     laterCheckpoints: later.slice(0, MAX_WIDGET_LATER_CHECKPOINTS),
+    weekDays: getWidgetWeekDays(store, now),
+    weekKnownUntilISO: getWeekKnownUntil(store.alarms),
   };
 }
 
@@ -185,6 +219,8 @@ export function serializeWidgetSnapshot(snapshot: WidgetSnapshot) {
       completionMethod: checkpoint.completionMethod,
       placeObject: checkpoint.placeObject,
     })),
+    weekDays: snapshot.weekDays.map(({ day, isKept }) => ({ day, isKept })),
+    weekKnownUntilISO: snapshot.weekKnownUntilISO,
   });
 }
 

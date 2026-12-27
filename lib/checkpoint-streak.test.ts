@@ -2,7 +2,6 @@ import type { AlarmStore, FailureHistoryEntry, SuccessHistoryEntry } from '../ty
 import { MAX_HISTORY_ENTRIES } from '../types/alarm.ts';
 import {
   getCheckpointStreaks,
-  getHeadlineStreak,
   getStreaksByCheckpoint,
   isFoldedIntoStreak,
   mergeStreakCarries,
@@ -11,7 +10,7 @@ import {
   trimStreakHistory,
   withStreakTotals,
 } from './checkpoint-streak.ts';
-import { applyGracePassEarning, getGracePassRecovery, spendGracePass } from './grace-pass.ts';
+import { applyUsedGracePasses } from './grace-pass-sync.ts';
 
 function assertEquals<T>(actual: T, expected: T) {
   if (JSON.stringify(actual) !== JSON.stringify(expected)) {
@@ -97,11 +96,10 @@ Deno.test('trimming folds old attempts into the carry without changing any strea
   }
 });
 
-Deno.test('streaks and Grace Passes keep going for years, however many checkpoints there are', () => {
+Deno.test('streaks keep going for years, however many checkpoints there are', () => {
   for (const checkpointCount of [1, 2, 5]) {
     const alarmIds = Array.from({ length: checkpointCount }, (_, index) => `c${index}`);
     let store = createStore(alarmIds);
-    const earnedOn: number[] = [];
 
     for (let n = 1; n <= 500; n += 1) {
       for (const alarmId of alarmIds) {
@@ -109,46 +107,38 @@ Deno.test('streaks and Grace Passes keep going for years, however many checkpoin
           ...store,
           ...trimStreakHistory({ ...store, successHistory: [clear(n, alarmId), ...store.successHistory] }),
         });
-        const next = applyGracePassEarning(store, getCheckpointStreaks(store, alarmId).current, day(n));
-        if (next !== store) {
-          earnedOn.push(n);
-        }
-        // Spend it straight away so every multiple of 7 has room to earn.
-        store = { ...next, gracePasses: 0 };
       }
     }
 
     assertEquals(store.currentStreak, 500);
     assertEquals(store.longestStreak, 500);
     assertEquals(store.successHistory.length, MAX_HISTORY_ENTRIES);
-    assertEquals(earnedOn.length, checkpointCount * 71);
-    assertEquals(earnedOn.every((n) => n % 7 === 0), true);
   }
 });
 
-Deno.test('a Grace Pass protects a run that is longer than saved history', () => {
+Deno.test('a Grace Pass used on another phone keeps a run that is longer than saved history', () => {
   const clears = Array.from({ length: 30 }, (_, index) => clear(index + 1));
-  const store = createStore(['a'], {
-    ...trimStreakHistory(history(clears, [miss(31)]), 5),
-    gracePasses: 1,
-  });
+  const trimmed = trimStreakHistory(history(clears, [miss(31)]), 5);
+  const store = withStreakTotals(createStore(['a'], trimmed));
+  const failureHistory = applyUsedGracePasses(trimmed.failureHistory, [
+    { kind: 'used', occurredAt: day(32), alarmId: 'a', missedAt: day(31) },
+  ]);
 
   assertEquals(getCheckpointStreaks(store, 'a'), { current: 0, longest: 30 });
-  assertEquals(getGracePassRecovery(store, 'a').preservedStreak, 30);
-  assertEquals(spendGracePass(store, 'a')?.currentStreak, 30);
+  assertEquals([store.currentStreak, store.longestStreak], [0, 30]);
+  assertEquals(withStreakTotals({ ...store, failureHistory }).currentStreak, 30);
 });
 
-Deno.test('the headline is the longest run still going among checkpoints that exist', () => {
+Deno.test('the current total is the longest run still going among checkpoints that exist', () => {
   const store = createStore(['a', 'b'], {
     successHistory: [clear(1), clear(2), clear(1, 'b'), clear(2, 'b'), clear(3, 'b'), ...[1, 2, 3, 4].map((n) => clear(n, 'gone'))],
     failureHistory: [miss(3)],
   });
 
-  assertEquals(getHeadlineStreak(store), { alarmId: 'b', label: 'Checkpoint b', count: 3 });
   // Missing one checkpoint doesn't hide another one's run, and the deleted one still counts as a best.
   assertEquals(withStreakTotals(store).currentStreak, 3);
   assertEquals(withStreakTotals(store).longestStreak, 4);
-  assertEquals(getHeadlineStreak(createStore(['a'])), null);
+  assertEquals(withStreakTotals(createStore(['a'])).currentStreak, 0);
 });
 
 Deno.test('attempts the server sends again are recognised as already counted', () => {

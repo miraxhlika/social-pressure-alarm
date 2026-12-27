@@ -15,7 +15,6 @@ import { getPrimaryAlarm } from '@/lib/dashboard';
 import { getSuccessOccurrenceTimestamp, wasClearedEarly } from '@/lib/alarm-history';
 import { DayRun, getDayRuns, isDayCleared } from '@/lib/day-scale-plan';
 import { STEPS_TO_WALK } from '@/lib/checkpoint-steps-plan';
-import { getCheckpointStreaks } from '@/lib/checkpoint-streak';
 import { haptics } from '@/lib/haptics';
 import { endCheckpointActivity } from '@/lib/live-activity';
 import { listMySocialCircles } from '@/lib/social/circles';
@@ -32,8 +31,6 @@ type SuccessState = {
   successEntry: SuccessHistoryEntry | null;
   shareConfirmation: string;
   dayRuns: DayRun[];
-  earnedGracePass: boolean;
-  streak: number;
   /** Empty when the checkpoint doesn't ask whether they are still up. */
   stillUpLine: string;
 };
@@ -151,10 +148,6 @@ export default function SuccessScreen() {
           nextAlarm: getPrimaryAlarm(store.alarms.filter((item) => item.isActive && item.scheduledFor)),
           successEntry,
           dayRuns: successEntry ? getDayRuns(store, new Date(getSuccessOccurrenceTimestamp(successEntry))) : [],
-          earnedGracePass: Boolean(
-            successEntry && store.gracePasses && store.gracePassEarnedAt === successEntry.confirmedAt
-          ),
-          streak: successEntry ? getCheckpointStreaks(store, successEntry.alarmId).current : 0,
           stillUpLine: getStillUpSuccessLine(
             successEntry && getStillUpPlanFor(successEntry.alarmId, successEntry.confirmedAt),
             formatStillUpTime
@@ -211,7 +204,7 @@ export default function SuccessScreen() {
           description="Your checkpoints are all on Today."
           fill
           icon="time-outline"
-          onAction={() => router.replace('/')}
+          onAction={() => router.dismissTo('/')}
           title="This check-in isn’t here any more"
         />
       </AppScreen>
@@ -219,17 +212,15 @@ export default function SuccessScreen() {
   }
 
   const isFirstClear = successState.isFirstClear;
-  const { dayRuns, earnedGracePass, streak } = successState;
+  const { dayRuns } = successState;
   const isLastOfDay = isDayCleared(dayRuns);
   const title = expired ? 'Practice ended.' : practice ? 'Practice complete.' : isSetupComplete
     ? 'Your checkpoint is ready.'
     : isFirstClear
       ? 'Your first one, done.'
-      : earnedGracePass
-        ? `${streak} in a row.`
-        : isLastOfDay
-          ? 'That’s the whole day.'
-          : 'Done.';
+      : isLastOfDay
+        ? 'That’s the whole day.'
+        : 'Done.';
   const wasScanned =
     (successState.successEntry?.completionMethod ?? successState.alarm?.completionMethod) === 'scan';
   const shownProof = successState.successEntry?.proofMethod;
@@ -243,7 +234,7 @@ export default function SuccessScreen() {
   const checkpointName =
     successState.successEntry?.label ?? successState.alarm?.label ?? 'this checkpoint';
   const subtitle = practice
-    ? 'Practice is private and doesn’t affect your score or streak.'
+    ? 'Practice is private and never counts.'
     : isSetupComplete
     ? wasScanned
       ? 'The reminder and proof code are set.'
@@ -252,13 +243,9 @@ export default function SuccessScreen() {
       ? wasScanned
         ? `You got to the code for ${checkpointName}, and it matched.`
         : [`You checked in for ${checkpointName}.`, proofLine].filter(Boolean).join(' ')
-      : earnedGracePass
-        ? 'That earns you a Grace Pass. It can cover one miss and keep your streak.'
-        : isLastOfDay
-          ? `All ${dayRuns.length} cleared.`
-          : [proofLine, streak > 1 ? `${streak} in a row.` : null]
-              .filter(Boolean)
-              .join(' ') || 'You checked in.';
+      : isLastOfDay
+        ? `All ${dayRuns.length} cleared.`
+        : (proofLine ?? 'You checked in.');
   const nextTitle = shouldPromptSecondCheckpoint
     ? 'Add another checkpoint'
     : successState.nextAlarm?.label ?? 'You’re done for today';
@@ -313,14 +300,14 @@ export default function SuccessScreen() {
             <AppButton
               label={primaryLabel}
               onPress={() => {
-                router.replace(primaryTarget);
+                router.dismissTo(primaryTarget);
               }}
             />
             {showAccountabilityAction ? (
               <AppButton
                 label="Share with someone"
                 onPress={() => {
-                  router.replace('/circles');
+                  router.dismissTo('/circles');
                 }}
                 variant="ghost"
               />

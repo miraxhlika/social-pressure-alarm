@@ -34,7 +34,7 @@ import { FlowTopBar } from '@/components/ui/flow-primitives';
 import { Plot } from '@/components/ui/plot';
 import { LoadingBlock } from '@/components/ui/loading-block';
 import { Spinner } from '@/components/ui/spinner';
-import { checklistSpring, dockSpring, revealTiming } from '@/constants/motion';
+import { checklistSpring, revealTiming } from '@/constants/motion';
 import { Gutter, Radius, Spacing, TabularType, TextPresets, getAppColors } from '@/constants/theme';
 import { useAlarmAttention } from '@/hooks/use-alarm-attention';
 import { useColorScheme } from '@/hooks/use-color-scheme';
@@ -47,29 +47,21 @@ import {
   readAlarmStore,
   rescheduleAlarm,
   restartAlarmNow,
-  spendGracePassForMissedCheckpoint,
 } from '@/lib/alarms';
 import { describeEmergencyStop, getFailureOccurrenceTimestamp } from '@/lib/alarm-history';
 import { trackAnalyticsEvent } from '@/lib/analytics';
 import { formatGracePeriodLabel } from '@/lib/checkpoint-templates';
-import { rememberComebackOfferForMiss } from '@/lib/comeback';
-import { getComebackOfferKey } from '@/lib/comeback-plan';
 import { haptics } from '@/lib/haptics';
 import {
   applyLateLogs,
   canChangeLateLog,
   formatDoneLate,
+  getMissKey,
   getWindowClosedAt,
   resolveLateTime,
   wasClosedByStop,
 } from '@/lib/late-log-plan';
 import { endCheckpointActivity } from '@/lib/live-activity';
-import {
-  GracePassRecovery,
-  getGracePassRecovery,
-  getProgressSummary,
-  ProgressSummary,
-} from '@/lib/progress';
 import { listMySocialCircles } from '@/lib/social/circles';
 import { waitAtMost } from '@/lib/social/connection-plan';
 import { findCircleName, getOutcomeShareConfirmation, isOutcomeShared } from '@/lib/social/settings';
@@ -82,14 +74,11 @@ type MissedScreenState = {
   alarm: Alarm | null;
   /** Within a day of the miss, and not tried again since. */
   canLogLate: boolean;
-  graceRecovery: GracePassRecovery | null;
   latestFailure: FailureHistoryEntry | null;
-  progressSummary: ProgressSummary | null;
   shareConfirmation: string;
 };
 
 type RecoveryAction = 'restart' | 'adjust' | 'tomorrow';
-type GracePassPhase = 'idle' | 'spending' | 'spent';
 
 const CONFIRMATION_BEAT_MS = 420;
 const CONFIRMATION_BEAT_REDUCED_MS = 180;
@@ -240,16 +229,13 @@ export default function MissedScreen() {
   const [isLoading, setIsLoading] = useState(true);
   const [processingAction, setProcessingAction] = useState<RecoveryAction | null>(null);
   const [confirmedAction, setConfirmedAction] = useState<RecoveryAction | null>(null);
-  const [gracePhase, setGracePhase] = useState<GracePassPhase>('idle');
   const [isSavingLateTime, setIsSavingLateTime] = useState(false);
   const [isLateTimeSheetVisible, setIsLateTimeSheetVisible] = useState(false);
   const lateCardRef = useRef<ViewInstance>(null);
   const [state, setState] = useState<MissedScreenState>({
     alarm: null,
     canLogLate: false,
-    graceRecovery: null,
     latestFailure: null,
-    progressSummary: null,
     shareConfirmation: 'Private. Not shared.',
   });
 
@@ -285,7 +271,7 @@ export default function MissedScreen() {
 
     if (!alarmId) {
       loadedMissedAlarmIdRef.current = null;
-      setState({ alarm: null, canLogLate: false, graceRecovery: null, latestFailure: null, progressSummary: null, shareConfirmation: 'Private. Not shared.' });
+      setState({ alarm: null, canLogLate: false, latestFailure: null, shareConfirmation: 'Private. Not shared.' });
       setIsLoading(false);
       return;
     }
@@ -303,24 +289,15 @@ export default function MissedScreen() {
         : [];
       const circleName = findCircleName(circles, alarm?.socialSettings?.circleId);
 
-      const graceRecovery = alarm ? getGracePassRecovery(store, alarm.id) : null;
-
       if (loadMissedRequestRef.current === requestId) {
-        // This screen makes the Grace Pass offer, so Today shouldn't repeat it.
-        if (graceRecovery?.eligible && graceRecovery.failure) {
-          void rememberComebackOfferForMiss(graceRecovery.failure).catch(() => null);
-        }
-
         setState((current) => ({
           alarm,
           canLogLate: latestFailure !== null && canChangeLateLog(latestFailure),
-          graceRecovery,
           // A late time saved while this was loading is newer than what was read.
           latestFailure:
             latestFailure && current.latestFailure
               ? applyLateLogs([latestFailure], [current.latestFailure])[0]
               : latestFailure,
-          progressSummary: getProgressSummary(store),
           shareConfirmation: getOutcomeShareConfirmation(alarm?.socialSettings, 'missed', circleName),
         }));
       }
@@ -335,7 +312,6 @@ export default function MissedScreen() {
   useFocusEffect(
     useCallback(() => {
       setConfirmedAction(null);
-      setGracePhase('idle');
       void loadScreen();
     }, [loadScreen])
   );
@@ -480,50 +456,16 @@ export default function MissedScreen() {
         await trackRecovery('tomorrow');
       },
       () => {
-        router.replace('/');
+        router.dismissTo('/');
       }
     );
   }, [handleRecoveryAction, router, state.alarm, trackRecovery]);
 
-  const handleUseGracePass = useCallback(async () => {
-    const alarm = state.alarm;
-
-    if (!alarm || gracePhase !== 'idle' || !state.graceRecovery?.eligible) {
-      return;
-    }
-
-    setGracePhase('spending');
-
-    try {
-      await spendGracePassForMissedCheckpoint(alarm.id);
-      if (!isMountedRef.current) {
-        return;
-      }
-      haptics.success();
-      setGracePhase('spent');
-      void trackAnalyticsEvent('miss_recovery_action', {
-        useCaseType: alarm.useCaseType,
-        repeatSchedule: alarm.repeatSchedule,
-        gracePeriodSeconds: alarm.gracePeriodSeconds,
-        action: 'grace_pass',
-      }).catch(() => null);
-    } catch (error) {
-      if (!isMountedRef.current) {
-        return;
-      }
-      haptics.error();
-      setGracePhase('idle');
-      const message = error instanceof Error ? error.message : 'The Grace Pass could not be used right now.';
-      void alert({ title: 'Couldn’t use the Grace Pass', description: message, tone: 'warning' });
-    }
-  }, [alert, gracePhase, state.alarm, state.graceRecovery?.eligible]);
-
   const doneLateAt = state.latestFailure?.doneLateAt;
   const canOfferLateLog = state.canLogLate && !doneLateAt;
+  const missNote = state.latestFailure?.gracedAt ? 'This miss is forgiven.' : 'It still counts as missed.';
   const lateNote = [
-    state.latestFailure?.gracedAt || gracePhase === 'spent'
-      ? 'Your Grace Pass covers this miss.'
-      : 'It still counts as missed.',
+    missNote,
     isOutcomeShared(state.alarm?.socialSettings, 'missed') ? 'Your circle can see the time.' : null,
   ]
     .filter(Boolean)
@@ -633,9 +575,8 @@ export default function MissedScreen() {
     void saveLateTime(pickedTime);
   };
 
-  const missKey = state.latestFailure ? getComebackOfferKey(state.latestFailure) : null;
-  const isBusy =
-    processingAction !== null || confirmedAction !== null || gracePhase === 'spending' || isSavingLateTime;
+  const missKey = state.latestFailure ? getMissKey(state.latestFailure) : null;
+  const isBusy = processingAction !== null || confirmedAction !== null || isSavingLateTime;
 
   if (isLoading) {
     return (
@@ -665,7 +606,7 @@ export default function MissedScreen() {
           description="The miss is in your history, but the checkpoint itself has been deleted."
           fill
           icon="time-outline"
-          onAction={() => router.replace('/')}
+          onAction={() => router.dismissTo('/')}
           title="This checkpoint was deleted"
         />
       </AppScreen>
@@ -677,7 +618,7 @@ export default function MissedScreen() {
       <FlowTopBar
         leftAccessibilityLabel="Back to today"
         leftIcon="chevron-back"
-        onLeftPress={() => router.replace('/')}
+        onLeftPress={() => router.dismissTo('/')}
         title="Missed checkpoint"
       />
 
@@ -696,19 +637,6 @@ export default function MissedScreen() {
         </View>
         <DayDial events={missedEvents} focusId="miss" size={144} style={styles.heroDial} />
       </GentleReveal>
-
-      {state.graceRecovery?.eligible ? (
-        <GentleReveal delayMs={0} distance={10}>
-          <GracePassCard
-            onUse={() => {
-              void handleUseGracePass();
-            }}
-            phase={gracePhase}
-            preservedStreak={state.graceRecovery.preservedStreak}
-            reduceMotion={reduceMotion}
-          />
-        </GentleReveal>
-      ) : null}
 
       <GentleReveal delayMs={0} distance={10}>
         <View style={styles.actionGroup}>
@@ -744,7 +672,7 @@ export default function MissedScreen() {
           {canOfferLateLog ? (
             <RecoveryRow
               busyLabel={isSavingLateTime ? 'Saving' : undefined}
-              description="Adds the time. It still counts as missed."
+              description={`Adds the time. ${missNote}`}
               disabled={isBusy}
               isFirst
               onPress={() => void saveLateTime(new Date())}
@@ -864,101 +792,6 @@ function LateLogCard({
         </View>
       ) : null}
     </GentleReveal>
-  );
-}
-
-function GracePassCard({
-  onUse,
-  phase,
-  preservedStreak,
-  reduceMotion,
-}: {
-  onUse: () => void;
-  phase: GracePassPhase;
-  preservedStreak: number;
-  reduceMotion: boolean;
-}) {
-  const colorScheme = useColorScheme();
-  const colors = getAppColors(colorScheme);
-
-  const pressScale = useSharedValue(1);
-  const pressOpacity = useSharedValue(1);
-  const seal = useSharedValue(phase === 'spent' ? 1 : 0);
-  const isSpent = phase === 'spent';
-  const streakLabel = `streak of ${preservedStreak}`;
-
-  useEffect(() => {
-    cancelAnimation(seal);
-
-    if (!isSpent) {
-      seal.set(0);
-      return;
-    }
-
-    if (reduceMotion) {
-      seal.set(1);
-      return;
-    }
-
-    seal.set(withSpring(1, checklistSpring));
-    return () => cancelAnimation(seal);
-  }, [isSpent, reduceMotion, seal]);
-
-  const cardStyle = useAnimatedStyle(() => ({
-    opacity: pressOpacity.get(),
-    transform: [{ scale: pressScale.get() * interpolate(seal.get(), [0, 0.5, 1], [1, 1.012, 1]) }],
-  }));
-
-  return (
-    <Animated.View style={cardStyle}>
-      <Pressable
-        accessibilityLabel={
-          isSpent
-            ? `Grace Pass used. Your ${streakLabel} is safe.`
-            : phase === 'spending'
-              ? 'Using your Grace Pass'
-              : `Use Grace Pass to keep your ${streakLabel}`
-        }
-        accessibilityRole="button"
-        accessibilityState={{ busy: phase === 'spending', disabled: phase !== 'idle' }}
-        disabled={phase !== 'idle'}
-        onPress={() => {
-          haptics.tap();
-          onUse();
-        }}
-        onPressIn={() => {
-          if (reduceMotion) {
-            pressOpacity.set(0.7);
-          } else if (phase === 'idle') {
-            pressScale.set(withTiming(0.98, { duration: 75 }));
-          }
-        }}
-        onPressOut={() => {
-          pressOpacity.set(1);
-          if (!reduceMotion) {
-            pressScale.set(withSpring(1, dockSpring));
-          }
-        }}
-        style={[styles.graceCard, { backgroundColor: isSpent ? colors.successSurface : colors.card }]}>
-        {/* A spare index: hollow while it is banked, filled once it covers the miss. */}
-        <Plot size={32} status={isSpent ? 'cleared' : 'upcoming'} />
-        <View style={styles.graceCopy}>
-          <Text style={[styles.graceTitle, { color: colors.text }]}>
-            {isSpent ? `Your ${streakLabel} is safe` : `Keep your ${streakLabel}`}
-          </Text>
-          <Text style={[styles.graceBody, { color: colors.textSoft }]}>
-            {isSpent
-              ? 'This miss doesn’t count. 7 clears in a row earn another pass.'
-              : 'Use your Grace Pass and this miss won’t count.'}
-          </Text>
-        </View>
-        {phase === 'spending' ? (
-          <Spinner size={18} />
-        ) : !isSpent ? (
-          <Ionicons color={colors.muted} name="chevron-forward" size={17} />
-        ) : null}
-      </Pressable>
-    </Animated.View>
   );
 }
 
@@ -1124,29 +957,6 @@ const styles = StyleSheet.create({
     ...TabularType,
     fontSize: 16,
     lineHeight: 22,
-  },
-  graceCard: {
-    alignItems: 'center',
-    borderCurve: 'continuous',
-    borderRadius: Radius.lg,
-    flexDirection: 'row',
-    gap: Spacing.lg,
-    padding: Spacing.lg,
-  },
-  graceCopy: {
-    flex: 1,
-    gap: 3,
-    minWidth: 0,
-  },
-  graceTitle: {
-    ...TextPresets.label,
-    fontSize: 17,
-    lineHeight: 22,
-  },
-  graceBody: {
-    ...TextPresets.body,
-    fontSize: 15,
-    lineHeight: 20,
   },
   actionGroup: {
     gap: 0,

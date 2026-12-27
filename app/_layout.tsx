@@ -145,6 +145,14 @@ function AppNavigation() {
             }}>
             <Stack.Screen name="(tabs)" />
             <Stack.Screen
+              name="alarms"
+              options={{
+                animation: reduceMotion ? 'none' : 'slide_from_right',
+                // Swiping a checkpoint sideways shows its actions, so only the edge of the screen goes back.
+                fullScreenGestureEnabled: false,
+              }}
+            />
+            <Stack.Screen
               name="create"
               options={{
                 animation: reduceMotion ? 'none' : 'slide_from_bottom',
@@ -215,6 +223,18 @@ function AppNavigation() {
             />
             <Stack.Screen
               name="test-alarm"
+              options={{
+                animation: reduceMotion ? 'none' : 'slide_from_right',
+              }}
+            />
+            <Stack.Screen
+              name="alarm-sound"
+              options={{
+                animation: reduceMotion ? 'none' : 'slide_from_right',
+              }}
+            />
+            <Stack.Screen
+              name="own-sound"
               options={{
                 animation: reduceMotion ? 'none' : 'slide_from_right',
               }}

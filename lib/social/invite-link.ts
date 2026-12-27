@@ -30,8 +30,17 @@ export function readCircleInviteUrl(url: string | null | undefined): CircleInvit
   return url && code ? { code, from: readQueryValue(url, 'from') } : null;
 }
 
-/** Whatever someone pasted: the link, the whole message, or just the code. */
+/** A code as the circle card shows it, in groups of four, without the gaps. */
+function closeGroups(value: string) {
+  const grouped = value.match(/^((?:[0-9a-f]{4}[ \t-]*){2}[0-9a-f]{4})(?![0-9a-z])/i)?.[1];
+  return grouped?.replace(/[ \t-]/g, '');
+}
+
+/** Whatever someone pasted or typed: the link, the whole message, or just the code. */
 export function extractCircleInviteCode(value: string) {
-  const messageCode = value.match(/invite\s+code:\s*([^\s]+)/i)?.[1];
-  return readCircleInviteUrl(value)?.code ?? (messageCode ? decode(messageCode) : value.trim());
+  const linkCode = readCircleInviteUrl(value)?.code;
+  if (linkCode) return linkCode;
+  const afterLabel = value.match(/invite\s+code:\s*(\S[^]*)/i)?.[1];
+  const text = afterLabel ?? value.trim();
+  return closeGroups(text) ?? (afterLabel ? decode(afterLabel.split(/\s/)[0]) : text);
 }

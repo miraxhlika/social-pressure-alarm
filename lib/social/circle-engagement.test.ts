@@ -1,8 +1,8 @@
 import {
   EventReactionState,
   applyCheerToggle,
-  computeCircleStreak,
   createEmptyReactionSummary,
+  formatCircleDays,
   summarizeEventReactions,
 } from './circle-engagement.ts';
 
@@ -27,31 +27,28 @@ function missed(daysAgo: number, hour?: number) {
   return { outcome: 'missed' as const, resolvedAt: localDay(daysAgo, hour) };
 }
 
-Deno.test('circle streak counts consecutive clean days including today', () => {
-  assertEquals(computeCircleStreak([cleared(0), cleared(1), cleared(1, 18), cleared(2)], NOW), 3);
+Deno.test('a circle day is kept when nobody missed, and quiet days are left out', () => {
+  assertEquals(formatCircleDays([cleared(0), cleared(1), cleared(1, 18), cleared(3)], NOW), '3 of 3 days');
+  assertEquals(formatCircleDays([cleared(0), missed(1, 10), cleared(1), cleared(2)], NOW), '2 of 3 days');
+  // The week before is not part of it.
+  assertEquals(formatCircleDays([cleared(0), cleared(6), missed(7), cleared(8)], NOW), '2 of 2 days');
 });
 
-Deno.test('no activity yet today keeps yesterday’s run alive', () => {
-  assertEquals(computeCircleStreak([cleared(1), cleared(2)], NOW), 2);
+Deno.test('a run belongs to the day it was due, as in a person’s own week', () => {
+  const lateMiss = { outcome: 'missed' as const, scheduledFor: localDay(1, 23), resolvedAt: localDay(0, 0) };
+  assertEquals(formatCircleDays([cleared(0), cleared(2), lateMiss], NOW), '2 of 3 days');
 });
 
-Deno.test('a miss today zeroes the streak; a miss earlier ends the run there', () => {
-  assertEquals(computeCircleStreak([cleared(0), missed(0, 10), cleared(1)], NOW), 0);
-  assertEquals(computeCircleStreak([cleared(0), cleared(1), missed(2), cleared(2), cleared(3)], NOW), 2);
+Deno.test('a low number is not shown, because it would only point at whoever missed', () => {
+  assertEquals(formatCircleDays([], NOW), null);
+  assertEquals(formatCircleDays([missed(0), missed(1), cleared(2)], NOW), null);
 });
 
-Deno.test('a quiet day breaks the streak', () => {
-  assertEquals(computeCircleStreak([cleared(0), cleared(2), cleared(3)], NOW), 1);
-  assertEquals(computeCircleStreak([], NOW), 0);
-});
-
-Deno.test('the streak walks across month boundaries', () => {
-  const now = new Date(2026, 11, 2, 12, 0, 0);
-  const items = [0, 1, 2, 3].map((daysAgo) => ({
-    outcome: 'confirmed' as const,
-    resolvedAt: new Date(2026, 11, 2 - daysAgo, 8, 0, 0).toISOString(),
-  }));
-  assertEquals(computeCircleStreak(items, now), 4);
+Deno.test('nothing is said about a week that is only partly loaded', () => {
+  const items = [cleared(0), cleared(1), cleared(2)];
+  assertEquals(formatCircleDays(items, NOW, localDay(2)), null);
+  assertEquals(formatCircleDays(items, NOW, localDay(6)), null);
+  assertEquals(formatCircleDays(items, NOW, localDay(7)), '3 of 3 days');
 });
 
 Deno.test('reaction rows summarize per event and flag the viewer', () => {

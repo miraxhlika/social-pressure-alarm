@@ -14,6 +14,8 @@ type StateCardProps = PropsWithChildren<{
   description: string;
   actionLabel?: string;
   onAction?: () => void;
+  /** Adds “Not now” under the main button. */
+  onDismiss?: () => void;
   tone?: StateCardTone;
   variant?: 'default' | 'inline';
   actionVariant?: 'primary' | 'secondary' | 'ghost' | 'danger';
@@ -28,6 +30,7 @@ export function StateCard({
   description,
   actionLabel,
   onAction,
+  onDismiss,
   tone = 'default',
   variant = 'default',
   actionVariant = 'primary',
@@ -57,6 +60,7 @@ export function StateCard({
       {actionLabel && onAction ? (
         <AppButton label={actionLabel} onPress={onAction} style={isCentered ? styles.actionCentered : undefined} variant={actionVariant} />
       ) : null}
+      {onDismiss ? <AppButton label="Not now" onPress={onDismiss} size="compact" variant="ghost" /> : null}
     </AppCard>
   );
 }

@@ -1,7 +1,6 @@
 import type { Alarm, AlarmStore, FailureHistoryEntry } from '../types/alarm';
 import { withStreakTotals } from './checkpoint-streak.ts';
-import { getComebackMoment } from './comeback-plan.ts';
-import { getGracePassRecovery, spendGracePass } from './grace-pass.ts';
+import { applyUsedGracePasses } from './grace-pass-sync.ts';
 import {
   applyLateLogs,
   canChangeLateLog,
@@ -13,8 +12,8 @@ import {
   setLateLog,
   wasClosedByStop,
 } from './late-log-plan.ts';
-import { getProgressSummary, getWeeklyCompletionStats } from './progress.ts';
-import { getWeekMarks } from './week-marks.ts';
+import { getWeeklyCompletionStats } from './progress.ts';
+import { getWeekRecord } from './week-marks.ts';
 import { buildWidgetSnapshot } from './widget-snapshot-plan.ts';
 
 function assertEquals<T>(actual: T, expected: T) {
@@ -151,7 +150,7 @@ Deno.test('event metadata is read only when it is complete and valid', () => {
   }
 });
 
-/** Seven clears, a miss, and a banked pass that can still cover it. */
+/** Seven clears, then a miss. */
 function createStore(failure: FailureHistoryEntry): AlarmStore {
   return withStreakTotals({
     alarms: [{ id: 'meds', label: 'Meds', isActive: true, scheduledFor: iso(24 * HOUR_MS), gracePeriodSeconds: 120 } as Alarm],
@@ -159,7 +158,7 @@ function createStore(failure: FailureHistoryEntry): AlarmStore {
     currentStreak: 0,
     longestStreak: 0,
     checkpointPresets: [],
-    gracePasses: 1,
+    gracePasses: 0,
     successHistory: Array.from({ length: 7 }, (_, index) => ({
       alarmId: 'meds',
       label: 'Meds',
@@ -176,30 +175,25 @@ Deno.test('a late time changes no score', () => {
   const now = SCHEDULED + 2 * HOUR_MS;
   const score = (failure: FailureHistoryEntry) => {
     const store = createStore(failure);
-    const recovery = getGracePassRecovery(store, 'meds');
-
     return {
       streaks: [store.currentStreak, store.longestStreak],
-      summary: getProgressSummary(store, now),
       weekly: getWeeklyCompletionStats(store, now),
-      pass: [recovery.eligible, recovery.preservedStreak],
-      comeback: getComebackMoment(store, [], now),
-      week: getWeekMarks(store.successHistory, store.failureHistory, new Date(now)),
+      week: getWeekRecord(store, new Date(now)),
       widget: buildWidgetSnapshot(store, now),
     };
   };
   const without = score(miss());
 
-  assertEquals(without.pass, [true, 7]);
   assertEquals(without.weekly.failures, 1);
   assertEquals(score(setLateLog(miss(), at(80 * MINUTE_MS), at(80 * MINUTE_MS))), without);
 });
 
 Deno.test('a Grace Pass and a late time survive each other', () => {
   const logged = setLateLog(miss(), at(HOUR_MS), at(HOUR_MS));
-  const covered = spendGracePass(createStore(logged), 'meds')!.failureHistory[0];
-  assertEquals(covered.doneLateAt, iso(HOUR_MS));
-  assertEquals(Boolean(covered.gracedAt), true);
+  const [covered] = applyUsedGracePasses([logged], [
+    { kind: 'used', occurredAt: iso(2 * HOUR_MS), alarmId: logged.alarmId, missedAt: iso(0) },
+  ]);
+  assertEquals([covered.doneLateAt, covered.gracedAt], [iso(HOUR_MS), iso(2 * HOUR_MS)]);
 
   const loggedAfter = setLateLog(miss({ gracedAt: iso(HOUR_MS) }), at(2 * HOUR_MS), at(2 * HOUR_MS));
   assertEquals(loggedAfter.gracedAt, iso(HOUR_MS));

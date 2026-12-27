@@ -286,7 +286,7 @@ export function useAlarmRuntime() {
               completionMethod: alarm.completionMethod,
               snoozeMinutes,
             });
-            router.replace('/');
+            router.dismissTo('/');
             return true;
           } catch {
             routeToAlarm(alarm);
@@ -394,27 +394,27 @@ export function useAlarmRuntime() {
           // It moves to no screen, so a checkpoint that is due can still open.
           return false;
         case 'open-circles':
-          router.replace('/circles');
+          router.dismissTo('/circles');
           await Notifications.clearLastNotificationResponseAsync().catch(() => null);
           return true;
         case 'reply-nudge':
-          // Circles still offers the reply if this one doesn't get through.
+          // The People tab still offers the reply if this one doesn't get through.
           await sendCircleNudgeReply(intent.alarmEventId).catch(() => null);
-          router.replace('/circles');
+          router.dismissTo('/circles');
           await Notifications.clearLastNotificationResponseAsync().catch(() => null);
           return true;
         case 'open-history':
-          router.push('/history');
+          router.navigate('/history');
           await Notifications.clearLastNotificationResponseAsync().catch(() => null);
           return true;
         case 'open-fix':
           if (intent.fix === 'camera') {
-            router.replace({ pathname: '/account', params: { panel: 'camera' } });
+            router.dismissTo({ pathname: '/account', params: { panel: 'camera' } });
           } else if (intent.fix === 'checkpoint' && intent.checkpointId) {
-            router.push(`/checkpoint/${intent.checkpointId}`);
+            router.navigate(`/checkpoint/${intent.checkpointId}`);
           } else {
             // Today has the row that allows alarms, or says how.
-            router.replace('/');
+            router.dismissTo('/');
           }
           await Notifications.clearLastNotificationResponseAsync().catch(() => null);
           return true;

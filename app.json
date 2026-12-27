@@ -191,7 +191,7 @@
       [
         "expo-audio",
         {
-          "microphonePermission": false,
+          "microphonePermission": "Checkpoint Alarm uses the microphone only while you record your own alarm sound. The recording stays on this iPhone.",
           "recordAudioAndroid": false
         }
       ],
