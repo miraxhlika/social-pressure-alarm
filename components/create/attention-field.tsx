@@ -1,6 +1,7 @@
 import { StyleSheet, Text, View, useWindowDimensions } from 'react-native';
 
-import { AlarmAccessNote, AlarmCrowdedNote, AttentionPicker } from '@/components/attention-picker';
+import { AlarmAccessNote, AlarmCrowdedNote } from '@/components/attention-picker';
+import { AttentionSwitch } from '@/components/create/attention-switch';
 import { DisclosureContent } from '@/components/create/disclosure';
 import { CreateFieldRow } from '@/components/create/field-row';
 import { OptionChip } from '@/components/create/option-chip';
@@ -9,64 +10,28 @@ import { useColorScheme } from '@/hooks/use-color-scheme';
 import type { CreateAttention } from '@/hooks/use-create-attention';
 import { STILL_UP_CHOICES, describeStillUpChoice, getStillUpChoiceLabel } from '@/lib/still-up-plan';
 
-/**
- * Why it can't ring, although an alarm was picked. Shown on the form while More is closed, and next
- * to the choice while it is open. `keepsPlaceBelow` is for the one above what is being tapped.
- */
-export function AttentionNotes({
-  attention: { crowding, isAlarmRefused },
-  isShown = true,
-  keepsPlaceBelow,
-}: {
-  attention: CreateAttention;
-  isShown?: boolean;
-  keepsPlaceBelow?: boolean;
-}) {
+/** An alarm or a reminder, and why it can't ring when it was picked and can't. */
+export function AttentionField({ attention: form }: { attention: CreateAttention }) {
+  const { crowding, isAlarmRefused } = form;
+
   return (
-    <>
-      <DisclosureContent expanded={isShown && crowding.reason !== ''} keepsPlaceBelow={keepsPlaceBelow}>
+    <View>
+      <AttentionSwitch
+        alarmBlockedReason={crowding.reason}
+        isExplained={isAlarmRefused || crowding.reason !== ''}
+        onChange={form.setPickedAttention}
+        value={form.attention}
+      />
+      <DisclosureContent expanded={crowding.reason !== ''}>
         <View style={styles.note}>
           <AlarmCrowdedNote text={crowding.noteText} />
         </View>
       </DisclosureContent>
-      <DisclosureContent expanded={isShown && isAlarmRefused} keepsPlaceBelow={keepsPlaceBelow}>
+      <DisclosureContent expanded={isAlarmRefused}>
         <View style={styles.note}>
           <AlarmAccessNote />
         </View>
       </DisclosureContent>
-    </>
-  );
-}
-
-/** An alarm or a reminder. */
-export function AttentionField({
-  attention: form,
-  expanded,
-  onToggle,
-  revealRequest,
-}: {
-  attention: CreateAttention;
-  expanded: boolean;
-  onToggle: () => void;
-  revealRequest: number;
-}) {
-  return (
-    <View>
-      <CreateFieldRow
-        description="How it gets your attention"
-        expanded={expanded}
-        onPress={onToggle}
-        revealRequest={revealRequest}
-        title="Alarm or reminder"
-        value={form.attention === 'alarm' ? 'Alarm' : 'Reminder'}>
-        <AttentionPicker
-          alarmBlockedReason={form.crowding.reason}
-          onChange={form.setPickedAttention}
-          showsQuestion={false}
-          value={form.attention}
-        />
-      </CreateFieldRow>
-      <AttentionNotes attention={form} />
     </View>
   );
 }
@@ -111,7 +76,7 @@ export function StillUpField({
 
 const styles = StyleSheet.create({
   note: {
-    paddingVertical: Spacing.md,
+    paddingTop: Spacing.md,
   },
   stillUpChoices: {
     flexDirection: 'row',

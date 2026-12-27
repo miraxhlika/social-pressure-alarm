@@ -1,4 +1,4 @@
-import { describeDays, getCreateSummary } from './create-summary-plan';
+import { describeDays, describeNextRun, getCreateSummary } from './create-summary-plan';
 
 function assertEquals(actual: unknown, expected: unknown) {
   if (JSON.stringify(actual) !== JSON.stringify(expected)) {
@@ -28,10 +28,12 @@ const summarize = (change: Partial<typeof FORM>) => getCreateSummary({ ...FORM, 
 Deno.test('an alarm rings, a reminder reminds', () => {
   assertEquals(summarize({}), {
     kind: 'rings',
+    short: 'Rings at 07:00 · 10 min to walk 30 steps',
     text: 'Rings at 07:00 on weekdays. You have 10 minutes to walk 30 steps.',
   });
   assertEquals(summarize({ reach: 'reminder', repeatSchedule: 'daily', proof: 'confirm', windowSeconds: 300 }), {
     kind: 'reminds',
+    short: 'Reminds you at 07:00 · 5 min to check in',
     text: 'Reminds you at 07:00 every day. You have 5 minutes to check in.',
   });
   // iOS asks on saving, and the line under the button says so.
@@ -47,6 +49,7 @@ Deno.test('a refused alarm never says it rings', () => {
   assertEquals(summarize({ isAlarmRefused: true, reach: 'ask-notifications' }).kind, 'reminds');
   assertEquals(summarize({ isAlarmRefused: true, reach: 'nothing' }), {
     kind: 'silent',
+    short: 'Alarms and notifications are off, so nothing will reach you',
     text: 'Alarms and notifications are off, so nothing will reach you at 07:00 on weekdays. You have 10 minutes to walk 30 steps.',
   });
 });
@@ -77,6 +80,7 @@ Deno.test('a one-time run says its date', () => {
 Deno.test('a one-time run in the past promises nothing', () => {
   assertEquals(summarize({ repeatSchedule: 'once', scheduleDate: day(26) }), {
     kind: 'past',
+    short: '07:00 today has already passed',
     text: '07:00 today has already passed. Pick a later time or another day.',
   });
 });
@@ -112,4 +116,24 @@ Deno.test('days read the way people say them', () => {
   assertEquals(describeDays([1, 3, 5]), 'on Mon, Wed and Fri');
   assertEquals(describeDays([1, 2, 3, 4]), 'from Monday to Thursday');
   assertEquals(describeDays([0, 1, 2, 4, 5, 6]), 'every day except Wednesday');
+});
+
+Deno.test('within a day it counts down, after that it names the day', () => {
+  const next = (run: Date, time = '07:00') => describeNextRun(run, time, NOW);
+  assertEquals(next(new Date(2026, 11, 26, 10, 35)), 'in 15 min');
+  assertEquals(next(day(26, 18)), 'in 7 h 40 min');
+  assertEquals(describeNextRun(day(26, 18), '18:00', new Date(2026, 11, 26, 10, 0, 30)), 'in 8 h');
+  assertEquals(next(day(27, 7)), 'in 20 h 40 min');
+  assertEquals(next(day(27, 18), '18:00'), 'tomorrow at 18:00');
+  assertEquals(next(day(28, 7)), 'Monday at 07:00');
+  assertEquals(/30|2|Jan/.test(next(new Date(2027, 0, 2, 7))), true);
+});
+
+Deno.test('the short line leaves out what the form shows', () => {
+  assertEquals(summarize({ firstRun: day(28, 7) }).short, 'Rings Monday at 07:00 · 10 min to walk 30 steps');
+  assertEquals(
+    summarize({ isAlarmRefused: true, reach: 'reminder', firstRun: day(27, 7), proof: 'confirm' }).short,
+    'Only reminds you in 20 h 40 min · 10 min to check in'
+  );
+  assertEquals(summarize({ isWindowValid: false, windowSeconds: NaN, repeatSchedule: 'once' }).short, 'Rings in 20 h 40 min');
 });

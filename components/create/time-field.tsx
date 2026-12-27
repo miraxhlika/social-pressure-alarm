@@ -12,7 +12,7 @@ import type { CreateSchedule } from '@/hooks/use-create-schedule';
 import { QUICK_TIME_PRESETS } from '@/lib/create-schedule-plan';
 import { haptics } from '@/lib/haptics';
 
-/** The time, set large, with a few common ones a tap away. */
+/** The time, set large. A tap opens the picker, with a few common times at the top. */
 export function TimeField({ error, schedule }: { error?: string; schedule: CreateSchedule }) {
   const colors = getAppColors(useColorScheme());
   const { changeTime, formattedTime, time } = schedule;
@@ -38,6 +38,45 @@ export function TimeField({ error, schedule }: { error?: string; schedule: Creat
     setIsTimePickerVisible(true);
   };
 
+  const quickTimes = (pick: CreateSchedule['changeTime']) => (
+    <QuickPicks>
+      {QUICK_TIME_PRESETS.map((preset) => {
+        if (preset.kind === 'relative') {
+          return (
+            <QuickPick
+              accessibilityLabel={`Set time to ${preset.offsetMinutes} minutes from now`}
+              key={preset.id}
+              label={preset.label}
+              onPress={() => {
+                const nextDate = new Date(Date.now() + preset.offsetMinutes * 60_000);
+                nextDate.setSeconds(0, 0);
+                pick(nextDate, { relative: true });
+              }}
+              selected={false}
+            />
+          );
+        }
+
+        const label = new Date(2000, 0, 1, preset.hour, preset.minute)
+          .toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+
+        return (
+          <QuickPick
+            accessibilityLabel={`Set time to ${label}`}
+            key={preset.id}
+            label={label}
+            onPress={() => {
+              const nextDate = new Date(time);
+              nextDate.setHours(preset.hour, preset.minute, 0, 0);
+              pick(nextDate);
+            }}
+            selected={time.getHours() === preset.hour && time.getMinutes() === preset.minute}
+          />
+        );
+      })}
+    </QuickPicks>
+  );
+
   return (
     <View style={styles.timeSection}>
       <Pressable
@@ -52,42 +91,8 @@ export function TimeField({ error, schedule }: { error?: string; schedule: Creat
         </RollingClock>
         <TimeGlyph minutes={time.getHours() * 60 + time.getMinutes()} size={62} />
       </Pressable>
-      <QuickPicks>
-        {QUICK_TIME_PRESETS.map((preset) => {
-          if (preset.kind === 'relative') {
-            return (
-              <QuickPick
-                accessibilityLabel={`Set time to ${preset.offsetMinutes} minutes from now`}
-                key={preset.id}
-                label={preset.label}
-                onPress={() => {
-                  const nextDate = new Date(Date.now() + preset.offsetMinutes * 60_000);
-                  nextDate.setSeconds(0, 0);
-                  changeTime(nextDate, { relative: true });
-                }}
-                selected={false}
-              />
-            );
-          }
-
-          const label = new Date(2000, 0, 1, preset.hour, preset.minute)
-            .toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
-
-          return (
-            <QuickPick
-              accessibilityLabel={`Set time to ${label}`}
-              key={preset.id}
-              label={label}
-              onPress={() => {
-                const nextDate = new Date(time);
-                nextDate.setHours(preset.hour, preset.minute, 0, 0);
-                changeTime(nextDate);
-              }}
-              selected={time.getHours() === preset.hour && time.getMinutes() === preset.minute}
-            />
-          );
-        })}
-      </QuickPicks>
+      {/* Android has its own picker, without room for them. */}
+      {Platform.OS === 'android' ? quickTimes(changeTime) : null}
       {error ? (
         <View
           accessibilityLiveRegion="polite"
@@ -106,6 +111,10 @@ export function TimeField({ error, schedule }: { error?: string; schedule: Creat
             setIsTimePickerVisible(false);
             changeTime(nextTime);
           }}
+          shortcuts={quickTimes((nextTime, options) => {
+            setIsTimePickerVisible(false);
+            changeTime(nextTime, options);
+          })}
           title="Time"
           value={time}
           visible={isTimePickerVisible}

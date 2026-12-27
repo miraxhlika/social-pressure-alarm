@@ -3,6 +3,7 @@ import {
   ALL_WEEKDAYS,
   WORK_WEEKDAYS,
   canonicalizeRepeatDays,
+  formatRepeatDays,
   getRepeatRule,
   getRepeatRuleDays,
 } from './alarm-schedule';
@@ -124,6 +125,18 @@ export function getRepeatPreset(choice: RepeatChoice) {
   return REPEAT_PRESETS.find(
     (preset) => preset.days.length === days.length && preset.days.every((day) => days.includes(day))
   )?.id;
+}
+
+/** The answer in one or two words: "Every day", "Mon, Wed, Fri", "Once · today". */
+export function describeChosenDays(choice: RepeatChoice & { scheduleDate: Date }, now = new Date()) {
+  const days = getChosenDays(choice);
+
+  if (days.length > 0) {
+    return formatRepeatDays(days);
+  }
+
+  const date = formatScheduleDateLabel(choice.scheduleDate, now);
+  return `Once · ${date === 'Today' || date === 'Tomorrow' ? date.toLowerCase() : date}`;
 }
 
 export function getOneTimeError(

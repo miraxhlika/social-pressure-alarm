@@ -1,12 +1,11 @@
 import type { CheckpointAttention, StillUpMinutes, UseCaseType } from '../types/alarm';
-import { getDefaultAttention, getMinGraceSeconds } from './attention-plan';
+import { getMinGraceSeconds } from './attention-plan';
 import { formatGracePeriodLabel, getCheckpointTemplate } from './checkpoint-templates';
 
 /** What waits under More, and what of it was changed. No React Native imports so Deno can test it. */
 
 /** In the order they are shown. */
 export const MORE_FIELDS = [
-  'attention',
   'still-up',
   'window',
   'checklist',
@@ -25,7 +24,6 @@ export function isMoreField(field: string): field is MoreField {
 /** The settings that aren't the usual ones for this routine, so a closed More never hides them. */
 export function getMoreChanges({
   attention,
-  canChooseAttention,
   checklistCount,
   hasNotes,
   label,
@@ -38,7 +36,6 @@ export function getMoreChanges({
 }: {
   /** What was picked, also when this time only leaves room for a reminder. */
   attention: CheckpointAttention;
-  canChooseAttention: boolean;
   checklistCount: number;
   hasNotes: boolean;
   label: string;
@@ -59,9 +56,6 @@ export function getMoreChanges({
   );
 
   return [
-    canChooseAttention && attention !== getDefaultAttention(useCaseType)
-      ? attention === 'alarm' ? 'Alarm' : 'Reminder'
-      : '',
     stillUpMinutes ? `Still up after ${stillUpMinutes} min` : '',
     windowSeconds > 0 && windowSeconds !== usualWindow ? `${formatGracePeriodLabel(windowSeconds)} to check in` : '',
     checklistCount ? `${checklistCount} to tick off` : '',
@@ -72,12 +66,5 @@ export function getMoreChanges({
   ].filter(Boolean);
 }
 
-export function getMoreSubtitle(changes: readonly string[], canChooseAttention: boolean) {
-  if (changes.length > 0) {
-    return changes.join(' · ');
-  }
-
-  return canChooseAttention
-    ? 'Alarm, time to check in, checklist, notes'
-    : 'Time to check in, checklist, sound, notes';
-}
+/** What is there, while nothing was changed. */
+export const MORE_HINT = 'Checklist, notes';

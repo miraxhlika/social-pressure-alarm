@@ -1,58 +1,42 @@
-import { Ionicons } from '@expo/vector-icons';
-import { Pressable, StyleSheet, Text, useWindowDimensions } from 'react-native';
+import { Pressable, StyleSheet, Text } from 'react-native';
 
-import { Spacing, TextPresets, getAppColors } from '@/constants/theme';
+import { TextPresets, getAppColors } from '@/constants/theme';
 import { useColorScheme } from '@/hooks/use-color-scheme';
 import type { CreateSummary } from '@/lib/create-summary-plan';
 import { haptics } from '@/lib/haptics';
 
-const ICONS = {
-  rings: 'alarm-outline',
-  reminds: 'notifications-outline',
-  silent: 'notifications-off-outline',
-  past: 'time-outline',
-} as const;
-
-const ICON_SIZE = 20;
-
-/** What will happen, in one sentence. A tap goes to where that is set. */
+/** What will happen, in one quiet line. A tap goes to where that is set. */
 export function CreateSummaryLine({ onPress, summary }: { onPress: () => void; summary: CreateSummary }) {
   const colors = getAppColors(useColorScheme());
-  const { fontScale } = useWindowDimensions();
-  // Large text runs over many lines, so there the icon stays with the first.
-  const firstLine = fontScale >= 1.3 ? (styles.text.lineHeight * fontScale - ICON_SIZE) / 2 : null;
+  // It won't do what someone came for, so this must not be read over.
+  const isProblem = summary.kind === 'past' || summary.kind === 'silent';
 
   return (
     <Pressable
       accessibilityHint="Goes to this setting"
       accessibilityLabel={summary.text}
       accessibilityRole="button"
+      hitSlop={{ bottom: 8, top: 12 }}
       onPress={() => {
         haptics.selection();
         onPress();
       }}
-      style={({ pressed }) => [styles.line, firstLine !== null && styles.lineLarge, pressed && styles.pressed]}>
-      <Ionicons color={colors.text} name={ICONS[summary.kind]} size={ICON_SIZE} style={firstLine !== null && { marginTop: firstLine }} />
-      <Text style={[styles.text, { color: colors.text }]}>{summary.text}</Text>
+      style={({ pressed }) => [styles.line, pressed && styles.pressed]}>
+      <Text style={[styles.text, { color: isProblem ? colors.danger : colors.textSoft }]}>{summary.short}</Text>
     </Pressable>
   );
 }
 
 const styles = StyleSheet.create({
   line: {
-    alignItems: 'center',
-    flexDirection: 'row',
-    gap: Spacing.md,
-    minHeight: 44,
-  },
-  lineLarge: {
-    alignItems: 'flex-start',
+    justifyContent: 'center',
+    minHeight: 24,
   },
   text: {
     ...TextPresets.body,
-    flex: 1,
     fontSize: 15,
     lineHeight: 20,
+    textAlign: 'center',
   },
   pressed: {
     opacity: 0.6,

@@ -8,6 +8,7 @@ import type { MoreField } from '@/lib/create-more-plan';
 export type CreateStep = 1 | 2;
 export type ExpandedField =
   | 'name'
+  | 'days'
   | 'completion'
   | 'sharing'
   | MoreField
@@ -96,6 +97,11 @@ export function useCreateSteps() {
     topRequest,
     showTop: () => {
       setActiveStep(1);
+      setTopRequest((current) => current + 1);
+    },
+    /** The days of a one-time run are what is wrong when it is over. */
+    showDays: () => {
+      goToStep(1, 'days');
       setTopRequest((current) => current + 1);
     },
     startNaming: () => {

@@ -111,6 +111,7 @@ export function useCreateLoad({
             ? canonicalizeRepeatDays(prefilledDays)
             : { repeatSchedule: normalizeRepeatScheduleParam(params.prefillRepeatSchedule, template.repeatSchedule) },
           areDaysSet: Boolean(prefilledDays ?? params.prefillRepeatSchedule),
+          isTimeSet: Boolean(prefilledTime),
         });
         loadAttention({ attention: normalizeAttention(params.prefillAttention) ?? null, stillUpMinutes: undefined });
         const hasWindow = Number.isFinite(prefilledWindow) && prefilledWindow >= 15;
@@ -163,6 +164,7 @@ export function useCreateLoad({
             : null,
         repeat: { repeatSchedule: alarm.repeatSchedule, repeatDays: alarm.repeatDays },
         areDaysSet: true,
+        isTimeSet: true,
       });
       loadDetails({
         checklistItems: alarm.checklistItems ?? [],
