@@ -1202,12 +1202,20 @@ export async function syncWeeklyReviewReminderAsync(
   };
 }
 
-export async function syncNotificationStrategyAsync(preferences?: NotificationPreferences) {
-  const resolvedPreferences = preferences ?? (await readNotificationPreferences());
-  await saveNotificationPreferences(resolvedPreferences);
-  await syncWeeklyReviewReminderAsync(resolvedPreferences);
+export async function syncNotificationStrategyAsync(
+  preferences?: NotificationPreferences,
+  options?: { requestPermissions?: boolean }
+) {
+  if (preferences) {
+    await saveNotificationPreferences(preferences);
+  }
 
-  const { hydrateAlarmRuntimeForCurrentUser } = await import('@/lib/alarms');
+  const resolvedPreferences = preferences ?? (await readNotificationPreferences());
+  await syncWeeklyReviewReminderAsync(resolvedPreferences, options);
+
+  const { hydrateAlarmRuntimeForCurrentUser, waitForAlarmHydration } = await import('@/lib/alarms');
+  // One that is already running may have started from the old preferences.
+  await waitForAlarmHydration();
   await hydrateAlarmRuntimeForCurrentUser();
 
   return resolvedPreferences;
