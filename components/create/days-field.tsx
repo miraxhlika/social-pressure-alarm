@@ -1,6 +1,6 @@
 import DateTimePicker, { DateTimePickerAndroid, type DateTimePickerEvent } from '@react-native-community/datetimepicker';
 import { useRef } from 'react';
-import { Keyboard, Platform, StyleSheet, View, type ViewInstance } from 'react-native';
+import { Keyboard, Platform, StyleSheet, View, useWindowDimensions, type ViewInstance } from 'react-native';
 
 import { DisclosureContent } from '@/components/create/disclosure';
 import { OptionChip } from '@/components/create/option-chip';
@@ -33,6 +33,9 @@ export function DaysField({
   const colorScheme = useColorScheme();
   const colors = getAppColors(colorScheme);
   const { changeDate, changeDays, now, scheduleDate, toggleDay } = schedule;
+  const { fontScale } = useWindowDimensions();
+  // One row on every phone. Larger text gets a second one, so no word breaks.
+  const dateStyle = { flexBasis: 100 * fontScale };
   const dateSection = useRef<ViewInstance>(null);
   const activePreset = getRepeatPreset(schedule);
   const today = startOfLocalDay(now);
@@ -87,15 +90,17 @@ export function DaysField({
       <DisclosureContent expanded={activePreset === 'once'}>
         <View ref={dateSection}>
           <View style={styles.dates}>
-            <OptionChip onPress={() => pickDate(today)} selected={isSameLocalDay(scheduleDate, today)} title="Today" />
+            <OptionChip onPress={() => pickDate(today)} selected={isSameLocalDay(scheduleDate, today)} style={dateStyle} title="Today" />
             <OptionChip
               onPress={() => pickDate(tomorrow)}
               selected={isSameLocalDay(scheduleDate, tomorrow)}
+              style={dateStyle}
               title="Tomorrow"
             />
             <OptionChip
               onPress={openScheduleDatePicker}
               selected={isCustomScheduleDate}
+              style={dateStyle}
               // The weekday is in the summary. Here it would need a second line.
               title={
                 isCustomScheduleDate

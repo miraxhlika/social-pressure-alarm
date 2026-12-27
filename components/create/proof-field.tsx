@@ -1,4 +1,5 @@
-import { Linking, StyleSheet, Text, View } from 'react-native';
+import { useRef } from 'react';
+import { Linking, StyleSheet, Text, View, type ViewInstance } from 'react-native';
 
 import { DisclosureContent } from '@/components/create/disclosure';
 import { CreateFieldRow } from '@/components/create/field-row';
@@ -15,7 +16,7 @@ import type { CheckpointTemplate } from '@/lib/checkpoint-templates';
 import { getProofChoices } from '@/lib/create-proof-plan';
 
 const PROOF_OPTIONS: Record<CheckpointProof, Omit<OptionCardItem<CheckpointProof>, 'value'>> = {
-  walk: { title: `Walk ${STEPS_TO_WALK} steps`, description: 'Your phone counts them.', icon: 'footsteps-outline' },
+  walk: { title: `Walk ${STEPS_TO_WALK} steps`, description: 'Your phone counts your steps.', icon: 'footsteps-outline' },
   scan: { title: 'Scan a code', description: 'Get up and scan a QR code or barcode.', icon: 'scan-outline' },
   tag: { title: 'Tap a tag', description: 'Hold your phone on an NFC tag.', icon: 'radio-outline' },
   confirm: { title: 'Just confirm', description: 'Hold a button in the app.', icon: 'checkmark-circle-outline' },
@@ -39,6 +40,8 @@ export function ProofField({
   template: CheckpointTemplate;
 }) {
   const colors = getAppColors(useColorScheme());
+  // The cards fill the screen, so a note below them would open behind the save button.
+  const notes = useRef<ViewInstance>(null);
   const { isLinked, needsLink, stepAccess, value } = proof;
   const canTapTag = isTagReaderAvailable();
   const choices = getProofChoices({ canTapTag, savedProof, stepAccess, useCaseType: template.id });
@@ -53,6 +56,7 @@ export function ProofField({
         // The other rows have no full stop, and VoiceOver adds one.
         description={PROOF_OPTIONS[value].description.replace(/\.$/, '')}
         expanded={expanded}
+        isDescriptionInEditor
         onPress={onToggle}
         title="How you finish"
         value={PROOF_OPTIONS[value].title}>
@@ -63,33 +67,37 @@ export function ProofField({
             options={choices.map((choice) => ({ value: choice, ...PROOF_OPTIONS[choice] }))}
             value={value}
           />
-          <DisclosureContent expanded={value === 'walk'}>
-            <View style={styles.editorBlock}>
-              <Text style={[styles.completionCautionText, { color: colors.textSoft }]}>{walkNote}</Text>
-              {stepAccess === 'denied' ? (
-                <AppButton
-                  label="Open Settings"
-                  onPress={() => void Linking.openSettings().catch(() => null)}
-                  size="compact"
-                  variant="secondary"
-                />
-              ) : null}
-            </View>
-          </DisclosureContent>
-          <DisclosureContent expanded={value === 'tag' && !canTapTag}>
-            <View style={styles.editorBlock}>
-              <Text style={[styles.completionCautionText, { color: colors.textSoft }]}>{TAG_FALLBACK_NOTE}</Text>
-            </View>
-          </DisclosureContent>
-          <DisclosureContent expanded={value === 'confirm' && Boolean(template.confirmCaution)}>
-            <View style={styles.editorBlock}>
-              <View style={[styles.completionCaution, { backgroundColor: colors.warningSurface }]}>
-                <Text style={[styles.completionCautionText, { color: colors.textSoft }]}>
-                  {template.confirmCaution} You will hold the button to confirm.
-                </Text>
+          <View collapsable={false} ref={notes}>
+            <DisclosureContent expanded={value === 'walk'} revealRef={notes}>
+              <View style={styles.editorBlock}>
+                <Text style={[styles.completionCautionText, { color: colors.textSoft }]}>{walkNote}</Text>
+                {stepAccess === 'denied' ? (
+                  <AppButton
+                    label="Open Settings"
+                    onPress={() => void Linking.openSettings().catch(() => null)}
+                    size="compact"
+                    variant="secondary"
+                  />
+                ) : null}
               </View>
-            </View>
-          </DisclosureContent>
+            </DisclosureContent>
+            <DisclosureContent expanded={value === 'tag' && !canTapTag} revealRef={notes}>
+              <View style={styles.editorBlock}>
+                <Text style={[styles.completionCautionText, { color: colors.textSoft }]}>{TAG_FALLBACK_NOTE}</Text>
+              </View>
+            </DisclosureContent>
+            <DisclosureContent
+              expanded={value === 'confirm' && Boolean(template.confirmCaution)}
+              revealRef={notes}>
+              <View style={styles.editorBlock}>
+                <View style={[styles.completionCaution, { backgroundColor: colors.warningSurface }]}>
+                  <Text style={[styles.completionCautionText, { color: colors.textSoft }]}>
+                    {template.confirmCaution} You will hold the button to confirm.
+                  </Text>
+                </View>
+              </View>
+            </DisclosureContent>
+          </View>
         </View>
       </CreateFieldRow>
 

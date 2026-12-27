@@ -59,7 +59,7 @@ const MAX_RHYTHM_BAR_HEIGHT = 104;
 const MAX_INDEXED_ATTEMPTS = 5;
 /** One index and the gap above it. */
 const INDEX_PITCH = 21;
-const WEEKDAY_LABELS = ['S', 'M', 'T', 'W', 'T', 'F', 'S'];
+const WEEKDAY_LABELS = ['M', 'T', 'W', 'T', 'F', 'S', 'S'];
 const ANALYTIC_PERIOD_LABELS: Record<AnalyticPeriod, string> = {
   lastWeek: 'Last week',
   thisMonth: 'This month',
@@ -96,7 +96,8 @@ function addMonths(day: Date, amount: number) {
 
 function getStartOfWeek(day = new Date()) {
   const weekStart = startOfLocalDay(day);
-  weekStart.setDate(weekStart.getDate() - weekStart.getDay());
+  // Monday first, like the days in the form.
+  weekStart.setDate(weekStart.getDate() - ((weekStart.getDay() + 6) % 7));
   return weekStart;
 }
 

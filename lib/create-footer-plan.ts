@@ -20,15 +20,15 @@ export function getSaveHelper({
 }) {
   switch (reach) {
     case 'ask-alarms':
-      return `You’ll be asked to allow alarms${asksForSteps ? ' and step counting' : ''} when you save.`;
+      return `You’ll be asked to allow alarms${asksForSteps ? ' and step counting' : ''}.`;
     case 'ask-notifications':
-      return `You’ll be asked to allow notifications${asksForSteps ? ' and step counting' : ''} when you save.`;
+      return `You’ll be asked to allow notifications${asksForSteps ? ' and step counting' : ''}.`;
     case 'nothing':
       return isAlarmChosen
         ? `${isSummaryShown ? '' : 'Alarms and notifications are off. '}You can still save.`
         : 'Allow notifications to save a reminder.';
     default:
-      return asksForSteps ? 'You’ll be asked to allow step counting when you save.' : '';
+      return asksForSteps ? 'You’ll be asked to allow step counting.' : '';
   }
 }
 
@@ -87,7 +87,7 @@ export function getFooter({
         }
       : {
           action: 'scan-code',
-          helper: 'Scan a QR code or barcode at the real place or object.',
+          helper: 'Scan it where you’ll check in.',
           label: 'Link a code',
         };
   }

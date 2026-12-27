@@ -1,5 +1,5 @@
 import { type ComponentProps } from 'react';
-import { Keyboard, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { Keyboard, Pressable, ScrollView, StyleSheet, Text, View, useWindowDimensions } from 'react-native';
 
 import { Gutter, Spacing, TabularType, getAppColors } from '@/constants/theme';
 import { useColorScheme } from '@/hooks/use-color-scheme';
@@ -7,9 +7,12 @@ import { haptics } from '@/lib/haptics';
 
 /** Shortcuts in one quiet line. It scrolls sideways when the words don't fit. */
 export function QuickPicks(props: Pick<ComponentProps<typeof ScrollView>, 'children'>) {
+  const { width } = useWindowDimensions();
+
   return (
     <ScrollView
-      contentContainerStyle={styles.row}
+      // On a small phone the last word would stop a hair past the edge.
+      contentContainerStyle={[styles.row, width < 390 && styles.rowOnSmallPhone]}
       horizontal
       keyboardShouldPersistTaps="handled"
       showsHorizontalScrollIndicator={false}
@@ -66,6 +69,9 @@ const styles = StyleSheet.create({
   row: {
     gap: Spacing.xl,
     paddingHorizontal: Gutter,
+  },
+  rowOnSmallPhone: {
+    gap: Spacing.lg,
   },
   pick: {
     justifyContent: 'center',

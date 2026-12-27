@@ -332,7 +332,7 @@ export default function CreateAlarmScreen() {
           subtitle={
             activeStep !== 2
               ? undefined
-              : isTag ? 'The tag you’ll tap to check in.' : 'Choose the code that proves completion.'
+              : isTag ? 'The tag you’ll tap to check in.' : 'The code you’ll scan to check in.'
           }
           title={activeStep === 2 ? linkStepTitle : isEditMode ? 'Edit checkpoint' : 'New checkpoint'}
         />

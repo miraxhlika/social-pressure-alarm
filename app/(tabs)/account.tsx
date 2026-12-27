@@ -183,7 +183,7 @@ function getNotificationPermissionLabel(state: NotificationPermissionState | nul
     case 'denied':
       return 'Blocked';
     default:
-      return 'Not set';
+      return 'Not asked yet';
   }
 }
 
@@ -230,7 +230,7 @@ function getCameraPermissionLabel(permission: ReturnType<typeof useCameraPermiss
     return 'Blocked';
   }
 
-  return 'Not set';
+  return 'Not asked yet';
 }
 
 export default function AccountScreen() {

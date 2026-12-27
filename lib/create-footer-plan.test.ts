@@ -15,21 +15,21 @@ const FORM = {
   isTag: false,
   notifications: 'granted',
   reach: 'reminder',
-  saveHelper: 'You’ll be asked to allow step counting when you save.',
+  saveHelper: 'You’ll be asked to allow step counting.',
   saveLabel: 'Save checkpoint',
   tagTaps: 0,
 } as const;
 
 Deno.test('a question from iOS is announced before it comes', () => {
   assertEquals(getSaveHelper(HELPER), '');
-  assertEquals(getSaveHelper({ ...HELPER, asksForSteps: true }), 'You’ll be asked to allow step counting when you save.');
+  assertEquals(getSaveHelper({ ...HELPER, asksForSteps: true }), 'You’ll be asked to allow step counting.');
   assertEquals(
     getSaveHelper({ ...HELPER, asksForSteps: true, reach: 'ask-alarms' }),
-    'You’ll be asked to allow alarms and step counting when you save.'
+    'You’ll be asked to allow alarms and step counting.'
   );
   assertEquals(
     getSaveHelper({ ...HELPER, reach: 'ask-notifications' }),
-    'You’ll be asked to allow notifications when you save.'
+    'You’ll be asked to allow notifications.'
   );
   assertEquals(getSaveHelper({ ...HELPER, reach: 'nothing' }), 'You can still save.');
   assertEquals(
@@ -42,7 +42,7 @@ Deno.test('the button saves as soon as nothing has to be linked, on either step'
   for (const activeStep of [1, 2] as const) {
     assertEquals(getFooter({ ...FORM, activeStep }), {
       action: 'save',
-      helper: 'You’ll be asked to allow step counting when you save.',
+      helper: 'You’ll be asked to allow step counting.',
       label: 'Save checkpoint',
     });
   }

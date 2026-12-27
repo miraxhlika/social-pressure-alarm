@@ -1259,15 +1259,10 @@ export default function CirclesScreen() {
                   params: { prefillCircleId: joinedCircle.id, returnTo: '/circles' },
                 });
               }}
+              onDismiss={() => setJoinedCircle(null)}
               title={`You’re in ${joinedCircle.name}`}
-              tone="primary">
-              <AppButton
-                label="Not now"
-                onPress={() => setJoinedCircle(null)}
-                size="compact"
-                variant="ghost"
-              />
-            </StateCard>
+              tone="primary"
+            />
           ) : null}
 
           {createdCircle && !joinedCircle ? (
@@ -1277,15 +1272,10 @@ export default function CirclesScreen() {
               onAction={() => {
                 void handleShareCircle(createdCircle);
               }}
+              onDismiss={() => setCreatedCircleId(null)}
               title="Your circle is ready"
-              tone="primary">
-              <AppButton
-                label="Not now"
-                onPress={() => setCreatedCircleId(null)}
-                size="compact"
-                variant="ghost"
-              />
-            </StateCard>
+              tone="primary"
+            />
           ) : null}
 
           {loadError ? (
@@ -1326,7 +1316,8 @@ export default function CirclesScreen() {
                 <ScrollView
                   contentContainerStyle={styles.activityFilters}
                   horizontal
-                  showsHorizontalScrollIndicator={false}>
+                  showsHorizontalScrollIndicator={false}
+                  style={styles.activityFiltersScroll}>
                   <ActivityFilterChip
                     label="All circles"
                     onPress={() => {
@@ -1616,7 +1607,7 @@ export default function CirclesScreen() {
                       label="What is it for?"
                       multiline
                       onChangeText={setCircleDescription}
-                      placeholder="Optional — e.g. 6:30am desk scan before coffee"
+                      placeholder="Optional. Up before eight, for example."
                       value={circleDescription}
                     />
                     <AppButton
@@ -2379,8 +2370,13 @@ const styles = StyleSheet.create({
     fontSize: 15,
     lineHeight: 20,
   },
+  // Runs to the edges of the screen, so a long row is cut there and not in the page.
+  activityFiltersScroll: {
+    marginHorizontal: -Gutter,
+  },
   activityFilters: {
     gap: Spacing.xl,
+    paddingHorizontal: Gutter,
   },
   activityFilterLabel: {
     ...TextPresets.label,

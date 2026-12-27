@@ -19,12 +19,14 @@ export function SharingField({
 }) {
   const { circleId, circles, settings } = sharing;
   const circleName = (circleId && findCircleName(circles, circleId)) || 'Your circle';
+  // A picked circle that isn't told anything yet. The open row says it, and a note does once it closes.
+  const undecided = circleId && !settings ? `${circleName} won’t see anything until you choose what to share.` : '';
 
   return (
     <CreateFieldRow
-      description={settings ? getSharedOutcomeLabel(settings) : 'Nobody else is told how it went'}
+      description={settings ? getSharedOutcomeLabel(settings) : undecided || 'Nobody else is told how it went'}
       expanded={expanded}
-      note={circleId && !settings ? `${circleName} won’t see anything until you choose what to share.` : ''}
+      note={expanded ? '' : undecided}
       onPress={onToggle}
       title="Who sees it"
       value={settings ? circleName : 'Only you'}>

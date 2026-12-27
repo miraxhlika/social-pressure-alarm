@@ -21,6 +21,7 @@ final class StepCounter {
   }
 
   private let pedometer = CMPedometer()
+  private var isUpdating = false
 
   /// iOS has no way to only ask. The first question to the counter shows the prompt.
   func requestAccess(completion: @escaping (String) -> Void) {
@@ -48,7 +49,8 @@ final class StepCounter {
 
   /// Reports the total since `start` again whenever it changes, a few seconds behind.
   func startUpdates(since start: Date, onChange: @escaping (Result<Int, Error>) -> Void) {
-    pedometer.stopUpdates()
+    stopUpdates()
+    isUpdating = true
     pedometer.startUpdates(from: min(start, Date())) { data, error in
       if let data {
         onChange(.success(data.numberOfSteps.intValue))
@@ -58,7 +60,12 @@ final class StepCounter {
     }
   }
 
+  /// Stopping a counter that never started would show the prompt, so a reload must not do it.
   func stopUpdates() {
+    guard isUpdating else {
+      return
+    }
+    isUpdating = false
     pedometer.stopUpdates()
   }
 }

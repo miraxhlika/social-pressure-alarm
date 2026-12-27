@@ -1,4 +1,4 @@
-import { Pressable, StyleSheet, Text, View, useWindowDimensions } from 'react-native';
+import { Pressable, StyleSheet, Text, View } from 'react-native';
 
 import { Radius, Spacing, TextPresets, getAppColors } from '@/constants/theme';
 import { useColorScheme } from '@/hooks/use-color-scheme';
@@ -18,10 +18,9 @@ export function WeekdayPicker({
   onToggle: (day: RepeatWeekday) => void;
 }) {
   const colors = getAppColors(useColorScheme());
-  const largeText = useWindowDimensions().fontScale >= 1.3;
 
   return (
-    <View accessibilityRole="toolbar" style={[styles.row, largeText && styles.rowLarge]}>
+    <View accessibilityRole="toolbar" style={styles.row}>
       {DISPLAY_WEEKDAY_ORDER.map((day) => {
         const isOn = days.includes(day);
         const isLast = isOn && days.length === 1;
@@ -47,11 +46,13 @@ export function WeekdayPicker({
             }}
             style={({ pressed }) => [
               styles.day,
-              largeText && styles.dayLarge,
               { backgroundColor: isOn ? colors.primary : colors.card },
               pressed && styles.pressed,
             ]}>
-            <Text maxFontSizeMultiplier={1.6} style={[styles.letter, { color: isOn ? colors.primaryText : colors.text }]}>
+            <Text
+              // One letter fits at this size, so all seven stay in one row.
+              maxFontSizeMultiplier={1.6}
+              style={[styles.letter, { color: isOn ? colors.primaryText : colors.text }]}>
               {getWeekdayFullName(day)[0]}
             </Text>
           </Pressable>
@@ -67,10 +68,6 @@ const styles = StyleSheet.create({
     gap: Spacing.xs,
     justifyContent: 'space-between',
   },
-  rowLarge: {
-    flexWrap: 'wrap',
-    justifyContent: 'flex-start',
-  },
   day: {
     alignItems: 'center',
     aspectRatio: 1,
@@ -79,11 +76,6 @@ const styles = StyleSheet.create({
     flex: 1,
     justifyContent: 'center',
     maxWidth: 46,
-  },
-  dayLarge: {
-    flex: 0,
-    height: 46,
-    width: 46,
   },
   letter: {
     ...TextPresets.label,

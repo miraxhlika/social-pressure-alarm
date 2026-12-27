@@ -252,13 +252,16 @@ export function LinkCodeStep({
               No code nearby? Any barcode works, like the one on your toothpaste. You can also make a code to print,
               or add one later.
             </Text>
-            <AppButton
-              icon="checkmark-done-outline"
-              label="Just confirm for now"
-              onPress={onUseConfirmInstead}
-              size="compact"
-              variant="secondary"
-            />
+            {shouldShowCameraFallback ? null : (
+              // The notice above already offers it.
+              <AppButton
+                icon="checkmark-done-outline"
+                label="Just confirm for now"
+                onPress={onUseConfirmInstead}
+                size="compact"
+                variant="secondary"
+              />
+            )}
           </>
         ) : null}
       </FlowPanel>

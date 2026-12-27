@@ -1,6 +1,7 @@
-import { type ReactNode } from 'react';
-import { StyleSheet, Text, View } from 'react-native';
+import { type ReactNode, useContext, useRef } from 'react';
+import { StyleSheet, Text, View, type ViewInstance } from 'react-native';
 
+import { DisclosureReport } from '@/components/create/disclosure';
 import { OptionChip } from '@/components/create/option-chip';
 import { AppButton } from '@/components/ui/app-button';
 import { CircleOutcomeChoices } from '@/components/ui/outcome-preview';
@@ -23,6 +24,9 @@ export function SharingEditor({
   const { choose, circleId, circles, error, session, shareMisses, shareSuccesses, toggleMisses, toggleSuccesses } =
     sharing;
   const isListed = circles.some((circle) => circle.id === circleId);
+  const report = useContext(DisclosureReport);
+  const outcomes = useRef<ViewInstance>(null);
+  const justPicked = useRef(false);
 
   return (
     <View style={styles.editor}>
@@ -32,7 +36,10 @@ export function SharingEditor({
           <OptionChip
             description={`${circle.memberCount} member${circle.memberCount === 1 ? '' : 's'}`}
             key={circle.id}
-            onPress={() => choose(circle.id)}
+            onPress={() => {
+              justPicked.current = true;
+              choose(circle.id);
+            }}
             selected={circleId === circle.id}
             style={styles.choice}
             title={circle.name}
@@ -69,27 +76,44 @@ export function SharingEditor({
       ) : null}
 
       {circleId && isListed ? (
-        <CircleOutcomeChoices
-          key={circleId}
-          circleId={circleId}
-          colors={colors}
-          misses={shareMisses}
-          clears={shareSuccesses}>
-          <View style={styles.optionGrid}>
-            <OptionChip
-              description="Tell them when you miss it"
-              onPress={toggleMisses}
-              selected={shareMisses}
-              title="Share misses"
-            />
-            <OptionChip
-              description="Tell them when you clear it"
-              onPress={toggleSuccesses}
-              selected={shareSuccesses}
-              title="Share clears"
-            />
-          </View>
-        </CircleOutcomeChoices>
+        <View
+          collapsable={false}
+          // What to share is the next choice, and on a small phone it would load behind the save button.
+          onLayout={() => {
+            if (justPicked.current && outcomes.current) {
+              report({ compensate: false, delta: 0, isLate: true, node: outcomes.current, reveal: true });
+            }
+          }}
+          ref={outcomes}
+          style={styles.outcomes}>
+          <CircleOutcomeChoices
+            key={circleId}
+            circleId={circleId}
+            colors={colors}
+            misses={shareMisses}
+            clears={shareSuccesses}>
+            <View style={styles.optionGrid}>
+              <OptionChip
+                description="Tell them when you miss it"
+                onPress={() => {
+                  justPicked.current = false;
+                  toggleMisses();
+                }}
+                selected={shareMisses}
+                title="Share misses"
+              />
+              <OptionChip
+                description="Tell them when you clear it"
+                onPress={() => {
+                  justPicked.current = false;
+                  toggleSuccesses();
+                }}
+                selected={shareSuccesses}
+                title="Share clears"
+              />
+            </View>
+          </CircleOutcomeChoices>
+        </View>
       ) : null}
     </View>
   );
@@ -114,6 +138,9 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     flexWrap: 'wrap',
     gap: Spacing.sm,
+  },
+  outcomes: {
+    gap: Spacing.md,
   },
   choice: {
     // Two in a row, also with long circle names.

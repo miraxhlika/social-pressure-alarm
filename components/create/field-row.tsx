@@ -23,6 +23,7 @@ export function CreateFieldRow({
   children,
   description,
   expanded,
+  isDescriptionInEditor = false,
   note = '',
   onPress,
   revealRequest = 0,
@@ -32,6 +33,8 @@ export function CreateFieldRow({
   children?: ReactNode;
   description: string;
   expanded: boolean;
+  /** The open row already says it, so only VoiceOver needs it here. */
+  isDescriptionInEditor?: boolean;
   /** Something the form changed by itself. Shows with the row open or closed. */
   note?: string;
   onPress: () => void;
@@ -74,7 +77,7 @@ export function CreateFieldRow({
       ]}>
       <Pressable
         accessibilityRole="button"
-        accessibilityLabel={`${title}. ${description}. ${value}`}
+        accessibilityLabel={`${title}. ${description.replace(/\.$/, '')}. ${value}`}
         accessibilityState={{ expanded: hasEditor ? expanded : undefined }}
         onPress={() => {
           Keyboard.dismiss();
@@ -110,9 +113,11 @@ export function CreateFieldRow({
       </DisclosureContent>
       {hasEditor ? (
         <DisclosureContent expanded={expanded} headerOverlap={note ? 0 : headerOverlap} revealRef={row}>
-          <Text style={[styles.fieldDescription, styles.fieldEditorDescription, { color: colors.textSoft }]}>
-            {description}
-          </Text>
+          {isDescriptionInEditor ? null : (
+            <Text style={[styles.fieldDescription, styles.fieldEditorDescription, { color: colors.textSoft }]}>
+              {description}
+            </Text>
+          )}
           <View style={styles.fieldEditor}>
             {children}
           </View>
