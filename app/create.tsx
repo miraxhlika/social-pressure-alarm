@@ -31,6 +31,7 @@ import { isTagReaderAvailable } from '@/lib/checkpoint-tag';
 import { FIRST_RUN_GRACE_SECONDS, getCheckpointTemplate } from '@/lib/checkpoint-templates';
 import { getFooter, getSaveHelper } from '@/lib/create-footer-plan';
 import { type FormErrors, getFormErrors, getWindowError } from '@/lib/create-save-plan';
+import { createFirstRunTime } from '@/lib/create-schedule-plan';
 import { getCreateSummary } from '@/lib/create-summary-plan';
 import { haptics } from '@/lib/haptics';
 import { openNotificationSettingsAsync } from '@/lib/notifications';
@@ -272,9 +273,9 @@ export default function CreateAlarmScreen() {
     <CreateSummaryLine
       onPress={() => {
         if (summary.kind === 'past') {
-          steps.showTop();
+          steps.showDays();
         } else {
-          steps.showMoreField(attention.canChooseAttention ? 'attention' : 'window');
+          steps.showMoreField('window');
         }
       }}
       summary={summary}
@@ -351,6 +352,14 @@ export default function CreateAlarmScreen() {
             onOpenAccount={() => router.push('/account')}
             onOpenCircles={() => router.push('/circles')}
             onRoutineChange={chooseRoutine}
+            onRoutineSuggested={
+              isEditMode || form.isReuseMode
+                ? undefined
+                : (useCaseType) => {
+                    chooseRoutine(useCaseType, { isShortcut: true });
+                    schedule.suggestTime(createFirstRunTime(useCaseType));
+                  }
+            }
             placeObject={placeObject}
             proof={proof}
             savedProof={sourceAlarm ? getProof(sourceAlarm) : null}

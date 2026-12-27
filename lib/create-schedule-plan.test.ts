@@ -5,6 +5,7 @@ import {
   combineDateAndTime,
   createFirstRunTime,
   createInitialTime,
+  describeChosenDays,
   formatScheduleDateLabel,
   getChosenDays,
   getDefaultScheduleDate,
@@ -112,4 +113,13 @@ Deno.test('only a one-time run can be in the past', () => {
     getOneTimeError({ repeatSchedule: 'once', scheduleDate: at(0, 0, 27), time: at(10, 20) }, NOW.getTime()),
     undefined
   );
+});
+
+Deno.test('the row for the days answers in a word or two', () => {
+  const describe = (choice: RepeatChoice, day = 26) => describeChosenDays({ ...choice, scheduleDate: at(0, 0, day) }, NOW);
+  assertEquals(describe({ repeatSchedule: 'daily' }), 'Every day');
+  assertEquals(describe({ repeatSchedule: 'weekdays' }), 'Weekdays');
+  assertEquals(describe({ repeatSchedule: 'once' }), 'Once · today');
+  assertEquals(describe({ repeatSchedule: 'once' }, 27), 'Once · tomorrow');
+  assertEquals(describe({ repeatSchedule: 'once' }, 30), `Once · ${formatScheduleDateLabel(at(0, 0, 30), NOW)}`);
 });

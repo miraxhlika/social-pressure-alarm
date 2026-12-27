@@ -1,4 +1,4 @@
-import { getMoreChanges, getMoreSubtitle, isMoreField } from './create-more-plan';
+import { getMoreChanges, isMoreField } from './create-more-plan';
 
 function assertEquals(actual: unknown, expected: unknown) {
   if (JSON.stringify(actual) !== JSON.stringify(expected)) {
@@ -8,7 +8,6 @@ function assertEquals(actual: unknown, expected: unknown) {
 
 const USUAL: Parameters<typeof getMoreChanges>[0] = {
   attention: 'alarm',
-  canChooseAttention: true,
   checklistCount: 0,
   hasNotes: false,
   label: 'Wake up',
@@ -23,7 +22,7 @@ const USUAL: Parameters<typeof getMoreChanges>[0] = {
 Deno.test('the usual settings of a routine are nothing to mention', () => {
   assertEquals(getMoreChanges(USUAL), []);
   assertEquals(
-    getMoreChanges({ ...USUAL, attention: 'reminder', label: 'Piano', suggestedWindowSeconds: 300, useCaseType: 'custom', windowSeconds: 300 }),
+    getMoreChanges({ ...USUAL, label: 'Piano', suggestedWindowSeconds: 300, useCaseType: 'custom', windowSeconds: 300 }),
     []
   );
   // Choosing an alarm makes a short window longer by itself.
@@ -34,7 +33,6 @@ Deno.test('everything that was changed is named, in the order of the rows', () =
   assertEquals(
     getMoreChanges({
       ...USUAL,
-      attention: 'reminder',
       checklistCount: 3,
       hasNotes: true,
       label: 'Up you get',
@@ -43,20 +41,14 @@ Deno.test('everything that was changed is named, in the order of the rows', () =
       stillUpMinutes: 5,
       windowSeconds: 90,
     }),
-    ['Reminder', 'Still up after 5 min', '1m 30s to check in', '3 to tick off', 'Wake up', 'Sunrise Pulse', 'Mailbox', 'Notes']
+    ['Still up after 5 min', '1m 30s to check in', '3 to tick off', 'Wake up', 'Sunrise Pulse', 'Mailbox', 'Notes']
   );
 });
 
-Deno.test('a phone that can’t ring doesn’t mention the choice', () => {
-  assertEquals(getMoreChanges({ ...USUAL, attention: 'reminder', canChooseAttention: false }), []);
+Deno.test('an alarm or a reminder is on the form, so More doesn’t repeat it', () => {
+  assertEquals(getMoreChanges({ ...USUAL, attention: 'reminder' }), []);
 });
 
-Deno.test('the subtitle names the changes, or else what is there', () => {
-  assertEquals(getMoreSubtitle(['Reminder', 'Notes'], true), 'Reminder · Notes');
-  assertEquals(getMoreSubtitle([], true).startsWith('Alarm, time to check in'), true);
-  assertEquals(getMoreSubtitle([], false).startsWith('Time to check in'), true);
-});
-
-Deno.test('the five fields on the form are not under More', () => {
-  assertEquals(['window', 'notes', 'completion', 'sharing', 'name'].map(isMoreField), [true, true, false, false, false]);
+Deno.test('what is on the form is not under More', () => {
+  assertEquals(['window', 'notes', 'attention', 'days', 'completion', 'sharing', 'name'].map(isMoreField), [true, true, false, false, false, false, false]);
 });

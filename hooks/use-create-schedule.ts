@@ -55,6 +55,7 @@ export function useCreateSchedule(clearError: () => void) {
   const [repeat, setRepeat] = useState<RepeatChoice>({ repeatSchedule: 'daily' });
   // Days that someone set are never replaced by a routine's suggestion.
   const [areDaysSet, setAreDaysSet] = useState(false);
+  const [isTimeSet, setIsTimeSet] = useState(false);
   const { repeatDays, repeatSchedule } = repeat;
   const scheduleDate = useMemo(
     () => pickedDate ?? getDefaultScheduleDate(time, now),
@@ -75,11 +76,13 @@ export function useCreateSchedule(clearError: () => void) {
       pickedDate: Date | null;
       repeat: RepeatChoice;
       areDaysSet: boolean;
+      isTimeSet: boolean;
     }) => {
       setTime(saved.time);
       setPickedDate(saved.pickedDate);
       setRepeat(saved.repeat);
       setAreDaysSet(saved.areDaysSet);
+      setIsTimeSet(saved.isTimeSet);
     },
     []
   );
@@ -105,6 +108,12 @@ export function useCreateSchedule(clearError: () => void) {
         setRepeat({ repeatSchedule: suggested });
       }
     },
+    suggestTime: (suggested: Date) => {
+      if (!isTimeSet) {
+        setTime(suggested);
+        clearError();
+      }
+    },
     changeDate: (nextDate: Date) => {
       setPickedDate(startOfLocalDay(nextDate));
       clearError();
@@ -112,6 +121,7 @@ export function useCreateSchedule(clearError: () => void) {
     changeDays: (days: readonly RepeatWeekday[]) => changeRepeat(chooseDays(days)),
     changeTime: (nextTime: Date, options?: { relative?: boolean }) => {
       setTime(nextTime);
+      setIsTimeSet(true);
       // "+15m" means from now, so drop any explicitly picked date.
       if (options?.relative) {
         setPickedDate(null);

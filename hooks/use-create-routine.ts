@@ -28,9 +28,14 @@ export function useCreateRoutine({
   proof: CreateProof;
   schedule: CreateSchedule;
 }) {
-  return (useCaseType: UseCaseType) => {
+  return (useCaseType: UseCaseType, { isShortcut = false }: { isShortcut?: boolean } = {}) => {
     const defaults = getCheckpointTemplateDefaults(useCaseType);
     const canWalk = proof.stepAccess !== 'unavailable';
+    // A shortcut leaves nothing to do but save, so it never asks for a code first.
+    const suggestProof = (type: UseCaseType) => {
+      const suggested = getDefaultProof(type, { canWalk });
+      return isShortcut && suggested === 'scan' ? 'confirm' : suggested;
+    };
 
     details.setUseCaseType(defaults.useCaseType);
     schedule.suggestDays(defaults.repeatSchedule === 'weekdays' ? 'weekdays' : 'daily');
@@ -40,9 +45,9 @@ export function useCreateRoutine({
       !isEditMode &&
       !proof.code.isLinked &&
       !proof.tag.isLinked &&
-      proof.value === getDefaultProof(details.useCaseType, { canWalk })
+      proof.value === suggestProof(details.useCaseType)
     ) {
-      proof.setValue(getDefaultProof(useCaseType, { canWalk }));
+      proof.setValue(suggestProof(useCaseType));
     }
     if (!details.label.trim() || details.label === getCheckpointTemplate(details.useCaseType).defaultLabel) {
       details.replaceName(defaults.label);

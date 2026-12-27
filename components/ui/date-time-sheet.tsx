@@ -1,5 +1,5 @@
 import DateTimePicker from '@react-native-community/datetimepicker';
-import { useCallback, useEffect, useState } from 'react';
+import { type ReactNode, useCallback, useEffect, useState } from 'react';
 import { useModalAccessibility } from '@/providers/app-dialog-provider';
 import {
   AccessibilityInfo,
@@ -40,6 +40,8 @@ type DateTimeSheetProps = {
   returnFocusRef?: React.RefObject<ViewInstance | null>;
   /** Only called by the confirm button, so closing the sheet any other way changes nothing. */
   onConfirm: (value: Date) => void;
+  /** Common answers, above the picker. */
+  shortcuts?: ReactNode;
   title: string;
   value: Date;
   visible: boolean;
@@ -58,6 +60,7 @@ export function DateTimeSheet({
   onClose,
   returnFocusRef,
   onConfirm,
+  shortcuts,
   title,
   value,
   visible,
@@ -73,7 +76,7 @@ export function DateTimeSheet({
   const progress = useSharedValue(0);
   const { fontScale, height, width } = useWindowDimensions();
   // On a short screen or at large text the wheel alone is the better tool.
-  const dialSize = Math.min(300, width - 72, height - 470);
+  const dialSize = Math.min(300, width - 72, height - (shortcuts ? 526 : 470));
   const showDial = mode === 'time' && fontScale < 1.4 && dialSize >= 220;
 
   if (visible !== wasVisible) {
@@ -153,6 +156,7 @@ export function DateTimeSheet({
               {typeof description === 'function' ? description(draft) : description}
             </Text>
           ) : null}
+          {shortcuts}
           {showDial ? <DialTimePicker onChange={setDraft} size={dialSize} value={draft} /> : null}
           <DateTimePicker
             accentColor={colors.primary}

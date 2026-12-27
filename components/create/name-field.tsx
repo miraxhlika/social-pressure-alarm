@@ -30,7 +30,7 @@ export function NameField({
       onChangeText={details.changeLabel}
       onEndEditing={(event) => details.changeLabel(event.nativeEvent.text)}
       onFocus={onFocus}
-      placeholder="Checkpoint name"
+      placeholder="What’s it for?"
       ref={inputRef}
       variant="title"
     />

@@ -17,6 +17,7 @@ import {
   formatScheduleDateLabel,
   isSameLocalDay,
 } from './create-schedule-plan';
+import { formatGracePeriodLabel } from './checkpoint-templates';
 import { describeWindow } from './create-window-plan';
 
 /**
@@ -27,6 +28,9 @@ import { describeWindow } from './create-window-plan';
 export type CreateSummary = {
   /** `past` is a one-time run whose time is over. `silent` reaches nobody. */
   kind: 'rings' | 'reminds' | 'silent' | 'past';
+  /** What the form doesn't show already: how long until it starts, and how long there is then. */
+  short: string;
+  /** All of it, for VoiceOver. */
   text: string;
 };
 
@@ -92,6 +96,22 @@ function describeTask(proof: CheckpointProof, { canTapTag, canWalk }: { canTapTa
   return proof === 'scan' ? 'scan your code' : 'check in';
 }
 
+/** "in 5 h 15 min" within a day, because that shows a wrong time at once. After that the day says more. */
+export function describeNextRun(run: Date, formattedTime: string, now: Date) {
+  // `now` can be some seconds into its minute.
+  const minutes = Math.ceil((run.getTime() - now.getTime()) / 60_000);
+
+  if (minutes < 24 * 60) {
+    const hours = Math.floor(minutes / 60);
+    return `in ${[hours ? `${hours} h` : '', minutes % 60 ? `${minutes % 60} min` : ''].filter(Boolean).join(' ')}`;
+  }
+
+  const label = formatScheduleDateLabel(run, now);
+  const isThisWeek = run.getTime() < addLocalDays(now, 7).getTime();
+  const day = label === 'Tomorrow' ? 'tomorrow' : isThisWeek ? getWeekdayFullName(run.getDay() as RepeatWeekday) : label;
+  return `${day} at ${formattedTime}`;
+}
+
 export function getCreateSummary(
   {
     canTapTag,
@@ -130,7 +150,8 @@ export function getCreateSummary(
   const date = dateLabel === 'Today' || dateLabel === 'Tomorrow' ? dateLabel.toLowerCase() : `on ${dateLabel}`;
 
   if (!days && combineDateAndTime(scheduleDate, time).getTime() <= now.getTime()) {
-    return { kind: 'past', text: `${formattedTime} ${date} has already passed. Pick a later time or another day.` };
+    const short = `${formattedTime} ${date} has already passed`;
+    return { kind: 'past', short, text: `${short}. Pick a later time or another day.` };
   }
 
   const when = days
@@ -140,13 +161,20 @@ export function getCreateSummary(
     ? ` You have ${describeWindow(windowSeconds)} to ${describeTask(proof, { canTapTag, canWalk })}.`
     : '';
 
+  const nextRun = days ? firstRun : combineDateAndTime(scheduleDate, time);
+  const next = nextRun ? describeNextRun(nextRun, formattedTime, now) : `at ${formattedTime}`;
+  const then = isWindowValid
+    ? ` · ${formatGracePeriodLabel(windowSeconds)} to ${describeTask(proof, { canTapTag, canWalk })}`
+    : '';
+
   switch (reach) {
     case 'alarm':
     case 'ask-alarms':
-      return { kind: 'rings', text: `Rings ${when}.${task}` };
+      return { kind: 'rings', short: `Rings ${next}${then}`, text: `Rings ${when}.${task}` };
     case 'nothing':
       return {
         kind: 'silent',
+        short: `${isAlarmRefused ? 'Alarms and notifications' : 'Notifications'} are off, so nothing will reach you`,
         text: `${isAlarmRefused ? 'Alarms and notifications' : 'Notifications'} are off, so nothing will reach you ${
           days ? when : `${date} at ${formattedTime}`
         }.${task}`,
@@ -154,6 +182,7 @@ export function getCreateSummary(
     default:
       return {
         kind: 'reminds',
+        short: `${isAlarmRefused ? 'Only reminds' : 'Reminds'} you ${next}${then}`,
         text: `${isAlarmRefused ? 'Alarms are off, so this reminds' : 'Reminds'} you ${when}.${task}`,
       };
   }
